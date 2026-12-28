@@ -330,7 +330,11 @@ fn metadata_only_api_refuses_sound_options() {
         on_burst: Some(oadec_engine::burst::OnBurst::Keep),
         ..opts.clone()
     };
-    let error = api::decode_objects(&source, Path::new("unused"), &burst, &mut Vec::new())
+    let truehd = Source::memory(
+        "authored-scene.mlp",
+        include_bytes!("fixtures/authored-scene.mlp").as_slice(),
+    );
+    let error = api::decode_objects(&truehd, Path::new("unused"), &burst, &mut Vec::new())
         .expect_err("what is done with a burst is an audio option");
     assert!(error.to_string().contains("--on-burst"), "{error:#}");
     let opts = ObjectOptions {
