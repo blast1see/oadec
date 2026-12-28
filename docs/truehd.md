@@ -1304,17 +1304,18 @@ What the output holds there:
 
 * The silence goes where the lack shows: before the frame group after the
   place, or before the next restart header. Between a missing access unit and
-  that header nothing says that one is missing, so the units there, 107 ms at
-  the most, are what they are without the option: that much early, and often
-  not the sound of the whole stream, since a unit is predicted from the ones
-  before it. A check that fails there makes them silence, and not every one
-  does. From the header on every sample is that of the whole stream.
+  that header the units, 107 ms at the most, are what they are without the
+  option: that much early, and often not the sound of the whole stream, since a
+  unit is predicted from the ones before it. The arrival times can tell of the
+  loss there ([After a loss](#after-a-loss)), and a burst is muted; a check that
+  fails there makes a unit silence, and not every one does. From the header on
+  every sample is that of the whole stream, but for the 32 samples (at 48 kHz)
+  over which a channel that was muted fades back in.
 * No metadata is made up. The last position, gain and size hold through the
   silence, a ramp that has begun runs on, and the next event is on the sample
   it is on in the whole stream. The matrices of a JOC decode hold as they do
   at a concealed frame.
-* The edges in a TrueHD stream are hard: nothing is faded, so that every
-  sample outside the silence is the stream's. Units taken out of the reference
+* The edges in a TrueHD stream are hard: filling adds no fade of its own. Units taken out of the reference
   streams at random left a median step of -35 dBFS where the sound comes back
   (116 places). In more than half of the places it is larger than any step from
   sample to sample the sound has within 50 ms, so a click can be heard. In a
@@ -1332,8 +1333,8 @@ What the output holds there:
   stream span 1 217 samples more. In a group of six blocks (1 536 samples),
   which every JOC stream of the reference set has, they run empty before the
   sound comes back, and the objects are the whole stream's from one group after
-  the silence on. A TrueHD unit overlaps nothing, and every sample after the
-  silence is the whole stream's.
+  the silence on. A TrueHD unit overlaps nothing, and where nothing was muted
+  every sample after the silence is the whole stream's.
 * Where fewer samples than those 1 217 are missing, which takes groups of fewer
   blocks, the objects behind the silence hold the last of the sound before it,
   as they do behind a concealed group of that length. Measured with one group
@@ -1365,7 +1366,8 @@ What can still be filled wrongly, because the stream reads the same either way:
   of a TrueHD one. The little more is filled and the turns are not seen.
 
 `--fill-missing` is refused (exit 2) with `--on-error stop`, which ends at a
-fault, with `--start`, and with `--metadata-only`, which writes no samples.
+fault, with `--start`, with `--joc-tap`, and with `--metadata-only`, which writes
+no samples.
 
 ## After a loss
 
@@ -1429,8 +1431,9 @@ it counts, and where there was none, only -1 dBFS does. Silence that stood in
 for damage does not count as sound, nor does an earlier stretch of this kind.
 
 A decode of a channel presentation mutes all its channels: they come from
-common matrices, and a burst is in most of them. An object output and a render
-mute the object or bed channel the burst is in, before the render; a
+common matrices, and a burst is in most of them. A decode of the object
+presentation to samples, an object output and a render mute the object or bed
+channel the burst is in, before the render; a
 presentation of beds alone, or of beds and an intermediate spatial format, has
 no objects, and is muted whole. Measured
 over losses made in object streams, muting every object in place of the ones
@@ -1438,7 +1441,8 @@ with a burst took ten times as much sound that was not damaged and left more
 of the bursts, not less, and so did muting after the render. Object Audio
 Metadata is written through the stretch as it was read.
 
-The run says each place on stderr, and in `delivery.suspect`
+The run says the first 20 places on stderr and how many more there are, and its
+report has the first 256 in `delivery.suspect`
 ([`exit-codes.md`](exit-codes.md#the-state-of-a-delivery)). `verify` says them
 on stdout with the rest of its report, and at the top of that of `--json`, as
 `suspect`; it and `--metadata-only` go by the headers, and vouch for nothing.
@@ -1697,8 +1701,9 @@ a damaged one; the tests and two fuzz targets (`truehd_threads` and
   stream that has one major sync alone is decoded on one thread.
 * **Which decodes.** To samples, to a DAMF set or an ADM file, and with
   `--render`, from a file and from standard input. `-p all`, which decodes
-  each substream once for every presentation, and an AC-3 or E-AC-3 stream
-  refuse the option.
+  each substream once for every presentation, and `--metadata-only` refuse the
+  option. An AC-3 or E-AC-3 stream takes it, and the run says that it changes
+  nothing.
 * **A panic** of the decoder, which is a fault in it, ends the decode as it
   does without the option. A thread that read ahead has met it before, and
   would tell it a second time through the panic hook of the process. `oadec`

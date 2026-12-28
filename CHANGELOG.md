@@ -14,6 +14,13 @@ Semantic Versioning.
 - `api::THREADS_ARE_TRUEHD` is gone; `api::THREADS_NOTHING_TO_DO` is what
   `--threads` says on an AC-3 family stream, which no longer refuses it.
   `ObjectStopReason` has a new value, `JocEnded`.
+- `CafWriter::create` is gone: `CafWriter::start` takes the open file and a
+  `CafFormat`. `DamfWriter::finish` returns `Result<DamfSummary, DamfError>`.
+- New fields in structs a caller fills by name: `VerifyOptions::expected_seconds`,
+  `PcmOptions::on_burst`, `fill_missing` and `drop_decoder_delay`, and
+  `on_burst` and `fill_missing` of the object options.
+  `StreamEvent::ConfigChange` has `dropped_delay`. `AdmError` and the rules of
+  AC-3 and E-AC-3 have new values.
 
 ### Added
 
@@ -66,8 +73,9 @@ Semantic Versioning.
   restart header of a jump stopped arriving, or that one of them came after its
   output time at an unchanged peak data rate.
 - `decode`, `verify` and `--metadata-only` name the place where access units of
-  a TrueHD stream are missing, from the arrival times: on stderr, and in
-  `delivery.suspect` with the samples that rest on the missing units.
+  a TrueHD stream are missing, from the arrival times, with the samples that
+  rest on the missing units: a decode on stderr and in `delivery.suspect`,
+  `verify` in its report and, with `--json`, in `suspect`.
 - `decode --on-burst mute|keep`. `mute`, the default, silences a burst between
   such a place and the next restart header; `keep` writes it as decoded.
   Nothing is muted where the lossless check of that header holds over the
@@ -75,13 +83,14 @@ Semantic Versioning.
 - The report of a render gives the clipped samples, the peak and the gain that
   avoids clipping, the render timing, and the dialogue level of a TrueHD
   presentation, which is not applied.
-- `decode`, `verify` and the other commands read an AC-3 or E-AC-3 stream that
-  begins inside a frame. The bytes before the first frame are told, and the
-  run exits 7; it was refused with exit 2.
+- An AC-3 or E-AC-3 stream that begins inside a frame is read; it was refused
+  with exit 2. `decode`, `verify`, `emdf` and `oamd` tell the bytes before the
+  first frame and exit 7.
 - `--render` plays the channels of an E-AC-3 stream where its JOC objects end
   and a part without objects follows, each at its own loudspeaker and the
   level it is coded at, and the objects again where their own metadata first
-  places them.
+  places them, with their own trims and bed distribution. The run tells of a
+  warp mode that is missing there or another than the output has.
 - `oadec_render::Renderer::begin_anew`: the elements of a render are those of
   another programme from a sample on, and nothing of where they were or how
   loud holds.
@@ -97,33 +106,34 @@ Semantic Versioning.
 ### Changed
 
 - **`decode --render` of a TrueHD stream uses the timing measured on Dolby
-  Reference Player (`--render-timing player`) by default.** The samples of
-  these renders change; `--render-timing stream` gives those of 0.21.0 byte
-  for byte. E-AC-3 JOC renders, channel decodes, DAMF, ADM and event dumps are
-  unchanged. In a sealed exam on eight unseen films the old default met the
-  criteria on seven and failed on the one measured from end to end, 1598 of
-  1608 windows, so the exam did not pass. `player`, measured beside it for
-  information, met them in every window of all eight. See
-  [`docs/render.md`](docs/render.md#the-sealed-films-of-round-19).
-- **Output files are replaced only when they are whole.** Samples, renders,
-  DAMF sets, ADM files, reports and rewritten streams are written to a new file
-  beside the output and moved onto its name at the end. A run that fails or is killed leaves the
-  earlier file as it was. Output that lacks a part of the programme (the decode
-  could not go on, it stopped where the channels or the sampling frequency
-  changed, or the input was cut) is kept as `film.partial.wav`, or as
-  the DAMF set `film.partial`, with the exit code it had before. The disk holds the old file and the new one until the
-  move. While a set of files is moved, the earlier ones are kept as
+  Reference Player (`--render-timing player`) by default.** The samples of these
+  renders change; `--render-timing stream` gives those of 0.21.0 byte for byte,
+  but for the bursts now muted in a damaged stream. E-AC-3 JOC renders, channel
+  decodes, DAMF, ADM and event dumps are unchanged. In a sealed exam on eight
+  unseen films the old default met the criteria on seven and failed on the one
+  measured from end to end, 1598 of 1608 windows, so the exam did not pass.
+  `player`, measured beside it for information, met them in every window of all
+  eight. See [`docs/render.md`](docs/render.md#the-sealed-films-of-round-19).
+- **Output files are replaced only when they are whole.** Samples, renders, DAMF
+  sets, ADM files, reports and rewritten streams are written to a new file
+  beside the output and moved onto its name at the end. A run that fails or is
+  killed leaves the earlier file as it was. Output that lacks a part of the
+  programme (the decode could not go on, it stopped where the channels or the
+  sampling frequency changed, or the input was cut) is kept as
+  `film.partial.wav`, or as the DAMF set `film.partial`, with the exit code it
+  had before. The disk holds the old file and the new one until the move. While
+  a set of files is moved, the earlier ones are kept as
   `<name>.oadec-old-<process>-<n>`; a run killed at that moment leaves them
-  there ([`docs/output.md`](docs/output.md)), and
-  never a DAMF set of old and new files together. An output that takes the place
-  of an earlier one is forced to the disk first, which takes longer: 0.07 s for
-  69 MB of samples and 0.19 s for a DAMF set of 199 MB on the disk measured.
-  Where one run writes several files that replace earlier ones (`-p all` without
-  a report, `thd-demux --core`, `split --loss-report`), all of them are on the disk before
-  the first is moved, so that one that cannot be written leaves every earlier
-  file.
-- `--json` writes one document at every exit code; a run that fails says why in
-  it. With `--report -` the summary in text goes to standard error.
+  there ([`docs/output.md`](docs/output.md)), and never a DAMF set of old and
+  new files together. An output that takes the place of an earlier one is forced
+  to the disk first, which takes longer: 0.07 s for 69 MB of samples and 0.19 s
+  for a DAMF set of 199 MB on the disk measured. Where one run writes several
+  files that replace earlier ones (`-p all` without a report, `thd-demux
+  --core`, `split --loss-report`), all of them are on the disk before the first
+  is moved, so that one that cannot be written leaves every earlier file.
+- `--json` writes one document at every exit code once the command has started;
+  a run that fails says why in it. With `--report -` the summary in text goes to
+  standard error.
 - A stream that carries other programmes and not programme 0 ends `info`,
   `verify` and `decode` with exit 2 and the programmes it carries. They exited 0
   and said nothing of use.
@@ -169,12 +179,12 @@ Semantic Versioning.
 - A TrueHD decode in which a burst after missing access units was muted exits 7.
 - The summary of a decode counts the lossless checks that were skipped.
 - The warning of a 32-bit float render over full scale gives its peak and gain.
-- DAMF and ADM output, with `--metadata-only` too, ends where the JOC objects
-  of an E-AC-3 stream end or become others (another downmix configuration,
-  number of objects or programme): the files are partial, and the run exits 7.
-  Before, the sound after the change went to the wrong columns under the name
-  asked for. A render ends at such a change too, but not where the objects
-  only end.
+- DAMF output, with `--metadata-only` too, and ADM output end where the JOC
+  objects of an E-AC-3 stream end or become others (another downmix
+  configuration, number of objects or programme): the files are partial, and the
+  run exits 7. Before, the sound after the change went to the wrong columns
+  under the name asked for. A render ends at such a change too, but not where
+  the objects only end.
 - `--threads` on an AC-3 or E-AC-3 stream says that it changes nothing, and
   exits 0; it was refused.
 
@@ -234,13 +244,9 @@ Semantic Versioning.
 - `verify` reads the timing of a restart header in any block of an access unit.
 - The decoder buffer that `verify` reports follows a change of the stream's
   configuration.
-- Objects that begin again after a part without them no longer have the trims
-  and the bed distribution of the objects before.
 - `verify` reads the objects of a whole dependent substream beside an
   independent frame that does not decode; it told of a gap in their sequence
   that was not there.
-- A render whose objects begin again without a warp mode, where the output has
-  another, tells of it.
 - A JOC payload whose length is not what it says is no longer used: the
   matrices of the frame before hold. Its sound could be 7 dB too loud for the
   length of a frame.
@@ -253,8 +259,6 @@ Semantic Versioning.
 - A JOC payload with a reserved `joc_ext_config_idx` that opens an output is
   held to: an output ends where the payloads after it are laid out in another
   way.
-- A run of `decode --programme all` that is refused no longer says which
-  options change nothing.
 
 ## [0.21.0] - 2026-12-26
 

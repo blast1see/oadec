@@ -111,8 +111,11 @@ measured](#what-was-measured), including where it is only approximate.
 The opening ramp applies per element, including beds and LFE, in both
 TrueHD and JOC. A zero-duration update reaches its target immediately. An
 inactive first update has a silent target. In binaural render the ramp
-shapes the loudspeaker feeds before the headphone fold. A restart or a
-programme change within a render continues from the gains already in use.
+shapes the loudspeaker feeds before the headphone fold. A restart
+within a render continues from the gains already in use. Where JOC objects
+return after a part of channels alone, their first positions and gains apply
+afresh; a render ends where the object programme becomes another
+([`joc.md`](joc.md#where-the-objects-end)).
 The timing row below describes the library default, which applies the first
 target at once.
 
@@ -211,8 +214,9 @@ E-AC-3 JOC renders. JOC uses stream timing with either setting.
 With `--render-timing stream` TrueHD uses the exact sample positions and ramp
 lengths from the stream, on its PCM clock. Trims and bed distribution changes
 use the exact payload sample. Each element still ramps in from silence on its
-first target. The output is byte for byte that of oadec 0.21.0 without the
-option.
+first target. This is the timing of oadec 0.21.0, and the output of an undamaged
+stream is byte for byte that of 0.21.0 without the option; the muting of a
+[burst after a loss](truehd.md#after-a-loss) applies with either timing.
 
 `--render-timing player` reproduces the timing measured on Dolby Reference
 Player at its default 32-sample processing block size. The 32 samples are a

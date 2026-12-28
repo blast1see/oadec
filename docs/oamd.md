@@ -572,13 +572,13 @@ The entries are written in index order.
 | `b_default_trim` 1 | nothing | the masters wrote none for a default configuration |
 | `b_disable_trim` 1 | `autoTrim: false`, and nothing else | the form Dolby's encoders read for a disabled configuration, nine of them for mode 1 (round 8, M9.21 B); trims a disabled configuration also gives are not written |
 | `trim_centre`, `trim_surround`, `trim_height` | `centerTrim`, `surroundTrim`, `heightTrim`, in dB (tables 35, 36 and 37) | The TrueHD encoder wrote code 14 from a master with -16 dB centre trim (M8.3). The published text gives -16 dB for that code. The reference player applies -15 dB to measured surround and height trims, so oadec decodes code 14 as -15 dB for all three fields. The measured centre bed level stayed the same for every code tried. Code 15 is -36 dB as published: as a surround and as a height trim the player applied that value, to 0.0062 dB on objects (up to 0.014 dB in a later exam of round 16) and 0.0012 dB on bed channels (5.1, 5.1.4, 7.1.4 and 9.1.6; `docs/audit/evidence/round-16-2026-12/documentation-measurements.json`). As a centre trim it is not measured. The other codes use the published tables. Both encoders were measured to carry -3 and -4.5 dB surround and -6 dB height trims (M8.3 and M9.21 B). The TrueHD encoder also carried centre trims from -0.75 to -12 dB. The E-AC-3 JOC encoder dropped the centre trim in M8.3 and M9.21 B. |
+| the top/bottom and listener balances | `frontBackBalanceOverheadFloor`, `frontBackBalanceListener`: the 4-bit amount `a` as `(a + 1) / 16`, negative when the sign bit is 0 | the names, scale and sign Dolby's encoders read (M9.21 B: +0.5, -0.5, +0.25 and -0.75 came back exactly); the other amounts are clause 5.5.12's, **from the standard, not measured by Dolby** |
+| a reserved surround or height code (tables 36 and 37, codes 0 to 3) | nothing | it gives no value |
 
 The DAMF writer records explicit trim values in dB, including either -15
 or -16 when supplied directly. The `atmos-author` scene accepts object
 gain in dB and has no trim configuration input. ADM reports custom trim
 configurations in the loss ledger.
-| the top/bottom and listener balances | `frontBackBalanceOverheadFloor`, `frontBackBalanceListener`: the 4-bit amount `a` as `(a + 1) / 16`, negative when the sign bit is 0 | the names, scale and sign Dolby's encoders read (M9.21 B: +0.5, -0.5, +0.25 and -0.75 came back exactly); the other amounts are clause 5.5.12's, **from the standard, not measured by Dolby** |
-| a reserved surround or height code (tables 36 and 37, codes 0 to 3) | nothing | it gives no value |
 
 A configuration left with nothing to write is written as the default, that
 is not at all, and a set with none writes no block. The writer and the

@@ -864,7 +864,7 @@ Render's `object_output.losses` can also contain `render-*` keys for
 The other warning kinds are `clipping`, `above_full_scale`, `layout_change`,
 `declared_loss`, `integrity`, `missing_samples`, `suspect_samples` and
 `warnings_omitted`. A `missing_samples`
-warning says where a part of the programme is missing in `missing`, as the
+warning, which `decode` alone writes, as it does the next, says where a part of the programme is missing in `missing`, as the
 `delivery` lists it, and a `suspect_samples` warning says in `suspect` which
 samples rest on missing access units and what was muted of them. An `integrity` warning has what the decode found wrong
 where no other says why the run exits 7. Error kinds are `io`, `no_stream`,

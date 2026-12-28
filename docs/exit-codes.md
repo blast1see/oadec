@@ -185,7 +185,8 @@ follow from it.
 
 - `reason` says why an output is partial, and is null for the other states:
   `input_cut` (the input ends inside its last unit), `layout_change` (the
-  channels or the sampling frequency changed and the output ends there),
+  channels or the sampling frequency changed, or the JOC objects ended or
+  became others, and the output ends there),
   `decode_stopped` (the decode could not go on), `name_held` (the output is
   whole, but the file at its name could not be replaced), `receiver_closed`
   (the receiver closed standard output) and, of a run with several members,
@@ -223,12 +224,13 @@ follow from it.
   ([`truehd.md`](truehd.md#after-a-loss)): `count`, `muted_samples`, and in
   `places` the first 256 of them. `byte_offset` is the first byte of the unit
   after the missing ones, `sample` its first sample in the output, and
-  `samples` the length to the next restart header, which rests on the missing
-  units. `peak_dbfs` is the peak decoded there, and `muted` what was muted of
+  `samples` the length that rests on the missing units: to the next restart
+  header, the next such place or the end of the output, whichever comes first. `peak_dbfs` is the peak decoded there, and `muted` what was muted of
   it (`sample`, `samples`, `channels`), or null; the two are not there where no
   audio was decoded. `sound` is there, and true, where the lossless check of
   the restart header shows that nothing is missing after all. With a place
-  that is not `sound` the output is `damaged` and its length not `exact`.
+  that is not `sound` the length is not `exact`, and an output that would be
+  `complete` is `damaged`.
   Muted samples exit 7; a place where nothing was muted changes no exit code.
 - `length.flushed_tail_samples` is on the outputs of JOC objects: their last
   1,217 samples are reconstructed with silence after the end of the stream
@@ -252,8 +254,8 @@ syncframes concealed for a failed CRC that belong to no reported programme
 
 ### A run that fails
 
-A command given `--json` writes one document at every exit code, and
-`decode --report -` does too. It goes to standard output. Where the samples do
+A command given `--json` writes one document at every exit code once it has
+started, and `decode --report -` does too. It goes to standard output. Where the samples do
 (`decode -o - --json`) it is the last line of standard error instead, also when
 the run fails ([`streaming.md`](streaming.md#what-goes-where)). Where the run
 has no report, the document says why:
@@ -470,11 +472,13 @@ report, `decode --fps 25` with an ADM file put the rate in no file, and
 reads as having applied an option is taken for the run of that option, and
 for a measurement that is a wrong number under a right name.
 
-Three options are the exception, so that one command line serves a batch.
+Four options are the exception, so that one command line serves a batch.
 `--joc-compat` and `--aht-coupling-fill` are taken by a decode they have nothing
 to act on in, but not with `--metadata-only`. The run says that `dolby` or
 `dolby-unmuted` changes nothing there; of `standard` and `none` it says nothing.
-A render of E-AC-3 JOC takes `--render-timing` and says nothing of it.
+A render of E-AC-3 JOC takes `--render-timing` and says nothing of it. A decode
+of AC-3 or E-AC-3 takes `--threads` and says that it changes nothing; `-p all`
+and `--metadata-only` refuse it.
 
 `decode --metadata-only` takes fewer options than the table says of an object
 output; [`output.md`](output.md#damf-metadata-only) has its list.
@@ -516,7 +520,7 @@ output; [`output.md`](output.md#damf-metadata-only) has its list.
 | `--programme N` | an AC-3 or E-AC-3 stream, in `decode`, `compare`, `info` and `verify` | a TrueHD stream, an object output, `--render`, and `-p all` |
 | `--decorrelate` (`decode`, experimental) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output, `--render`, and `-p all` |
 | `-p all` (`decode`) | a TrueHD stream to sample files, with `--json` and `--report` | an object output, `--render`, `-o -`, `--on-layout-change`, `--start`, `--on-error stop`, `--threads`, `--programme`, the options of an AC-3 family decode (`--core-only`, `--no-dither`, `--no-tpnp`, `--ecpl-spec`, `--decorrelate`, `--drop-decoder-delay`, `--on-crc-error`), `--pipeline-stats` without a report, and an AC-3 or E-AC-3 stream |
-| `--programme all` (`decode`) | an AC-3 or E-AC-3 stream to sample files, from a file or a pipe, with `--json` and `--report` | an object output, `--render`, `-o -`, `--on-layout-change`, `--start`, `-p`, the options of a TrueHD decode (`--on-error`, `--keep-duplicates`), and a TrueHD stream |
+| `--programme all` (`decode`) | an AC-3 or E-AC-3 stream to sample files, from a file or a pipe, with `--json` and `--report` | an object output, `--render`, `-o -`, `--on-layout-change`, `--start`, `-p`, the options of a TrueHD decode (`--on-error`, `--on-burst`, `--keep-duplicates`), and a TrueHD stream |
 | `--reference-format` (`compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, whose reference is 32-bit float |
 | `--worst` (`compare`) | an AC-3 or E-AC-3 stream | a TrueHD stream, whose comparison is exact and lists its mismatches (`--report`) |
 | `--require-disc bd` (`verify`) | either family | -- |

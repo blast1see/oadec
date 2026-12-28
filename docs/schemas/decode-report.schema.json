@@ -337,7 +337,7 @@
       "additionalProperties": false
     },
     "failed_run": {
-      "description": "A run that has no report. Every command with --json writes one; delivery is that of decode.",
+      "description": "A run that has no report. Every command with --json that has started writes one; delivery is that of decode.",
       "type": "object",
       "required": ["stream", "error", "error_kind", "error_chain", "verdict", "exit_code"],
       "properties": {

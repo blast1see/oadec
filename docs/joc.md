@@ -699,7 +699,7 @@ every object output by the same code.
 | A frame without a JOC payload | is taken as |
 |---|---|
 | whose checksum fails, or that does not decode | damage, told as such; the matrices hold |
-| that still declares JOC | a lost payload (`joc.missing_payload`), however many there are in a row; the matrices hold |
+| that still declares JOC | a lost payload (`joc.missing_payload`, or `emdf.missing_container` where the whole container is gone), however many there are in a row; the matrices hold |
 | that no longer declares it, where the payload before it was declared | the end of the objects (`joc.program_change`), at that frame |
 | without the dependent substream the payloads came in, where the independent one states another coding than beside them | the end of the objects, at that frame |
 | the same, where the independent one states what it did | a lost substream, until 3 of them have come in a row; the 3rd ends the objects |
@@ -737,10 +737,10 @@ ahead of the first that declares JOC are channels alone, and owe no container.
 
 | | The objects end | They begin again | The downmix configuration, the channels, the number of objects or the programme of the metadata change |
 |---|---|---|---|
-| `--format damf`, `adm`, with `--metadata-only` too | ends, partial, exit 7 | -- | ends, partial, exit 7 |
+| `--format damf`, with `--metadata-only` too, and `adm` | ends, partial, exit 7 | -- | ends, partial, exit 7 |
 | `--render` | goes on with the channels | goes on with the objects | ends, partial, exit 7 |
 | a decode to samples | the channels, as ever | the same | the same |
-| `verify` | `joc.program_change`, exit 7 | `joc.program_change`, exit 7 | `joc.program_change`, exit 7 |
+| `verify` | `joc.program_change`, exit 7 | `joc.program_change`, exit 7 | `joc.program_change`, exit 7; where the programme of the metadata alone changes, `oamd.unusable`, exit 7 |
 
 A file of objects has one programme, and its columns have no place for
 channels, so it ends as it does at every change of layout
