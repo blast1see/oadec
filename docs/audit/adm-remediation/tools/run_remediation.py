@@ -218,7 +218,9 @@ def expectations(repo: str, name: str, e: dict) -> list:
     elif name == "C07-beyond-end":
         tiles_clean()
         eq("last_end", til.get("last_end"), 96000)
-        eq("beyond_end", cl.get("beyond_end"), 2)
+        # since round 19 the DAMF set drops them as the ADM file does
+        eq("beyond_end", cl.get("beyond_end"), None)
+        eq("damf event-beyond-end-dropped", dl.get("event-beyond-end-dropped"), 2)
         eq("event-beyond-end-dropped", al.get("event-beyond-end-dropped"), 2)
         dolby = ct_blocks_from_audit(repo, name)
         if dolby:
