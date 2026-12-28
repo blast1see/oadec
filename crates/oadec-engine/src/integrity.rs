@@ -926,6 +926,26 @@ mod tests {
     }
 
     #[test]
+    fn an_output_with_a_suspect_stretch_is_damaged_and_of_no_exact_length() {
+        let mut places = SuspectList::default();
+        let mut findings = Findings::default();
+        findings.suspect(&places);
+        let d = delivery(Some(output(9_216, None)), Some(&findings));
+        assert_eq!((d.status, d.exact), (DeliveryStatus::Complete, true));
+
+        places.push(crate::burst::Suspect {
+            byte_offset: 4_000,
+            sample: Some(1_536),
+            samples: 40,
+            peak: None,
+            muted: None,
+        });
+        findings.suspect(&places);
+        let d = delivery(Some(output(9_216, None)), Some(&findings));
+        assert_eq!((d.status, d.exact), (DeliveryStatus::Damaged, false));
+    }
+
+    #[test]
     fn r19_p4_a_missing_part_is_in_the_delivery() {
         let part = |samples, filled| Missing {
             byte_offset: 4_000,

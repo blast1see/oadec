@@ -202,7 +202,7 @@ pub(crate) struct Places {
 
 impl Places {
     /// Takes an access unit of `samples` samples whose restart headers are of
-    /// the substreams `restarts` of `all`; `late` is
+    /// the substreams `restarts`; the presentation has those of `all`. `late` is
     /// [`oadec_truehd::TimingModel::late_arrival`] of it.
     pub(crate) fn take(
         &mut self,
@@ -369,12 +369,10 @@ impl Guard {
     ) -> &'a [[i32; 16]] {
         let Some(&last) = pcm.last() else { return pcm };
         if unit.lost_before || !unit.suspect {
-            let before = self.open.take();
-            if let Some((place, _)) = before {
+            if let Some((place, _)) = self.open.take() {
                 list.push(place);
             }
             if unit.lost_before {
-                let limit = before.map_or_else(|| self.limits(), |(_, limits)| limits);
                 let place = Suspect {
                     byte_offset: unit.byte_offset,
                     sample: Some(unit.sample),
@@ -382,7 +380,8 @@ impl Guard {
                     peak: None,
                     muted: None,
                 };
-                self.open = Some((place, limit));
+                // of what came before the first of several losses in a row
+                self.open = Some((place, self.limits()));
             }
         }
         let n = fade(unit.rate);
@@ -750,6 +749,7 @@ mod tests {
         let mut places = Places::default();
         let at = |n: u64| (n, Some(n * 10));
         places.take(true, 0b01, 0b11, at(0), 40); // a restart header: no evidence
+        places.take(true, 0b100, 0b11, at(0), 40); // nor in another presentation
         places.take(true, 0, 0b11, at(1), 40);
         places.pass(40);
         places.take(false, 0b01, 0b11, at(2), 40); // one of two substreams

@@ -1379,20 +1379,24 @@ full scale, or over it in a render.
 in the decoder's buffer no longer than the unit's own duration in the stream,
 so the next one arrives within the length of a unit, or within the time the
 unit before it took to arrive at the peak rate where that is longer. A unit
-without a restart header that arrives later than both, by more than an eighth
-of a unit, follows units that are missing. The report names it: the first byte of that unit, its sample in the
-output, and how many samples there are to the next restart header. A valid
-seamless branch and a splice carry a restart header and are not such places,
-and a unit whose bytes do not read is no evidence for the one after it. The
-text calls it the place of the loss and says nothing of its length; that is
-the restart header's to say, in the `missing` part it reports where it can tell.
+without a restart header that arrives later than both follows units that are
+missing. A little is allowed for: in some streams units come late one after the
+other for a while, each by a little more, because the encoder lets its buffer
+run empty. So a unit counts where it is later by more than a fifth of a unit
+than the one before it was. The report names it: the first byte
+of that unit, its sample in the output, and how many samples there are to the
+next restart header. A valid seamless branch and a splice carry a restart
+header and are not such places, and a unit whose bytes do not read is no
+evidence for the one after it. The text calls it the place of the loss and says
+nothing of its length; that is the restart header's to say, in the `missing`
+part it reports where it can tell.
 
-Over 45 TrueHD streams of the reference set, 3.0 million units, no place was
-found that is not one, and three films that lost units in earnest have the
-places their damage is at and no other. One unit taken out at every place where
-the next has no restart header was found in 99.99 % of the reference set, two
-in 99.997 % and five in all of it; in the film that hides the most of them, one
-unit in 99.87 %. A loss that is not found is one whose units arrived early
+Over the reference set, ten whole films and excerpts of two dozen others, about
+a hundred million units, no place was found that is not one, and four films
+that lost units in earnest have the places their damage is at and no other. One
+unit taken out at every place where the next has no restart header was found in
+99.99 % of the reference set, two in 99.998 % and five in all of it; in the
+film that hides the most of them, one unit in 99.7 %. A loss that is not found is one whose units arrived early
 enough to hide it.
 
 **What is muted.** `decode --on-burst mute`, the default, listens from such a
@@ -1412,7 +1416,8 @@ common matrices, and a burst is in most of them. An object output and a render
 mute the object or bed channel the burst is in, before the render. Measured
 over losses made in object streams, muting every object in place of the ones
 with a burst took ten times as much sound that was not damaged and left more
-of the bursts, not less, and so did muting after the render. Object Audio Metadata is written through the stretch as it was read.
+of the bursts, not less, and so did muting after the render. Object Audio
+Metadata is written through the stretch as it was read.
 
 The run says each place on stderr, `verify` too, and in `delivery.suspect`
 ([`exit-codes.md`](exit-codes.md#the-state-of-a-delivery)). Muted samples are

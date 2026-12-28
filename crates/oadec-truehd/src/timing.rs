@@ -195,6 +195,8 @@ pub struct TimingModel {
     interval: u32,
     /// See [`TimingModel::late_arrival`].
     late_arrival: Option<u32>,
+    /// How late this access unit is where that says no loss.
+    behind: u32,
     /// The access unit being read could not be parsed, and so the one before
     /// it: nothing but four bits of parity holds the input timing.
     unread: bool,
@@ -260,6 +262,7 @@ impl TimingModel {
             rate_changed_this_unit: false,
             interval: 0,
             late_arrival: None,
+            behind: 0,
             unread: false,
             prev_unread: false,
             unit_gap: None,
@@ -336,6 +339,7 @@ impl TimingModel {
         self.unit_missed_output = None;
         self.unit_gap = None;
         self.late_arrival = None;
+        let behind = std::mem::take(&mut self.behind);
         self.interval = 0;
         // The major sync of this access unit, if it carried one, was read
         // before the unit began.
@@ -347,7 +351,11 @@ impl TimingModel {
             if !self.prev_unread {
                 let latest = spa.max(self.prev_fifo);
                 let late = interval.saturating_sub(latest);
-                self.late_arrival = (late > spa / 8).then_some(late);
+                if late > behind + spa / 5 {
+                    self.late_arrival = Some(late);
+                } else {
+                    self.behind = late;
+                }
             }
             let too_short = interval < spa >> 2;
             let under_fifo = interval < self.prev_fifo;
@@ -390,9 +398,11 @@ impl TimingModel {
     /// late to be the one after the unit before it. A unit begins to arrive
     /// no later than the longer of an access unit's samples and the time the
     /// one before it takes at the peak data rate; one that does, or that goes
-    /// back, does not follow it. An eighth of a unit's samples is allowed
-    /// over that: a stream is known whose units come up to three samples of
-    /// forty late for a while with none missing.
+    /// back, does not follow it. Where an encoder lets its buffer run empty, units
+    /// come late one after the other with none missing, each by a little more:
+    /// one is known of nine samples of forty, and no step of more than five.
+    /// So a fifth of a unit's samples is allowed over how late the unit before
+    /// was.
     ///
     /// Two streams may meet at a restart header, where this says nothing. At
     /// a unit without one, access units are missing right before it. How many
@@ -730,10 +740,34 @@ mod tests {
             };
             assert_eq!(late(10), None);
             assert_eq!(late(latest), None, "{words} words");
-            assert_eq!(late(latest + 5), None, "{words} words");
-            assert_eq!(late(latest + 6), Some(6), "{words} words");
+            assert_eq!(late(latest + 8), None, "{words} words");
+            assert_eq!(late(latest + 9), Some(9), "{words} words");
             // the clock counts modulo 65 536: one that goes back is late
             assert_eq!(late(65_000), Some(65_000 - u32::from(latest)));
+        }
+    }
+
+    #[test]
+    fn units_that_fall_behind_little_by_little_follow_each_other() {
+        let mut m = TimingModel::new(cfg());
+        let mut time = 0;
+        m.begin_unit(time, 1);
+        m.end_unit();
+        // the last is 9 samples more behind than the one before it
+        for (interval, late) in [
+            (45, None),
+            (53, None),
+            (57, None),
+            (52, None),
+            (61, Some(21)),
+            // what follows the loss is held to no unit before it
+            (49, Some(9)),
+            (40, None),
+        ] {
+            time += interval;
+            m.begin_unit(time, 1);
+            assert_eq!(m.late_arrival(), late, "{interval}");
+            m.end_unit();
         }
     }
 

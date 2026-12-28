@@ -344,6 +344,8 @@ fn every_way_finds_the_same_places() {
     for (name, units, want) in [
         ("restart", lost(&units, restart - 1), None),
         ("sound", lost(&units, 14), Some(rest)),
+        // the stream ends in the stretch
+        ("end", lost(&units[..restart], 14), Some(rest)),
         ("unread", lost(&unread, 14), Some(rest)),
         ("astray", astray, None),
         (

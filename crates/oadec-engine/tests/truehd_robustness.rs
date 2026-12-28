@@ -1390,11 +1390,11 @@ fn the_timing_of_a_restart_in_a_later_block_is_read() {
     assert_eq!(timing(&late), timing(&first));
 }
 
-/// A segment whose check fails says nothing of the clock to the
-/// metadata-only decode, as it says nothing to a decode of the audio:
-/// whatever its restart header has become, both find the same parts missing.
+/// A damaged segment says the same of the clock to the metadata-only decode as
+/// to a decode of the audio: a restart header counts where its own check
+/// holds, and both find the same parts missing.
 #[test]
-fn metadata_takes_no_clock_from_a_damaged_header() {
+fn metadata_reads_the_clock_of_a_damaged_segment_as_the_audio_does() {
     let sound = units_of(&with_objects(BEFORE - 8, 1, 32));
     let mut lost = sound.clone();
     lost.drain(12..15);
@@ -1419,10 +1419,11 @@ fn metadata_takes_no_clock_from_a_damaged_header() {
         let config = StreamConfig::from_major_sync(&first_sync(units)).unwrap();
         let (au, _) = AccessUnit::parse(&units[at], Some(&config)).unwrap();
         assert!(!au.directory[0].restart_nonexistent, "a restart header");
-        for bit in 0..16 {
-            // two flags and the sync word before it
+        let segment = au.segment_range(0);
+        // two flags and the sync word before it; and the samples after it
+        for bit in (16..32).chain([segment.len() * 8 - 40]) {
             let mut units = units.clone();
-            units[at][au.segment_range(0).start + 2 + bit / 8] ^= 0x80 >> (bit % 8);
+            units[at][segment.start + bit / 8] ^= 0x80 >> (bit % 8);
             assert_eq!(missing(&units, true), missing(&units, false), "bit {bit}");
         }
     }

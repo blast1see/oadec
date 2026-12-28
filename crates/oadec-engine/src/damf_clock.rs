@@ -129,13 +129,9 @@ impl Clock {
         let segment = &unit.bytes[au.segment_range(top)];
         let mask = config.presentations.mask(top);
         let mut concealed = false;
-        let mut sound_segments = [false; 4];
         for (i, entry) in au.directory.iter().enumerate() {
             let sound = segment_checks(&unit.bytes[au.segment_range(i)], entry.crc_present);
             self.checksum_faults += u64::from(!sound);
-            if let Some(slot) = sound_segments.get_mut(i) {
-                *slot = sound;
-            }
             if mask & (1 << i) != 0 {
                 // A damaged substream stays silent up to its next restart.
                 self.damaged[i] = !sound || (self.damaged[i] && entry.restart_nonexistent);
@@ -178,10 +174,8 @@ impl Clock {
         };
 
         timing.begin_unit(au.header.input_timing, u32::from(au.header.length_words));
-        let late =
-            timing.late_arrival().is_some() && au.directory.iter().all(|e| e.restart_nonexistent);
-        // a header of a segment whose check fails says nothing of the clock
-        for i in (0..top).filter(|&i| sound_segments[i]) {
+        let late = timing.late_arrival().is_some();
+        for i in 0..top {
             if let Some(header) = RestartHeader::peek(&unit.bytes[au.segment_range(i)], config, i) {
                 timing.restart_header(i, header.output_timing);
             }
@@ -258,8 +252,7 @@ impl Clock {
         };
         // a unit without a restart header has no silence before it
         let at = (unit.offset, Some(self.position));
-        self.suspect
-            .take(late, restarts_of(au) & mask, mask, at, samples);
+        self.suspect.take(late, restarts_of(au), mask, at, samples);
         if repeated && before == 0 {
             return Ok(None);
         }
