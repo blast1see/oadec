@@ -316,16 +316,31 @@ pub(crate) struct Guard {
 /// The largest magnitude of each channel.
 type Peaks = [u32; 16];
 
-fn peaks(rows: &[[i32; 16]]) -> Peaks {
-    let mut most = [0i32; 16];
-    let mut least = [0i32; 16];
-    for row in rows {
-        for ((most, least), &v) in most.iter_mut().zip(&mut least).zip(row) {
-            *most = (*most).max(v);
-            *least = (*least).min(v);
+fn peaks(rows: &[[i32; 16]], channels: usize) -> Peaks {
+    // Every unit of a stream comes here: no more columns than there are
+    // channels in, and compared as `f32`, which holds a sample of 24 bits
+    // exactly, a burst over that to seven digits, and which every x86-64
+    // compares several at a time.
+    fn of<const N: usize>(rows: &[[i32; 16]]) -> Peaks {
+        let (mut most, mut least) = ([0f32; N], [0f32; N]);
+        for row in rows {
+            for c in 0..N {
+                let v = row[c] as f32;
+                most[c] = if v > most[c] { v } else { most[c] };
+                least[c] = if v < least[c] { v } else { least[c] };
+            }
         }
+        let mut peaks = [0; 16];
+        for c in 0..N {
+            peaks[c] = most[c].max(-least[c]) as u32;
+        }
+        peaks
     }
-    std::array::from_fn(|c| most[c].unsigned_abs().max(least[c].unsigned_abs()))
+    match channels {
+        0..=2 => of::<2>(rows),
+        3..=8 => of::<8>(rows),
+        _ => of::<16>(rows),
+    }
 }
 
 /// The samples of a fade: 32 at 48 kHz.
@@ -387,7 +402,7 @@ impl Guard {
         let n = fade(unit.rate);
         let Some((place, limits)) = &mut self.open else {
             if self.on == OnBurst::Mute {
-                self.remember(pcm, last, unit);
+                self.remember(pcm, channels, last, unit);
             }
             let rising = std::mem::take(&mut self.muted);
             if rising == 0 {
@@ -404,7 +419,7 @@ impl Guard {
             }
             return &self.buf;
         };
-        let peaks = &peaks(pcm)[..channels.min(16)];
+        let peaks = &peaks(pcm, channels)[..channels.min(16)];
         place.samples += pcm.len() as u64;
         place.peak = place.peak.max(peaks.iter().copied().max());
         let was = self.muted;
@@ -450,13 +465,13 @@ impl Guard {
         self.open.map(|(place, _)| place)
     }
 
-    fn remember(&mut self, pcm: &[[i32; 16]], last: [i32; 16], unit: Heard) {
+    fn remember(&mut self, pcm: &[[i32; 16]], channels: usize, last: [i32; 16], unit: Heard) {
         self.last = last;
         if unit.concealed {
             return;
         }
         let samples = pcm.len() as u32;
-        self.before.push_back((peaks(pcm), samples));
+        self.before.push_back((peaks(pcm, channels), samples));
         self.held += samples;
         while let Some(&(_, first)) = self.before.front()
             && self.held - first >= unit.rate / 2
@@ -696,7 +711,8 @@ mod tests {
         run.sound(10_000, 1);
         assert_eq!(run.out[2 * UNIT..3 * UNIT], flat(i32::MAX));
         assert_eq!(run.out[3 * UNIT..], flat(10_000));
-        assert_eq!(run.list.kept()[0].peak, Some(i32::MAX as u32));
+        // a peak over 24 bits is rounded to seven digits
+        assert_eq!(run.list.kept()[0].peak, Some(1 << 31));
         assert_eq!(run.list.kept()[0].muted, None);
     }
 
@@ -734,6 +750,22 @@ mod tests {
              channel muted from sample 0 on, decoded peak +0.0 dBFS"
         );
         assert!(said.ends_with("suspect: 280 more places\n"), "{said}");
+    }
+
+    #[test]
+    fn the_peak_of_every_channel_counts() {
+        const LEAST: i32 = -(1 << 23);
+        for channels in 1..=16 {
+            for c in 0..channels {
+                for v in [LEAST, LEAST + 1, -1, 1, (1 << 23) - 1] {
+                    let mut rows = [[0; 16]; 3];
+                    rows[1][c] = v;
+                    let mut want = [0; 16];
+                    want[c] = v.unsigned_abs();
+                    assert_eq!(peaks(&rows, channels), want, "{channels} {c} {v}");
+                }
+            }
+        }
     }
 
     #[test]
