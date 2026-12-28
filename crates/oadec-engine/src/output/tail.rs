@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek as _, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use oadec_eac3::FrameHeader;
 use oadec_truehd::{AuHeader, Extractor, MajorSync};
@@ -93,26 +93,48 @@ pub(super) enum Ending {
     Read(LastBytes),
 }
 
-/// What the end of a file told, and the length and the time of the file it
-/// told it of: every output of an input asks, and the report does.
+/// The length of a file and the time it was last written.
+type State = (u64, SystemTime);
+
+/// What the end of a file told, and the state of the file it told it of:
+/// every output of an input asks, and the report does.
+///
+/// A write that leaves both the length and the time as they were is not seen:
+/// one through a program that sets the time back, or on a system that does
+/// not note the time of every write.
 #[derive(Debug, Default)]
-pub(super) struct Told(Mutex<Option<(u64, Option<SystemTime>, bool)>>);
+pub(super) struct Told(Mutex<Option<(State, bool)>>);
 
 impl Told {
+    /// The longest step a file system counts the time of a write in, which is
+    /// that of FAT. In the step of its last write a file can be written again
+    /// and show the same time.
+    const STEP: Duration = Duration::from_secs(2);
+
     /// [`file_ends_inside_a_unit`], looked at again only where the file is
     /// another than it was.
     fn ends_inside_a_unit(&self, file: &File) -> io::Result<bool> {
-        let is = file.metadata()?;
-        let (len, time) = (is.len(), is.modified().ok());
         let mut told = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((of, at, cut)) = *told
-            && (of, at) == (len, time)
+        let is = file.metadata()?;
+        let state = Self::settled(is.len(), is.modified().ok(), SystemTime::now());
+        if let Some((of, cut)) = *told
+            && Some(of) == state
         {
             return Ok(cut);
         }
+        // `state` is of before the look: a write from here on shows
         let cut = file_ends_inside_a_unit(file)?;
-        *told = Some((len, time, cut));
+        *told = state.map(|state| (state, cut));
         Ok(cut)
+    }
+
+    /// The state of a file of `len` bytes last written at `time`, where a
+    /// write from `now` on changes it: not without a time, nor so soon after
+    /// it that the next write may show the same, nor before it.
+    fn settled(len: u64, time: Option<SystemTime>, now: SystemTime) -> Option<State> {
+        let time = time?;
+        let since = now.duration_since(time).ok()?;
+        (since > Self::STEP).then_some((len, time))
     }
 }
 
@@ -345,35 +367,81 @@ mod tests {
     }
 
     /// What the end of a file told once is told again without a look at it,
-    /// as long as the file is the same: one that has grown is looked at anew.
+    /// as long as the file is the same: one that has grown is looked at anew,
+    /// and so is one written again in place, whose time alone says so. Of a
+    /// file written just now nothing is kept, and what it holds then is told.
     #[test]
     fn the_end_of_a_file_is_looked_at_once() {
         let thd = fixture("truehd-51-88k.thd");
         let path = std::env::temp_dir().join(format!("oadec-tail-once-{}", std::process::id()));
-        std::fs::write(&path, &thd[..thd.len() - 5]).unwrap();
-        let ending = Ending::of(Arc::new(File::open(&path).unwrap()));
-        let told = |ending: &Ending| match ending {
-            Ending::File(_, told) => *told.0.lock().unwrap(),
-            _ => None,
+        let long_ago = SystemTime::now() - Duration::from_secs(1000);
+        // in place, as long as before where `bytes` are
+        let write = |bytes: &[u8], time: Option<SystemTime>| {
+            let options = &mut File::options();
+            let mut file = options
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)
+                .unwrap();
+            file.write_all(bytes).unwrap();
+            file.set_len(bytes.len() as u64).unwrap();
+            if let Some(time) = time {
+                file.set_modified(time).unwrap();
+            }
         };
-        assert_eq!(told(&ending), None);
-        assert!(ending.is_inside_a_unit());
-        let first = told(&ending).unwrap();
-        assert!(first.2 && first.0 == thd.len() as u64 - 5);
-        // a copy of the guard knows it too, and does not look
+        write(&thd[..thd.len() - 5], Some(long_ago));
+        let ending = Ending::of(Arc::new(File::open(&path).unwrap()));
         let Ending::File(_, known) = &ending else {
             panic!("a file")
         };
-        *known.0.lock().unwrap() = Some((first.0, first.1, false));
+        let told = || *known.0.lock().unwrap();
+        assert_eq!(told(), None);
+        assert!(ending.is_inside_a_unit());
+        let first = told().unwrap();
+        assert!(first.1 && first.0.0 == thd.len() as u64 - 5);
+        // a copy of the guard knows it too, and does not look
+        *known.0.lock().unwrap() = Some((first.0, false));
         assert!(!ending.clone().is_inside_a_unit());
         *known.0.lock().unwrap() = Some(first);
-        let mut file = File::options().append(true).open(&path).unwrap();
-        file.write_all(&thd[thd.len() - 5..]).unwrap();
-        drop(file);
+        write(&thd, Some(long_ago));
         assert!(!ending.is_inside_a_unit());
-        assert_eq!(told(&ending).unwrap().0, thd.len() as u64);
+        assert_eq!(told().unwrap().0.0, thd.len() as u64);
+        // as long as before, and written later
+        write(&thd[..thd.len() - 5], Some(long_ago));
+        assert!(ending.is_inside_a_unit());
+        write(
+            &[&[0; 5], &thd[5..thd.len() - 5]].concat(),
+            Some(long_ago + Duration::from_secs(9)),
+        );
+        *known.0.lock().unwrap() = told().map(|(state, _)| (state, false));
+        assert!(ending.is_inside_a_unit());
+        // just now, and just now again, as long as before
+        write(&thd, None);
+        assert!(!ending.is_inside_a_unit());
+        assert_eq!(told(), None);
+        write(&[&[0; 5], &thd[..thd.len() - 5]].concat(), None);
+        assert!(ending.is_inside_a_unit());
+        assert_eq!(told(), None);
         drop(ending);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// A state is one to go by only where a later write shows in it.
+    #[test]
+    fn a_file_has_settled_once_its_time_is_past() {
+        let now = SystemTime::now();
+        let ago = |s| Some(now - Duration::from_secs(s));
+        assert_eq!(Told::settled(7, ago(3), now), ago(3).map(|time| (7, time)));
+        for time in [
+            None,
+            ago(2),
+            ago(1),
+            ago(0),
+            Some(now + Duration::from_secs(9)),
+        ] {
+            assert_eq!(Told::settled(7, time, now), None);
+        }
     }
 
     /// The place a file is read from is the one it had.
