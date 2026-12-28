@@ -332,11 +332,11 @@ impl Reach {
 pub(crate) struct Guard {
     pub(crate) on: OnBurst,
     pub(crate) reach: Reach,
-    /// The peak of each of the last units that are sound over all channels,
-    /// and their samples: the last 500 ms.
-    before: VecDeque<(u32, u32)>,
-    /// The peaks of the same units by channel, where that is held to.
-    each: VecDeque<Peaks>,
+    /// The peak of each of the last units that are sound, and their samples:
+    /// the last 500 ms. One over all channels or one of each, as `reach` has
+    /// a burst held to; the other list is empty.
+    all: VecDeque<(f32, u32)>,
+    each: VecDeque<(Peaks, u32)>,
     held: u32,
     /// The stretch the output is in, and the peaks that are a burst there.
     open: Option<(Suspect, [f64; 16])>,
@@ -352,14 +352,14 @@ pub(crate) struct Guard {
     buf: Vec<[i32; 16]>,
 }
 
-/// The largest magnitude of each channel.
-type Peaks = [u32; 16];
+/// The largest magnitude of each channel. A sample of 24 bits is exact in it,
+/// and a burst over that right to seven digits.
+type Peaks = [f32; 16];
 
 fn peaks(rows: &[[i32; 16]], channels: usize) -> Peaks {
     // Every unit of a stream comes here: no more columns than there are
-    // channels in, and compared as `f32`, which holds a sample of 24 bits
-    // exactly, a burst over that to seven digits, and which every x86-64
-    // compares several at a time.
+    // channels in, and as `f32`, which every x86-64 compares several of at a
+    // time.
     fn of<const N: usize>(rows: &[[i32; 16]]) -> Peaks {
         let (mut most, mut least) = ([0f32; N], [0f32; N]);
         for row in rows {
@@ -369,9 +369,13 @@ fn peaks(rows: &[[i32; 16]], channels: usize) -> Peaks {
                 least[c] = if v < least[c] { v } else { least[c] };
             }
         }
-        let mut peaks = [0; 16];
+        let mut peaks = [0f32; 16];
         for c in 0..N {
-            peaks[c] = most[c].max(-least[c]) as u32;
+            peaks[c] = if most[c] > -least[c] {
+                most[c]
+            } else {
+                -least[c]
+            };
         }
         peaks
     }
@@ -381,6 +385,24 @@ fn peaks(rows: &[[i32; 16]], channels: usize) -> Peaks {
         7..=8 => of::<8>(rows),
         9..=12 => of::<12>(rows),
         _ => of::<16>(rows),
+    }
+}
+
+/// The largest of `peaks`.
+fn most(peaks: &[f32]) -> f32 {
+    peaks.iter().fold(0., |a, &b| if b > a { b } else { a })
+}
+
+/// Adds the `peak` of a unit of `samples` samples to `before`, which has
+/// `held` of them, and lets go of the first ones that 500 ms go without.
+fn keep<T>(before: &mut VecDeque<(T, u32)>, held: &mut u32, peak: T, samples: u32, rate: u32) {
+    before.push_back((peak, samples));
+    *held += samples;
+    while let Some(&(_, first)) = before.front()
+        && *held - first >= rate / 2
+    {
+        *held -= first;
+        before.pop_front();
     }
 }
 
@@ -441,7 +463,14 @@ impl Guard {
         }
         let sound = self.open.as_ref().is_none_or(|(place, _)| place.sound);
         if sound && self.on == OnBurst::Mute && !unit.concealed {
-            self.remember(peaks(pcm, channels), pcm.len() as u32, unit.rate);
+            let (peaks, samples) = (peaks(pcm, channels), pcm.len() as u32);
+            let held = &mut self.held;
+            match self.reach {
+                Reach::Presentation => {
+                    keep(&mut self.all, held, most(&peaks), samples, unit.rate);
+                }
+                Reach::Channel => keep(&mut self.each, held, peaks, samples, unit.rate),
+            }
         }
         if self.muted | self.rising != 0 {
             return self.fade(pcm, fade(unit.rate));
@@ -484,7 +513,7 @@ impl Guard {
         };
         let peaks = &peaks(pcm, channels)[..channels.min(16)];
         place.samples += pcm.len() as u64;
-        place.peak = place.peak.max(peaks.iter().copied().max());
+        place.peak = place.peak.max(Some(most(peaks) as u32));
         if self.on == OnBurst::Keep || place.sound {
             return;
         }
@@ -533,7 +562,7 @@ impl Guard {
                 } else if i < n {
                     row[c] = raised(row[c], i, n);
                 }
-                self.faded[c] += 1;
+                self.faded[c] = n.min(self.faded[c] + 1);
             }
             if !falls && self.faded[c] >= n {
                 self.rising &= !(1 << c);
@@ -548,36 +577,20 @@ impl Guard {
         self.open.map(|(place, _)| place)
     }
 
-    fn remember(&mut self, peaks: Peaks, samples: u32, rate: u32) {
-        let most = peaks.iter().copied().max().unwrap_or(0);
-        self.before.push_back((most, samples));
-        if self.reach == Reach::Channel {
-            self.each.push_back(peaks);
-        }
-        self.held += samples;
-        while let Some(&(_, first)) = self.before.front()
-            && self.held - first >= rate / 2
-        {
-            self.held -= first;
-            self.before.pop_front();
-            self.each.pop_front();
-        }
-    }
-
     /// The peak that is a burst in each channel, after what was written. With
     /// less than 500 ms of it that is what there is; with none, only what is
     /// loud after any programme is a burst.
     fn limits(&self) -> [f64; 16] {
-        if self.before.is_empty() {
+        if self.held == 0 {
             return [LOUD; 16];
         }
-        let mut most = [0; 16];
-        if self.reach == Reach::Presentation {
-            most = [self.before.iter().map(|(peak, _)| *peak).max().unwrap_or(0); 16];
-        }
-        for peaks in &self.each {
+        let mut most = [self
+            .all
+            .iter()
+            .fold(0f32, |most, (peak, _)| most.max(*peak)); 16];
+        for (peaks, _) in &self.each {
             for (most, peak) in most.iter_mut().zip(peaks) {
-                *most = (*most).max(*peak);
+                *most = most.max(*peak);
             }
         }
         most.map(|peak| f64::from(peak).max(FLOOR) * RISE)
@@ -965,7 +978,11 @@ mod tests {
                     rows[1][c] = v;
                     let mut want = [0; 16];
                     want[c] = v.unsigned_abs();
-                    assert_eq!(peaks(&rows, channels), want, "{channels} {c} {v}");
+                    assert_eq!(
+                        peaks(&rows, channels),
+                        want.map(|v| v as f32),
+                        "{channels} {c} {v}"
+                    );
                 }
             }
         }

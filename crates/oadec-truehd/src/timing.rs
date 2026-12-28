@@ -327,6 +327,25 @@ impl TimingModel {
         ) = counted;
     }
 
+    /// How late a unit is that begins to arrive at `input_timing`, after the
+    /// one before it, and whether that is a [`TimingModel::late_arrival`].
+    fn lateness(&self, input_timing: u16) -> (u32, bool) {
+        if !self.has_prev || self.prev_unread {
+            return (0, false);
+        }
+        let spa = self.config.samples_per_au;
+        let interval = u32::from(input_timing.wrapping_sub(self.prev_input_timing));
+        let late = interval.saturating_sub(spa.max(self.prev_fifo));
+        (late, late > self.behind + spa / 5)
+    }
+
+    /// Whether the unit to come is late ([`TimingModel::late_arrival`]) if it
+    /// begins to arrive at `input_timing`.
+    #[must_use]
+    pub fn would_be_late(&self, input_timing: u16) -> bool {
+        self.lateness(input_timing).1
+    }
+
     /// Starts an access unit; returns whether its input timing jumped.
     pub fn begin_unit(&mut self, input_timing: u16, length_words: u32) -> bool {
         let spa = self.config.samples_per_au;
@@ -338,8 +357,9 @@ impl TimingModel {
         self.unit_branch = None;
         self.unit_missed_output = None;
         self.unit_gap = None;
-        self.late_arrival = None;
-        let behind = std::mem::take(&mut self.behind);
+        let (late, lost) = self.lateness(input_timing);
+        self.late_arrival = lost.then_some(late);
+        self.behind = if lost { 0 } else { late };
         self.interval = 0;
         // The major sync of this access unit, if it carried one, was read
         // before the unit began.
@@ -348,15 +368,6 @@ impl TimingModel {
         if self.has_prev {
             let interval = u32::from(input_timing.wrapping_sub(self.prev_input_timing));
             self.interval = interval;
-            if !self.prev_unread {
-                let latest = spa.max(self.prev_fifo);
-                let late = interval.saturating_sub(latest);
-                if late > behind + spa / 5 {
-                    self.late_arrival = Some(late);
-                } else {
-                    self.behind = late;
-                }
-            }
             let too_short = interval < spa >> 2;
             let under_fifo = interval < self.prev_fifo;
             // The previous access unit had to arrive during this interval, and

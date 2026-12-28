@@ -6,207 +6,180 @@
 //! ([`oadec_truehd::TimingModel::late_arrival`]). The next restart header
 //! tells the two apart, by the check word of the samples before it and by
 //! the output timing of every substream. So the units of such a stretch are
-//! held back until that header is there ([`Lookout`]), and a copy of the
-//! decoder reads them before the decode does ([`Vouched`]). The decode takes
-//! every unit in its order either way, and nothing is held back elsewhere.
-
-use std::borrow::Cow;
-use std::collections::VecDeque;
-use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+//! held back until that header is there, and a copy of the decoder reads
+//! them as they come ([`Lookout`]). Nothing is held back elsewhere.
+//!
+//! A [`Lookout`] stands right before the decode, on its thread and behind
+//! everything else that keeps units waiting: the decoder it asks has come to
+//! the unit before, so which unit is late and where the stretch of each
+//! presentation ends is the decoder's to say, and nobody else's.
 
 use oadec_truehd::{
-    AccessUnit, DecodeStats, Decoder, MultiDecoder, PresentationOut, StreamConfig, StreamTiming,
-    TimingModel, Unit,
+    DecodeStats, Decoder, MAX_PRESENTATIONS, MultiDecoder, PresentationOut, TimingModel, Unit,
 };
 
 /// The most units held back. A stretch that goes on longer is decoded as one
 /// that nothing vouches for.
 const MOST_UNITS: usize = 128;
 
-/// The units from a late one to the one that ends its stretch.
-type Stretch = Arc<[Unit]>;
+/// What a presentation came to in a unit read ahead of its decode.
+#[derive(Debug, Clone, Copy)]
+struct Read {
+    lost_before: bool,
+    suspect: bool,
+    /// The lossless checks made so far, and what speaks against the sound:
+    /// those that do not hold or were not made, units over their `max_bits`,
+    /// and output timings interrupted, of any substream.
+    checks: u64,
+    faults: [u64; 4],
+}
 
-/// Holds units back on their way to the decode.
+impl Read {
+    fn of((lost_before, suspect): (bool, bool), stats: &DecodeStats, timing: &TimingModel) -> Self {
+        Self {
+            lost_before,
+            suspect,
+            checks: stats.lossless_checks,
+            faults: [
+                stats.lossless_mismatches,
+                stats.lossless_checks_skipped,
+                stats.max_bits_violations,
+                timing.output_jumps,
+            ],
+        }
+    }
+}
+
+/// `None` for a presentation that has a fault in the unit, changes at it or
+/// is not there.
+type Reads = [Option<Read>; MAX_PRESENTATIONS];
+
+type Reader = dyn FnMut(&[u8]) -> Reads + Send;
+
+/// A copy of the decoder of each presentation of a decode, in their order,
+/// which reads the units held back.
+pub(crate) struct Ear(Box<Reader>);
+
+impl std::fmt::Debug for Ear {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Ear")
+    }
+}
+
+impl Ear {
+    pub(crate) fn of(mut decoders: Vec<Option<Decoder>>) -> Self {
+        Self(Box::new(move |unit| {
+            let mut reads = [None; MAX_PRESENTATIONS];
+            for (read, decoder) in reads.iter_mut().zip(&mut decoders) {
+                *read = decoder.as_mut().and_then(|decoder| {
+                    let made = decoder.decode_following(unit).ok()?;
+                    if made.fault.is_some() || made.change.is_some() {
+                        return None;
+                    }
+                    let said = (made.decoded.lost_before, made.decoded.suspect);
+                    Some(Read::of(said, decoder.stats(), decoder.timing()))
+                });
+            }
+            reads
+        }))
+    }
+
+    /// Of the one decoder of `presentations`.
+    pub(crate) fn of_every(mut decoder: MultiDecoder, presentations: Vec<usize>) -> Self {
+        Self(Box::new(move |unit| {
+            let mut said = [None; MAX_PRESENTATIONS];
+            if let Ok(made) = decoder.decode_concealing(unit) {
+                for (said, &p) in said.iter_mut().zip(&presentations) {
+                    if let Some(PresentationOut::Available {
+                        decoded,
+                        fault: None,
+                    }) = made.presentation(p)
+                    {
+                        *said = Some((p, (decoded.lost_before, decoded.suspect)));
+                    }
+                }
+            }
+            said.map(|said| {
+                let (p, said) = said?;
+                Some(Read::of(said, decoder.stats(p)?, decoder.timing(p)?))
+            })
+        }))
+    }
+}
+
+/// The stretch a presentation is in: the first of the units held that is of
+/// it, and what was counted there.
+#[derive(Debug, Clone, Copy)]
+struct Stretch {
+    from: usize,
+    at: Read,
+}
+
+/// Units that go on to the decode, and for which of its presentations their
+/// sound is vouched for, a bit each.
+pub(crate) type Ready = Vec<(Unit, u8)>;
+
+/// Holds units back before a decode.
 #[derive(Debug, Default)]
 pub(crate) struct Lookout {
-    config: Option<StreamConfig>,
-    timing: Option<TimingModel>,
-    held: VecDeque<Unit>,
-    /// The substreams without a restart header since the late unit, a bit
-    /// each.
-    waiting: u8,
-    /// Units held back that go on now.
-    ready: VecDeque<Unit>,
-    told: Vec<Sender<Stretch>>,
+    ear: Option<Ear>,
+    held: Ready,
+    stretches: [Option<Stretch>; MAX_PRESENTATIONS],
 }
 
 impl Lookout {
-    /// What a decode of these units is to ask.
-    pub(crate) fn vouched(&mut self) -> Vouched {
-        let (to, from) = channel();
-        self.told.push(to);
-        Vouched {
-            from,
-            next: None,
-            until: 0,
+    /// Takes the next unit of the decode, which is `late` for one of its
+    /// presentations or not. `None` where it is decoded as it comes, and else
+    /// the units to decode now, which may be none yet.
+    pub(crate) fn hear(
+        &mut self,
+        unit: &Unit,
+        late: bool,
+        ear: impl FnOnce() -> Ear,
+    ) -> Option<Ready> {
+        if self.ear.is_none() && !late {
+            return None;
         }
-    }
-
-    /// Takes the next unit of the stream and gives the next for the decode,
-    /// after which [`Self::next`] gives the others there are.
-    pub(crate) fn take<'u>(&mut self, unit: Cow<'u, Unit>) -> Option<Cow<'u, Unit>> {
-        let late = self.is_late(&unit);
-        if !late && self.held.is_empty() {
-            return Some(unit);
+        let reads = self.ear.get_or_insert_with(ear).0(&unit.bytes);
+        self.held.push((unit.clone(), 0));
+        for (p, (stretch, read)) in self.stretches.iter_mut().zip(reads).enumerate() {
+            *stretch = match (*stretch, read) {
+                (Some(Stretch { from, at }), Some(read)) if !read.suspect => {
+                    // of the header that ends the stretch, and of no other
+                    if read.checks > at.checks && read.faults == at.faults {
+                        for (_, sound) in &mut self.held[from..] {
+                            *sound |= 1 << p;
+                        }
+                    }
+                    None
+                }
+                (Some(Stretch { from, mut at }), Some(read)) => {
+                    at.checks = read.checks;
+                    Some(Stretch { from, at })
+                }
+                (None, Some(at)) if at.lost_before => Some(Stretch {
+                    from: self.held.len() - 1,
+                    at,
+                }),
+                _ => None,
+            };
         }
-        let read = AccessUnit::parse(&unit.bytes, self.config.as_ref());
-        let (restarts, all) = read.map_or((0, 0), |(au, _)| {
-            (
-                crate::burst::restarts_of(&au),
-                !(u8::MAX << au.directory.len()),
-            )
-        });
-        self.waiting = if late { all } else { self.waiting & all } & !restarts;
-        // two streams may meet at a restart header
-        if self.waiting == 0 && self.held.is_empty() {
-            return Some(unit);
-        }
-        self.held.push_back(unit.into_owned());
-        if self.waiting == 0 {
-            let stretch: Stretch = self.held.iter().cloned().collect();
-            self.told.retain(|to| to.send(Arc::clone(&stretch)).is_ok());
-        }
-        if self.waiting == 0 || self.held.len() == MOST_UNITS {
-            self.end();
-        }
-        self.next().map(Cow::Owned)
+        let over = self.held.len() == MOST_UNITS || self.stretches.iter().all(Option::is_none);
+        Some(if over { self.end() } else { Ready::new() })
     }
 
-    pub(crate) fn next(&mut self) -> Option<Unit> {
-        self.ready.pop_front()
-    }
-
-    /// No unit follows those held back.
-    pub(crate) fn end(&mut self) {
-        self.waiting = 0;
-        self.ready.append(&mut self.held);
-    }
-
-    fn is_late(&mut self, unit: &Unit) -> bool {
-        if unit.has_major_sync
-            && let Ok((au, config)) = AccessUnit::parse(&unit.bytes, None)
-            && let Some(sync) = &au.major_sync
-        {
-            let timing = StreamTiming::new(sync, &config);
-            self.timing
-                .get_or_insert_with(|| TimingModel::new(timing))
-                .update_config(timing);
-            self.config = Some(config);
-        }
-        let (Some(model), Some(&[a, b, c, d])) = (&mut self.timing, unit.bytes.first_chunk())
-        else {
-            return false;
-        };
-        let words = u16::from_be_bytes([a, b]) & 0xfff;
-        model.begin_unit(u16::from_be_bytes([c, d]), words.into());
-        model.end_unit();
-        model.late_arrival().is_some()
-    }
-}
-
-/// What a decode knows of the stretches to come.
-#[derive(Debug)]
-pub(crate) struct Vouched {
-    from: Receiver<Stretch>,
-    next: Option<Stretch>,
-    /// The unit that ends the last stretch that is sound.
-    until: u64,
-}
-
-impl Vouched {
-    /// Whether the unit at `offset`, which the decoder `copy` is taken of is
-    /// about to decode, is of a stretch whose sound is the encoder's.
-    pub(crate) fn holds<D: Reads>(&mut self, offset: u64, copy: impl Fn() -> D) -> bool {
-        while let Some(stretch) = self.next.take().or_else(|| self.from.try_recv().ok()) {
-            if offset < stretch[0].offset {
-                self.next = Some(stretch);
-                break;
-            }
-            // one before the start of the decode is passed over
-            if offset == stretch[0].offset && is_sound(copy(), &stretch) {
-                self.until = stretch[stretch.len() - 1].offset;
-            }
-        }
-        offset < self.until
-    }
-}
-
-/// Whether `decoder` reads `units` without a fault up to a restart header
-/// whose check word is that of the samples before it, with the output timing
-/// of no substream interrupted.
-fn is_sound(mut decoder: impl Reads, units: &[Unit]) -> bool {
-    let faults = |(stats, timing): (&DecodeStats, &TimingModel)| {
-        let unchecked = stats.lossless_mismatches + stats.lossless_checks_skipped;
-        (unchecked, timing.output_jumps)
-    };
-    let before = decoder.counted().map(faults);
-    for unit in units {
-        let checks = decoder.counted().map(|(stats, _)| stats.lossless_checks);
-        match decoder.read(&unit.bytes) {
-            Some(true) => {}
-            Some(false) => {
-                let after = decoder.counted();
-                return after.map(|(stats, _)| stats.lossless_checks) > checks
-                    && after.map(faults) == before;
-            }
-            None => return false,
-        }
-    }
-    false
-}
-
-/// A decoder of one presentation, as far as [`Vouched`] asks it.
-pub(crate) trait Reads {
-    /// Decodes a unit: whether its samples rest on what may be missing, or
-    /// `None` where it has a fault. After one the check of the next restart
-    /// header is not made.
-    fn read(&mut self, unit: &[u8]) -> Option<bool>;
-
-    fn counted(&self) -> Option<(&DecodeStats, &TimingModel)>;
-}
-
-impl Reads for Decoder {
-    fn read(&mut self, unit: &[u8]) -> Option<bool> {
-        let read = self.decode_following(unit).ok()?;
-        (read.fault.is_none() && read.change.is_none()).then_some(read.decoded.suspect)
-    }
-
-    fn counted(&self) -> Option<(&DecodeStats, &TimingModel)> {
-        Some((self.stats(), self.timing()))
-    }
-}
-
-/// One presentation of a decoder of several.
-impl Reads for (MultiDecoder, usize) {
-    fn read(&mut self, unit: &[u8]) -> Option<bool> {
-        match self.0.decode_concealing(unit).ok()?.presentation(self.1)? {
-            PresentationOut::Available {
-                decoded,
-                fault: None,
-            } => Some(decoded.suspect),
-            _ => None,
-        }
-    }
-
-    fn counted(&self) -> Option<(&DecodeStats, &TimingModel)> {
-        Some((self.0.stats(self.1)?, self.0.timing(self.1)?))
+    /// The units held back, after which none is.
+    pub(crate) fn end(&mut self) -> Ready {
+        std::mem::take(self).held
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use oadec_truehd::AccessUnit;
+
     use super::*;
+    use crate::decode::{Order, Session};
 
     const SCENE: &[u8] = include_bytes!("../../oadec-cli/tests/fixtures/authored-scene.mlp");
 
@@ -230,180 +203,194 @@ mod tests {
         unit.bytes[2..4].copy_from_slice(&at.to_be_bytes());
     }
 
-    /// How many units are given after each one taken, in their order.
-    fn given(lookout: &mut Lookout, units: &[Unit]) -> Vec<usize> {
-        let mut told = Vec::new();
+    /// Has `session` decode `units` as they come from `lookout`: how many it
+    /// has decoded after each of them came, and the ones that are vouched for.
+    fn decoded(session: &mut Session, units: &[Unit]) -> (Vec<usize>, Vec<usize>, Lookout) {
+        let (mut lookout, mut sound) = (Lookout::default(), Vec::new());
+        let mut at = units.iter().enumerate();
+        let mut done = 0;
         let each = units.iter().map(|unit| {
-            let mut next = lookout.take(Cow::Borrowed(unit));
-            while let Some(unit) = next {
-                told.push(unit.offset);
-                next = lookout.next().map(Cow::Owned);
+            let ear = || Ear::of(vec![session.copy()]);
+            let ready = lookout.hear(unit, session.is_late(unit), ear);
+            for (unit, vouched) in ready.unwrap_or_else(|| vec![(unit.clone(), 0)]) {
+                let (k, next) = at.next().unwrap();
+                assert_eq!(unit, *next);
+                sound.extend((vouched != 0).then_some(k));
+                session.decode(&unit, &mut Vec::new()).unwrap();
+                done += 1;
             }
-            told.len()
+            done
         });
-        let each = each.collect();
-        let want = units.iter().map(|unit| unit.offset);
-        assert!(told.iter().copied().eq(want.take(told.len())));
-        each
+        (each.collect(), sound, lookout)
+    }
+
+    fn session(presentation: usize) -> Session {
+        Session::new(presentation, false, Order::Stream)
     }
 
     #[test]
     fn units_are_held_back_after_a_late_one_and_nowhere_else() {
         let units = scene(8);
-        assert!(
-            given(&mut Lookout::default(), &units)
-                .into_iter()
-                .eq(1..=units.len())
-        );
+        let (each, sound, _) = decoded(&mut session(2), &units);
+        assert!(each.into_iter().eq(1..=units.len()) && sound.is_empty());
         let units = scene(9);
-        let mut lookout = Lookout::default();
-        let mut vouched = lookout.vouched();
-        // one that asks no more is told no more
-        drop(lookout.vouched());
-        let given = given(&mut lookout, &units);
-        assert_eq!(lookout.told.len(), 1);
-        let end = given[544..].iter().position(|&n| n > 543).unwrap() + 544;
+        let end = (544..).find(|&k| units[k].has_major_sync).unwrap();
         assert!((544..543 + MOST_UNITS).contains(&end), "{end}");
-        assert_eq!(
-            given[..end],
-            Vec::from_iter((1..=543).chain([543].repeat(end - 543)))[..]
-        );
-        assert_eq!(given[end..], Vec::from_iter(end + 1..=units.len())[..]);
-        let stretch = vouched.from.try_recv().unwrap();
-        assert_eq!(stretch[..], units[543..=end]);
-        assert!(vouched.from.try_recv().is_err());
-        // a stretch before the first unit decoded is passed over
-        let (to, from) = channel();
-        vouched = Vouched {
-            from,
-            next: None,
-            until: 0,
-        };
-        to.send(Arc::clone(&stretch)).unwrap();
-        to.send(stretch).unwrap();
-        let copy = || -> Decoder { unreachable!("asked of a unit within the stretch") };
-        assert!(!vouched.holds(units[544].offset, copy));
-        assert!(vouched.from.try_recv().is_err());
+        let (each, sound, _) = decoded(&mut session(2), &units);
+        assert_eq!(each[..543], Vec::from_iter(1..=543)[..]);
+        assert_eq!(each[543..end], vec![543; end - 543][..]);
+        assert_eq!(each[end..], Vec::from_iter(end + 1..=units.len())[..]);
+        assert_eq!(sound, Vec::from_iter(543..=end));
     }
 
     #[test]
-    fn a_stretch_lasts_until_every_substream_has_had_its_header() {
+    fn a_stretch_lasts_until_the_substreams_of_the_presentation_have_their_header() {
         let mut units = scene(0);
-        let restarts = |unit: &Unit| {
-            let (au, _) = AccessUnit::parse(&unit.bytes, None).ok()?;
-            Some(au.segments_start - 2 * au.directory.len())
-        };
-        let mut at = (543..units.len()).filter(|&k| restarts(&units[k]).is_some());
+        let mut at = (543..units.len()).filter(|&k| units[k].has_major_sync);
         let (one, next) = (at.next().unwrap(), at.next().unwrap());
         // a splice is no such place
         let mut spliced = units.clone();
         delay(&mut spliced[one], 9);
-        let mut lookout = Lookout::default();
-        let vouched = lookout.vouched();
-        given(&mut lookout, &spliced[..=one]);
-        assert!(vouched.from.try_recv().is_err());
-        let directory = restarts(&units[one]).unwrap();
-        // the header of the first substream is not there
-        units[one].bytes[directory] ^= 0x40;
+        let (each, sound, _) = decoded(&mut session(2), &spliced[..=one]);
+        assert!(each.into_iter().eq(1..=one + 1) && sound.is_empty());
+        // the last substream has no header in the first of the two
+        let (au, _) = AccessUnit::parse(&units[one].bytes, None).unwrap();
+        let last = au.segments_start - 2;
+        units[one].bytes[last] ^= 0x40;
         for unit in &mut units[one - 1..] {
             delay(unit, 9);
         }
+        for (presentation, end) in [(2, one), (3, next)] {
+            let (each, _, _) = decoded(&mut session(presentation), &units);
+            assert_eq!(
+                each[one - 2..end],
+                vec![one - 1; end - one + 2][..],
+                "{presentation}"
+            );
+            assert_eq!(each[end], end + 1);
+        }
+    }
+
+    #[test]
+    fn no_unit_is_late_where_none_is_decoded() {
+        let units = scene(9);
+        let mut before = session(2);
+        before.start_at(1e6);
+        let (each, sound, _) = decoded(&mut before, &units);
+        assert!(each.into_iter().eq(1..=units.len()) && sound.is_empty());
+        for ended in [
+            |s: &mut Session| s.gone = true,
+            |s: &mut Session| {
+                s.over = true;
+            },
+        ] {
+            let mut session = session(2);
+            decoded(&mut session, &units[..543]);
+            assert!(session.is_late(&units[543]));
+            ended(&mut session);
+            assert!(!session.is_late(&units[543]));
+        }
+    }
+
+    /// What is read of a unit after missing ones (`l`), of a suspect one
+    /// (`s`) and of one that is neither, with the checks and faults so far.
+    fn read(what: char, checks: u64, faults: [u64; 4]) -> Option<Read> {
+        Some(Read {
+            lost_before: what == 'l',
+            suspect: "ls".contains(what),
+            checks,
+            faults,
+        })
+    }
+
+    /// The units given after each of `reads`, and those vouched for.
+    fn told(reads: &[Vec<Option<Read>>]) -> (Vec<usize>, Vec<u8>) {
+        let units = scene(0);
+        let mut each = std::collections::VecDeque::from(reads.to_vec());
+        let mut ear = Some(Ear(Box::new(move |_| {
+            let mut reads = each.pop_front().unwrap();
+            reads.resize(MAX_PRESENTATIONS, None);
+            reads.try_into().unwrap()
+        })));
         let mut lookout = Lookout::default();
-        let vouched = lookout.vouched();
-        given(&mut lookout, &units);
-        let stretch = vouched.from.try_recv().unwrap();
-        assert_eq!(stretch[..], units[one - 1..=next]);
-    }
-
-    /// A decode told unit by unit: what it reads, and the checks held, not
-    /// held and skipped and the output timings interrupted after it.
-    struct Told {
-        units: std::vec::IntoIter<(Option<bool>, [u64; 4])>,
-        stats: DecodeStats,
-        timing: TimingModel,
-    }
-
-    impl Reads for Told {
-        fn read(&mut self, _: &[u8]) -> Option<bool> {
-            let (read, [held, not, skipped, jumps]) = self.units.next().unwrap();
-            self.stats.lossless_checks += held + not;
-            self.stats.lossless_mismatches += not;
-            self.stats.lossless_checks_skipped += skipped;
-            self.timing.output_jumps += jumps;
-            read
-        }
-
-        fn counted(&self) -> Option<(&DecodeStats, &TimingModel)> {
-            Some((&self.stats, &self.timing))
-        }
+        let mut sound = Vec::new();
+        let given = units[..reads.len()].iter().map(|unit| {
+            let ready = lookout.hear(unit, true, || ear.take().unwrap()).unwrap();
+            sound.extend(ready.iter().map(|(_, sound)| *sound));
+            ready.len()
+        });
+        (given.collect(), sound)
     }
 
     #[test]
     fn sound_is_what_the_header_at_the_end_vouches_for() {
-        let units = scene(0);
-        let config = StreamTiming {
-            samples_per_au: 40,
-            sampling_frequency: 48_000,
-            peak_data_rate: 0,
-            variable_rate: true,
-        };
-        let (on, end) = (Some(true), Some(false));
         let none = [0; 4];
-        for (told, want) in [
-            (vec![(on, none), (on, none), (end, [1, 0, 0, 0])], true),
-            // no check, one that fails, one that is not made
-            (vec![(on, none), (end, none)], false),
-            (vec![(on, none), (end, [0, 1, 0, 0])], false),
-            (vec![(on, none), (end, [0, 0, 1, 0])], false),
-            (vec![(on, [0, 0, 1, 0]), (end, [1, 0, 0, 0])], false),
-            // one before the end says nothing of what follows it
-            (vec![(on, [1, 0, 0, 0]), (end, none)], false),
-            (vec![(on, [0, 1, 0, 0]), (end, [1, 0, 0, 0])], false),
-            // the output timing of another substream
-            (vec![(on, none), (end, [1, 0, 0, 1])], false),
-            // a unit with a fault, and no end
-            (vec![(on, none), (None, none)], false),
-            (vec![(on, none), (on, [1, 0, 0, 0])], false),
+        let on = || read('s', 5, none);
+        let begin = || read('l', 5, none);
+        for (rest, want) in [
+            (vec![on(), read('.', 6, none)], 1),
+            // no check at the end, or one before it
+            (vec![on(), read('.', 5, none)], 0),
+            (vec![read('s', 6, none), read('.', 6, none)], 0),
+            // one that fails, one not made, a unit over its bits, and the
+            // output timing of another substream
+            (vec![on(), read('.', 6, [1, 0, 0, 0])], 0),
+            (vec![on(), read('.', 6, [0, 1, 0, 0])], 0),
+            (vec![on(), read('.', 6, [0, 0, 1, 0])], 0),
+            (vec![on(), read('.', 6, [0, 0, 0, 1])], 0),
+            (
+                vec![read('s', 5, [0, 0, 0, 1]), read('.', 6, [0, 0, 0, 1])],
+                0,
+            ),
+            // units are missing within it, which that says
+            (vec![begin(), read('.', 6, [0, 0, 0, 1])], 0),
         ] {
-            let units = &units[..told.len()];
-            let decoder = Told {
-                units: told.clone().into_iter(),
-                stats: DecodeStats::default(),
-                timing: TimingModel::new(config),
-            };
-            assert_eq!(is_sound(decoder, units), want, "{told:?}");
+            let reads: Vec<_> = [vec![begin()], rest].concat();
+            let reads: Vec<_> = reads.into_iter().map(|read| vec![read]).collect();
+            assert_eq!(told(&reads), (vec![0, 0, 3], vec![want; 3]), "{reads:?}");
         }
+        // a unit with a fault, which is given with those before it
+        let reads = [vec![begin()], vec![on()], vec![None]];
+        assert_eq!(told(&reads), (vec![0, 0, 3], vec![0; 3]));
+    }
+
+    #[test]
+    fn each_presentation_is_vouched_for_as_far_as_its_own_header() {
+        let none = [0; 4];
+        let (begin, on, end) = (read('l', 5, none), read('s', 5, none), read('.', 6, none));
+        // units are missing after the header of the first
+        let lost = read('l', 6, none);
+        let bad = read('.', 6, [0, 1, 0, 1]);
+        let reads = [
+            vec![begin, begin],
+            vec![end, on],
+            vec![lost, begin],
+            vec![bad, bad],
+        ];
+        assert_eq!(told(&reads), (vec![0, 0, 0, 4], vec![1, 1, 0, 0]));
+        // the first ends in a fault, the second is sound
+        let reads = [vec![begin, begin], vec![None, on], vec![None, end]];
+        assert_eq!(told(&reads), (vec![0, 0, 3], vec![2; 3]));
     }
 
     #[test]
     fn a_stretch_without_an_end_is_let_go() {
-        let units = scene(9);
-        let mut lookout = Lookout::default();
-        let vouched = lookout.vouched();
-        given(&mut lookout, &units[..543]);
-        // no restart header comes
-        let mut on = vec![units[543].clone()];
-        for k in 0..200 {
-            let mut unit = units[544].clone();
-            unit.offset += k;
-            delay(&mut unit, 40 * k as u16);
-            on.push(unit);
-        }
-        let each = given(&mut lookout, &on);
-        assert_eq!(each[..MOST_UNITS - 1], [0; MOST_UNITS - 1]);
-        assert_eq!(each[MOST_UNITS - 1..], Vec::from_iter(MOST_UNITS..=201)[..]);
+        let mut reads = vec![vec![read('s', 5, [0; 4])]; MOST_UNITS];
+        reads[0] = vec![read('l', 5, [0; 4])];
+        let mut given = vec![0; MOST_UNITS - 1];
+        given.push(MOST_UNITS);
+        assert_eq!(told(&reads), (given, vec![0; MOST_UNITS]));
         // the stream ends in it
-        let mut lookout = Lookout::default();
-        given(&mut lookout, &units[..543]);
-        assert_eq!(given(&mut lookout, &units[543..560]), [0; 17]);
-        lookout.end();
-        assert_eq!(std::iter::from_fn(|| lookout.next()).count(), 17);
-        // a unit that does not read ends it too
-        let mut broken = units[543..560].to_vec();
-        broken[3].bytes.truncate(5);
-        let mut lookout = Lookout::default();
-        given(&mut lookout, &units[..543]);
-        assert_eq!(given(&mut lookout, &broken)[..5], [0, 0, 0, 4, 5]);
-        assert!(vouched.from.try_recv().is_err());
+        let units = scene(9);
+        let (each, _, mut lookout) = decoded(&mut session(2), &units[..560]);
+        assert_eq!(each[559], 543);
+        let held = lookout.end();
+        assert_eq!(held.len(), 17);
+        assert!(
+            held.iter()
+                .zip(&units[543..])
+                .all(|(held, unit)| *held == (unit.clone(), 0))
+        );
+        assert!(lookout.end().is_empty());
     }
 }

@@ -1402,12 +1402,14 @@ film that hides the most of them, one unit in 99.7 %. A loss that is not found i
 enough to hide it.
 
 **Sound that is vouched for.** A decode holds the units back from such a place
-to the restart header, 128 of them at the most and nowhere else, and reads them
-with a copy of the decoder first. Where the check word of that header is the
-one of the samples before it, the output timing of every substream goes on and
-no unit had a fault, nothing is missing: the sound is written as it is, the
-exit code stays what it was, and the report says of the place that it is
-`sound`. The check word is that of the presentation's own substream and is made
+to the restart header that ends it, 128 of them at the most and nowhere else,
+and reads them with a copy of the decoder first. That header is the one after
+which every substream of the presentation has had one of its own; it speaks for
+the units before it and for none after it. Where its check word is the one of
+the samples before it, the output timing of every substream goes on and no unit
+had a fault or samples over its `max_bits`, nothing is missing: the sound is
+written as it is, the exit code stays what it was, and the report says of the
+place that it is `sound`. The check word is that of the presentation's own substream and is made
 of every sample of every channel written. It has 8 bits, so wrong sound passes
 it once in 256 times; the output timing has 16 bits in each substream, and a
 loss leaves it in place only where 65 536 samples are gone, or a multiple.

@@ -146,10 +146,17 @@ impl MultiDecoder {
         Some(self.engine.stats(k))
     }
 
-    /// The timing of presentation `p`, as [`Decoder::timing`] has it of one;
-    /// `None` when `p` was not selected.
-    ///
-    /// [`Decoder::timing`]: crate::Decoder::timing
+    /// Whether `unit`, the next access unit, begins to arrive so late that
+    /// others are missing before it
+    /// ([`Decoder::would_be_late`](crate::Decoder::would_be_late)).
+    #[must_use]
+    pub fn would_be_late(&self, unit: &[u8]) -> bool {
+        self.engine.would_be_late(unit)
+    }
+
+    /// The timing of presentation `p`, as
+    /// [`Decoder::timing`](crate::Decoder::timing) has it of one; `None`
+    /// when `p` was not selected.
     #[must_use]
     pub fn timing(&self, p: usize) -> Option<&TimingModel> {
         let k = (*self.lane.get(p)?)?;

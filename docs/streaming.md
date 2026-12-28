@@ -543,8 +543,8 @@ so that other threads can read it ahead ([`truehd.md`](truehd.md#a-decode-on-thr
 A queue that stays empty for 20 milliseconds is one the decode waits on: what
 was gathered is then decoded as it would be without the option, and goes out.
 
-In a TrueHD stream the units from one that arrives late to the next restart
-header, 128 at the most, wait for that header
+In a TrueHD stream the units from one that arrives late to the restart header
+that ends the place, 128 at the most, wait for that header
 ([`truehd.md`](truehd.md#after-a-loss)). `flush` does not hurry them, as what
 is told does not depend on it; nothing waits elsewhere.
 

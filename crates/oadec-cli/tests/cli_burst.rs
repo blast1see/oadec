@@ -713,6 +713,137 @@ fn sound_the_check_word_vouches_for_is_not_muted() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Has every one of `units` begin to arrive `samples` earlier.
+fn earlier(units: &mut [Vec<u8>], samples: u16) {
+    for unit in units {
+        let was = unit.clone();
+        arrives(unit, &was, samples.wrapping_neg());
+    }
+}
+
+/// The samples `unit` takes to arrive, at the peak rate `sync` says.
+fn takes(unit: &[u8], sync: &[u8]) -> u16 {
+    let (au, config) = oadec_truehd::AccessUnit::parse(sync, None).unwrap();
+    let timing = oadec_truehd::StreamTiming::new(&au.major_sync.unwrap(), &config);
+    let words = u32::from(unit[0] & 15) << 8 | u32::from(unit[1]);
+    timing.fifo_duration(words).max(40) as u16
+}
+
+/// A sound unit that comes late, a restart header that every substream but
+/// the last has, and units that are missing after it: what the header says of
+/// the sound before it says nothing of the burst that follows.
+#[test]
+fn a_header_vouches_for_nothing_after_it() {
+    let dir = temp("staggered");
+    let mut units = units_of(&std::fs::read(SCENE).unwrap());
+    let (au, _) = oadec_truehd::AccessUnit::parse(&units[125], None).unwrap();
+    let last = au.segments_start - 2;
+    mended(&mut units[125], |unit| unit[last] ^= 0x40);
+    let cut = |units: &[Vec<u8>]| {
+        [&units[..139], &units[140..184], &units[250..]]
+            .concat()
+            .concat()
+    };
+    let plain = written(&dir, "plain.mlp", &cut(&units));
+    let byte = units[..139].concat().len();
+    earlier(&mut units[..115], 9);
+    let late = cut(&units);
+    let path = written(&dir, "late.mlp", &late);
+    let options = ["--format", "pcm", "-p", "2"];
+    let (ran, report, want) = decode(&dir, "want", &plain, None, &options);
+    assert_eq!(ran.status.code(), Some(7));
+    let muted = report["delivery"]["suspect"]["places"][0]["muted"].clone();
+    assert!(muted.is_object(), "{report}");
+    for (n, (path, stdin, more)) in [
+        (path.as_str(), None, &[][..]),
+        (&path, None, &["--threads", "3"]),
+        ("-", Some(&late[..]), &[]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let options = [&options, more].concat();
+        let (ran, report, got) = decode(&dir, &format!("late{n}"), path, stdin, &options);
+        assert_eq!(ran.status.code(), Some(7), "{more:?}");
+        let places = &report["delivery"]["suspect"]["places"];
+        assert_eq!(places[0]["sound"], true, "{places}");
+        assert_eq!(
+            (&places[1]["byte_offset"], &places[1]["muted"]),
+            (&byte.into(), &muted)
+        );
+        assert!(places[1].get("sound").is_none(), "{places}");
+        assert!(got == want, "{more:?}");
+    }
+    let every = |tag: &str, path: &str| {
+        let into = dir.join(tag);
+        std::fs::create_dir(&into).unwrap();
+        let target = into.join("all.pcm");
+        let target = target.to_str().unwrap();
+        let args = ["decode", path, "-p", "all", "--format", "pcm", "-o", target];
+        assert_eq!(oadec(&args, None).status.code(), Some(7));
+        [0, 1, 2].map(|p| std::fs::read(into.join(format!("all.p{p}.pcm"))).unwrap())
+    };
+    assert!(every("every", &path) == every("every-plain", &plain));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A unit after one that does not read, or after a change of configuration,
+/// says nothing of how late the next may be: that one is late, and the sound
+/// after it is vouched for.
+#[test]
+fn how_late_a_unit_was_is_forgotten_where_the_decoder_forgets_it() {
+    let dir = temp("forgotten");
+    let mut units = units_of(&std::fs::read(SCENE).unwrap());
+    let options = ["--format", "pcm", "-p", "1"];
+    let split = [&options[..], &["--on-layout-change", "split"]].concat();
+
+    let mut other = units_of(&std::fs::read("tests/fixtures/truehd-51-88k.thd").unwrap());
+    let mut begun = units[513..760].to_vec();
+    earlier(&mut begun[..1], 10);
+    let wait = takes(&other[other.len() - 1], &other[0]) + 7;
+    let at = |unit: &[u8]| u16::from_be_bytes([unit[2], unit[3]]);
+    let by = at(&other[other.len() - 1])
+        .wrapping_add(wait)
+        .wrapping_sub(at(&begun[0]));
+    let alone = written(&dir, "alone.mlp", &units[513..760].concat());
+    let (_, _, want) = decode(&dir, "alone", &alone, None, &options);
+    earlier(&mut other, by);
+    let two = written(&dir, "two.mlp", &[other, begun].concat().concat());
+    let (_, report, got) = decode(&dir, "two", &two, None, &split);
+    let suspect = &report["delivery"]["suspect"];
+    assert_eq!(
+        (&suspect["count"], &suspect["places"][0]["sound"]),
+        (&1.into(), &true.into()),
+        "{report}"
+    );
+    assert!(got[1] == want[0]);
+
+    mended(&mut units[512], |unit| {
+        (unit[4], unit[5]) = (unit[4] | 0x0f, 0xff)
+    });
+    let path = written(&dir, "unread.mlp", &units.concat());
+    let (_, _, want) = decode(&dir, "want", &path, None, &options);
+    let wait = takes(&units[512], &units[500]) + 7;
+    let short = at(&units[513])
+        .wrapping_sub(at(&units[512]))
+        .wrapping_sub(wait);
+    earlier(&mut units[..513], 10u16.wrapping_sub(short));
+    earlier(&mut units[513..514], 10);
+    let path = written(&dir, "unread-late.mlp", &units.concat());
+    for (n, more) in [&[][..], &["--threads", "3"]].into_iter().enumerate() {
+        let options = [&options, more].concat();
+        let (_, report, got) = decode(&dir, &format!("late{n}"), &path, None, &options);
+        let suspect = &report["delivery"]["suspect"];
+        assert_eq!(
+            (&suspect["count"], &suspect["places"][0]["sound"]),
+            (&1.into(), &true.into()),
+            "{report}"
+        );
+        assert!(got == want);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// What is muted is the same whatever the way: a pipe, threads, a mono file
 /// a channel, `--on-error stop`.
 #[test]

@@ -41,7 +41,6 @@
 //! it: the output ends there, or the codec keeps the layout of the first
 //! unit where it can.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::Arc;
@@ -68,7 +67,7 @@ use crate::integrity::{Findings, Verdict};
 use crate::scan::Scan;
 use crate::source::{Walking, Watcher};
 use crate::threads::{Handed, Sections};
-use crate::vouch::Lookout;
+use crate::vouch::{Ear, Lookout};
 
 /// How many bytes [`decode_reader`] reads at a time, and the size of one
 /// piece in its queue.
@@ -1119,10 +1118,10 @@ struct TrueHd {
     split: bool,
     /// The members, once the first unit has said which they are.
     lanes: Vec<ThdLane>,
-    /// The units on their way to the decode: those held back after a late
-    /// one, and those the threads of the decode have.
-    lookout: Lookout,
+    /// The units on their way to the decode: those its threads have, and
+    /// those held back after a late one.
     sections: Option<Sections>,
+    lookout: Lookout,
     checks: Checks,
     waiting: VecDeque<Waiting>,
     /// Units framed so far.
@@ -1160,11 +1159,12 @@ impl ThdLane {
         self.failed.as_ref().is_none_or(|(at, _)| unit < *at)
     }
 
-    /// Decodes `unit`, the `index`th, and gives back what it came to: the
-    /// events, and the samples.
+    /// Decodes `unit`, the `index`th, whose sound is vouched for or not, and
+    /// gives back what it came to: the events, and the samples.
     fn take(
         &mut self,
         unit: &Unit,
+        sound: bool,
         index: u64,
         format: Format,
         spare: &mut Vec<Vec<u8>>,
@@ -1173,7 +1173,7 @@ impl ThdLane {
         self.kept.bytes.clear();
         self.said.clear();
         let opened_before = self.kept.spec.is_some();
-        let taken = delivery.take(unit, &mut self.kept, &mut self.said)?;
+        let taken = delivery.take(unit, sound, &mut self.kept, &mut self.said)?;
         let mut events = Vec::new();
         remarks(&self.said, &mut events);
         if !opened_before && let Some(spec) = self.kept.spec {
@@ -1287,8 +1287,8 @@ impl TrueHd {
                 threads: pcm.threads.unwrap_or(1),
             },
             lanes: Vec::new(),
-            lookout: Lookout::default(),
             sections: None,
+            lookout: Lookout::default(),
             checks: Checks::spawn(&options.name, gate.clone()),
             waiting: VecDeque::new(),
             units: 0,
@@ -1316,7 +1316,7 @@ impl TrueHd {
     /// The members, told by the first unit: the presentation the options
     /// name, or the default; or every presentation its major sync says the
     /// stream carries itself, each opened in `sink`.
-    fn lanes_of(&mut self, unit: &Unit, sink: &mut dyn EverySink) -> Result<Vec<ThdLane>> {
+    fn lanes_of(&self, unit: &Unit, sink: &mut dyn EverySink) -> Result<Vec<ThdLane>> {
         let presentations = if self.every {
             let (au, _) = oadec_truehd::AccessUnit::parse(&unit.bytes, None)?;
             let Some(ms) = au.major_sync else {
@@ -1339,7 +1339,6 @@ impl TrueHd {
             if self.follow {
                 delivery.session.follow_changes();
             }
-            delivery.session.vouched = Some(self.lookout.vouched());
             let opened = sink.open(presentation as u8);
             lanes.push(ThdLane {
                 presentation,
@@ -1391,15 +1390,6 @@ impl TrueHd {
                 }
             }
         }
-        let mut next = self.lookout.take(Cow::Owned(unit));
-        while let Some(unit) = next {
-            self.hand(unit.into_owned(), sink)?;
-            next = self.lookout.next().map(Cow::Owned);
-        }
-        Ok(())
-    }
-
-    fn hand(&mut self, unit: Unit, sink: &mut dyn EverySink) -> Result<()> {
         let Some(sections) = &mut self.sections else {
             return self.decode(Handed::Alone(unit), sink);
         };
@@ -1419,7 +1409,28 @@ impl TrueHd {
         self.tell(sink, true)
     }
 
+    /// Decodes `unit`, or holds it back for the restart header that says
+    /// whether a late one follows units that are missing.
     fn decode(&mut self, unit: Handed, sink: &mut dyn EverySink) -> Result<()> {
+        let goes_on = |lane: &&ThdLane| lane.failed.is_none();
+        let sessions = self.lanes.iter().filter(goes_on);
+        let late = sessions
+            .map(|lane| &lane.delivery.session)
+            .any(|session| session.is_late(&unit));
+        let copy = |lane: &ThdLane| Some(lane).filter(goes_on)?.delivery.session.copy();
+        let ear = || Ear::of(self.lanes.iter().map(copy).collect());
+        let Some(ready) = self.lookout.hear(&unit, late, ear) else {
+            return self.decode_now(unit, 0, sink);
+        };
+        for (unit, sound) in ready {
+            self.decode_now(Handed::Alone(unit), sound, sink)?;
+        }
+        Ok(())
+    }
+
+    /// Decodes `unit`, whose sound is vouched for in the members `sound`
+    /// says, a bit each.
+    fn decode_now(&mut self, unit: Handed, sound: u8, sink: &mut dyn EverySink) -> Result<()> {
         let index = self.units;
         self.units += 1;
         let mut told = Vec::with_capacity(self.lanes.len());
@@ -1429,7 +1440,13 @@ impl TrueHd {
                 told.push((Vec::new(), Vec::new()));
                 continue;
             }
-            match lane.take(&unit, index, self.format, &mut self.spare) {
+            match lane.take(
+                &unit,
+                sound & 1 << k != 0,
+                index,
+                self.format,
+                &mut self.spare,
+            ) {
                 Ok(made) => told.push(made),
                 Err(e) => {
                     if !self.every {
@@ -1438,7 +1455,6 @@ impl TrueHd {
                         self.tell(sink, true)?;
                         return Err(e);
                     }
-                    lane.delivery.session.vouched = None;
                     self.lanes[k].failed = Some((index, e));
                     told.push((Vec::new(), Vec::new()));
                 }
@@ -1503,11 +1519,11 @@ impl TrueHd {
         for unit in rest {
             self.unit(unit, sink)?;
         }
-        self.lookout.end();
-        while let Some(unit) = self.lookout.next() {
-            self.hand(unit, sink)?;
-        }
         self.flush(sink)?;
+        for (unit, sound) in self.lookout.end() {
+            self.decode_now(Handed::Alone(unit), sound, sink)?;
+        }
+        self.tell(sink, true)?;
         let pass = PassSummary {
             stats: self.extractor.stats,
             trailing_bytes,

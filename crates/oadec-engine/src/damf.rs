@@ -33,7 +33,7 @@ use crate::integrity::{Reason, Verdict, WrittenOutput};
 use crate::render::{Level, RenderTiming};
 use crate::source::Source;
 use crate::threads::Sections;
-use crate::vouch::Lookout;
+use crate::vouch::{Ear, Lookout};
 
 #[path = "damf_clock.rs"]
 mod clock;
@@ -2596,8 +2596,6 @@ pub fn write(
     if let Some(sections) = &sections {
         session.take_from(sections.ahead());
     }
-    let mut lookout = Lookout::default();
-    session.vouched = Some(lookout.vouched());
     let mut timeline = Timeline::new(opts.all_events);
     let player_timing = opts
         .render
@@ -2634,9 +2632,10 @@ pub fn write(
     // that begins another set); `None` has it read in a pass of its own when
     // the first set opens. `begins`: the unit begins another set, and the
     // set being written ends before it.
-    let mut on_unit = |unit: &oadec_truehd::Unit,
-                       given: Option<Box<Ahead>>,
-                       begins: bool|
+    let mut decode = |session: &mut Session,
+                      unit: &oadec_truehd::Unit,
+                      given: Option<Box<Ahead>>,
+                      begins: bool|
      -> Result<()> {
         if stopped.is_some() {
             // the rest is still framed, so the verdict covers the whole file
@@ -2850,6 +2849,7 @@ pub fn write(
                             summary =
                                 Some(before_unit(session.summary(), samples, shown.as_deref()));
                         }
+                        session.over = true;
                         stopped = Some(ConfigStop {
                             unit: unit_index,
                             offset: unit.offset,
@@ -3024,6 +3024,26 @@ pub fn write(
         }
         w.end_unit(remarks)
     };
+    // the last before the decode, behind the units the feed below holds
+    let mut lookout = Lookout::default();
+    let mut on_unit =
+        |unit: &oadec_truehd::Unit, mut given: Option<Box<Ahead>>, begins: bool| -> Result<()> {
+            let ear = || Ear::of(vec![session.copy()]);
+            let Some(mut ready) = lookout.hear(unit, session.is_late(unit), ear) else {
+                session.shaper.sound = false;
+                return decode(&mut session, unit, given, begins);
+            };
+            if begins || given.is_some() {
+                ready.append(&mut lookout.end());
+            }
+            for (held, sound) in &ready {
+                session.shaper.sound = *sound != 0;
+                let this = held.offset == unit.offset;
+                let given = given.take_if(|_| this);
+                decode(&mut session, held, given, this && begins)?;
+            }
+            Ok(())
+        };
 
     // Under `--on-layout-change split` a unit that changes the configuration
     // or the channels of the presentation begins another set, and the units
@@ -3060,7 +3080,6 @@ pub fn write(
                 .map_err(|e| crate::pipeline::read_error(source.name(), e))?
                 .framed_as(crate::pipeline::Codec::TrueHd);
             let end = crate::threads::walk(
-                lookout,
                 sections,
                 |unit| feed.take(unit, &mut on_unit),
                 |each| {
@@ -3084,7 +3103,6 @@ pub fn write(
         run()
     } else {
         crate::threads::walk(
-            lookout,
             sections,
             |unit| feed.take(unit, &mut on_unit),
             |each| input::for_each_unit(source, |unit| each(Cow::Owned(unit))),
@@ -3097,6 +3115,12 @@ pub fn write(
             )
         })
     };
+    // the stream ended, or could not be read on, with units held back
+    let held = lookout.end().into_iter().try_for_each(|(unit, sound)| {
+        session.shaper.sound = sound != 0;
+        decode(&mut session, &unit, None, false)
+    });
+    let passed = held.and(passed);
     // the writes the writer still holds come before whatever the pass
     // failed on after them
     // A writer that failed took its files away, and a failed write takes

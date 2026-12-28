@@ -1649,6 +1649,17 @@ impl Engine {
         &self.lanes[lane].timing
     }
 
+    /// Whether access units are missing before `unit`, the next, for all
+    /// its header says ([`TimingModel::would_be_late`]).
+    pub(crate) fn would_be_late(&self, unit: &[u8]) -> bool {
+        let Some(&[_, _, a, b]) = unit.first_chunk() else {
+            return false;
+        };
+        let at = u16::from_be_bytes([a, b]);
+        let mut lanes = self.lanes.iter().filter(|lane| lane.live());
+        lanes.any(|lane| lane.timing.would_be_late(at))
+    }
+
     fn channels(&self, lane: usize) -> usize {
         self.sub[self.lanes[lane].top].max_matrix_chan + 1
     }
@@ -2337,6 +2348,14 @@ impl Decoder {
     #[must_use]
     pub fn timing(&self) -> &TimingModel {
         &self.lane().timing
+    }
+
+    /// Whether `unit`, the next access unit, begins to arrive so late that
+    /// others are missing before it: if it has no restart header it is
+    /// [`Decoded::lost_before`]. Nothing is decoded.
+    #[must_use]
+    pub fn would_be_late(&self, unit: &[u8]) -> bool {
+        self.engine.would_be_late(unit)
     }
 
     /// Decodes one access unit.

@@ -23,7 +23,7 @@ use crate::missing::{self, MissingList};
 use crate::output::carrying;
 use crate::source::Source;
 use crate::threads::{self, Ahead, Sections};
-use crate::vouch::{Lookout, Vouched};
+use crate::vouch::{Ear, Lookout};
 
 /// Output container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,8 +249,7 @@ pub struct Shaper {
     units_seen: u64,
     /// Finds what follows access units that are missing, and mutes it.
     guard: Guard,
-    /// The unit is of a stretch whose lossless check holds
-    /// ([`Vouched::holds`]).
+    /// The unit is of a stretch whose lossless check holds ([`Lookout`]).
     pub(crate) sound: bool,
 }
 
@@ -509,9 +508,8 @@ pub struct Session {
     /// What is read of the units to come, in a decode on threads
     /// ([`crate::threads`]).
     ahead: Option<Ahead>,
-    /// What is known of the stretches after a late unit, where the units
-    /// come by a [`Lookout`].
-    pub(crate) vouched: Option<Vouched>,
+    /// The decode has ended before the stream does.
+    pub(crate) over: bool,
 }
 
 /// The substream whose matrices make presentation `p` of `config`: the
@@ -560,7 +558,7 @@ impl Session {
             sync: None,
             gone: false,
             ahead: None,
-            vouched: None,
+            over: false,
         }
     }
 
@@ -666,6 +664,18 @@ impl Session {
         repeats
     }
 
+    /// Whether `unit`, the next to decode, is late
+    /// ([`Decoder::would_be_late`]).
+    pub(crate) fn is_late(&self, unit: &Unit) -> bool {
+        let mut decoder = self.decoder.iter();
+        !self.over && !self.gone && decoder.any(|decoder| decoder.would_be_late(&unit.bytes))
+    }
+
+    /// A copy of the decoder, to read ahead of it.
+    pub(crate) fn copy(&self) -> Option<Decoder> {
+        self.decoder.clone()
+    }
+
     /// Decodes one access unit; `None` for a dropped duplicate or one before the
     /// requested start.
     ///
@@ -763,10 +773,6 @@ impl Session {
             ahead.idle(false);
             ahead.give(decoder, unit);
         }
-        self.shaper.sound = match &mut self.vouched {
-            Some(vouched) => vouched.holds(unit.offset, || decoder.clone()),
-            None => false,
-        };
         let index = decoder.stats().units;
         let samples_per_unit = u32::from(decoder.config().samples_per_au);
         let source = decoder.source_presentation();
@@ -805,6 +811,7 @@ impl Session {
                 return Ok(None);
             }
             Err(e) => {
+                self.over = true;
                 return Err(anyhow::Error::new(e)
                     .context(format!("decoding access unit at byte {}", unit.offset)));
             }
@@ -1772,14 +1779,16 @@ impl Delivery {
         })
     }
 
-    /// Decodes `unit` and writes its samples to `sink`; what the decode has
-    /// to say goes to `remarks`.
+    /// Decodes `unit`, whose sound is vouched for or not ([`Lookout`]), and
+    /// writes its samples to `sink`; what the decode has to say goes to
+    /// `remarks`.
     ///
     /// # Errors
     /// What the decode gives where it cannot go on, and what the sink gives.
     pub(crate) fn take(
         &mut self,
         unit: &Unit,
+        sound: bool,
         sink: &mut dyn PcmSink,
         remarks: &mut dyn Write,
     ) -> Result<Taken> {
@@ -1788,6 +1797,7 @@ impl Delivery {
             return Ok(Taken::Nothing);
         }
         let session = &mut self.session;
+        session.shaper.sound = sound;
         let index = session.stats().map_or(0, |s| s.units);
         let frame = match session.decode(unit, remarks) {
             Ok(frame) => frame,
@@ -1795,7 +1805,6 @@ impl Delivery {
                 return match ConfigStop::from_error(&e, index, unit.offset) {
                     Some(stop) if self.output_started => {
                         self.stopped = Some(stop);
-                        self.session.vouched = None;
                         Ok(Taken::Stopped)
                     }
                     _ => Err(e),
@@ -1923,13 +1932,27 @@ pub fn decode(
         delivery.session.take_from(sections.ahead());
     }
     let mut lookout = Lookout::default();
-    delivery.session.vouched = Some(lookout.vouched());
+    let mut take = |delivery: &mut Delivery, unit: &Unit, sound: bool| {
+        delivery.take(unit, sound, sink, remarks).map(|_| ())
+    };
     let pass = threads::walk(
-        lookout,
         sections,
-        |unit| delivery.take(unit, sink, remarks).map(|_| ()),
+        |unit| {
+            let session = &delivery.session;
+            let ear = || Ear::of(vec![session.copy()]);
+            match lookout.hear(unit, session.is_late(unit), ear) {
+                None => take(&mut delivery, unit, false),
+                Some(ready) => ready
+                    .iter()
+                    .try_for_each(|(unit, sound)| take(&mut delivery, unit, *sound != 0)),
+            }
+        },
         |each| input::for_each_unit(source, |unit| each(Cow::Owned(unit))),
-    )?;
+    );
+    for (unit, sound) in lookout.end() {
+        take(&mut delivery, &unit, sound != 0)?;
+    }
+    let pass = pass?;
     let Delivery {
         session,
         samples,
@@ -2010,6 +2033,10 @@ struct Written {
     stopped: Option<ConfigStop>,
 }
 
+/// The decoder of every presentation, with the samples of a unit, and what
+/// is made of each.
+type Every = (Option<(oadec_truehd::MultiDecoder, u32)>, Vec<Written>);
+
 /// A write that fails ends the run, and takes back the files of every
 /// presentation with its own (docs/output.md): where one of `files` failed
 /// to write, every one of them is taken back. A pass that fails on its
@@ -2081,8 +2108,7 @@ pub fn run_every(
     // them
     let check = crate::verify::spawn_stream_check(source);
     let wav = form.container.states_the_channels();
-    let mut decoder: Option<(oadec_truehd::MultiDecoder, u32)> = None;
-    let mut every: Vec<Written> = Vec::new();
+    let mut of: Every = (None, Vec::new());
     let mut buf = Vec::with_capacity(160 * 16 * 3);
     let member_failed = |presentation, error: &(dyn std::error::Error + 'static)| {
         if let Some(watcher) = source.diagnostic_watcher() {
@@ -2092,10 +2118,7 @@ pub fn run_every(
             );
         }
     };
-    let mut lookout = Lookout::default();
-    // of each of `every`
-    let mut vouched = Vec::from_iter((0..4).map(|_| lookout.vouched()));
-    let on_unit = |unit: &Unit| {
+    let mut on_unit = |(decoder, every): &mut Every, unit: &Unit, sound: u8| {
         if decoder.is_none() {
             let (au, _) = AccessUnit::parse(&unit.bytes, None)?;
             let Some(ms) = au.major_sync else {
@@ -2105,7 +2128,6 @@ pub fn run_every(
             let carried: Vec<usize> = (0..oadec_truehd::MAX_PRESENTATIONS)
                 .filter(|&p| config.presentations.is_carried(p))
                 .collect();
-            vouched.truncate(carried.len());
             let mut made = oadec_truehd::MultiDecoder::new(&ms, &carried)?;
             made.keep_duplicates(keep_duplicates);
             for &p in &carried {
@@ -2138,7 +2160,7 @@ pub fn run_every(
                     stopped: None,
                 });
             }
-            decoder = Some((made, u32::from(config.samples_per_au)));
+            *decoder = Some((made, u32::from(config.samples_per_au)));
         }
         let Some((multi, samples_per_unit)) = decoder.as_mut() else {
             return Ok(());
@@ -2151,9 +2173,8 @@ pub fn run_every(
             .iter()
             .map(|w| multi.stats(w.presentation).map_or(0, |s| s.units))
             .collect();
-        for (w, vouched) in every.iter_mut().zip(&mut vouched) {
-            let one = || (multi.clone(), w.presentation);
-            w.shaper.sound = vouched.holds(unit.offset, one);
+        for (k, w) in every.iter_mut().enumerate() {
+            w.shaper.sound = sound & 1 << k != 0;
         }
         let decoded = match multi.decode_concealing(&unit.bytes) {
             Ok(decoded) => decoded,
@@ -2238,9 +2259,30 @@ pub fn run_every(
         }
         Ok(())
     };
-    let pass = threads::walk(lookout, None, on_unit, |each| {
-        input::for_each_unit(source, |unit| each(Cow::Owned(unit)))
+    let mut lookout = Lookout::default();
+    let mut pass = input::for_each_unit(source, |unit| {
+        let (decoder, every) = &of;
+        let decoder = decoder.as_ref().map(|(multi, _)| multi);
+        let goes_on = every.iter().any(|w| w.stopped.is_none());
+        let late = goes_on && decoder.is_some_and(|multi| multi.would_be_late(&unit.bytes));
+        let ear = || {
+            let presentations = every.iter().map(|w| w.presentation).collect();
+            Ear::of_every(decoder.expect("one is late").clone(), presentations)
+        };
+        match lookout.hear(&unit, late, ear) {
+            None => on_unit(&mut of, &unit, 0),
+            Some(ready) => ready
+                .iter()
+                .try_for_each(|(unit, sound)| on_unit(&mut of, unit, *sound)),
+        }
     });
+    for (unit, sound) in lookout.end() {
+        if let Err(e) = on_unit(&mut of, &unit, sound) {
+            pass = Err(e);
+            break;
+        }
+    }
+    let (decoder, mut every) = of;
     let pass = match pass {
         Ok(pass) => pass,
         Err(e) => {
