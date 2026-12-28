@@ -669,8 +669,10 @@ that the decoder relies on. Clause numbers refer to that document.
   22 dB louder than the decode of a stream that goes on. So the tail is kept,
   and the reports give its length as `flushed_tail_samples`
   ([`exit-codes.md`](exit-codes.md#the-state-of-a-delivery)): cut that much to
-  have the samples that the stream alone decides. With `--joc-low-fir` the
-  length is that of the filter given, and the reports leave it out.
+  have the samples that the stream alone decides. A render that ends in
+  channels alone has no such tail, and its report no such field. With
+  `--joc-low-fir` the length is that of the filter given, and the reports
+  leave it out.
 - **The LFE** is not part of JOC (table 47, note); it comes from the core
   decode and is aligned with the objects by delaying the objects' start by
   the filter bank delay.

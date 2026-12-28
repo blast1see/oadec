@@ -340,6 +340,8 @@ struct Set {
     said: String,
     verdict: Verdict,
     missing: usize,
+    /// What the report says of the samples made with silence after the end.
+    tail: Option<u64>,
 }
 
 impl Set {
@@ -380,6 +382,7 @@ fn written_as(tag: &str, bytes: &[u8], options: &ObjectOptions, compat: JocCompa
         said: String::from_utf8(said).unwrap(),
         verdict: findings.verdict(),
         missing: findings.missing().len(),
+        tail: source.record().delivery().flushed_tail,
     };
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
@@ -807,6 +810,48 @@ fn a_render_plays_the_channels_of_a_part_without_objects() {
     let between = 11 * FRAME..20 * FRAME - DECODER_DELAY;
     assert!(apart(&set.rows, &sound.rows, between) < 1e-6);
     tells(&parts, &[("joc.program_change", 3)]);
+}
+
+/// The report has the samples at the end of a render that come out of the
+/// filter banks with silence after the stream: those the same stream has
+/// otherwise where it goes on. Channels that are decoded at the end are none.
+#[test]
+fn the_tail_of_a_render_is_of_its_objects_alone() {
+    let ends = |of: &[(Part, usize)]| -> Vec<Part> {
+        let parts = of.iter();
+        parts
+            .flat_map(|&(part, n)| std::iter::repeat_n(part, n))
+            .collect()
+    };
+    for (parts, tail) in [
+        (ends(&[(Back, 8)]), 1217),
+        (ends(&[(Back, 7), (Flat, 1)]), 0),
+        (ends(&[(Back, 4), (Flat, 4)]), 0),
+        // objects again that nothing has said the place of
+        (ends(&[(Back, 4), (Flat, 3), (Placeless, 1)]), 0),
+        // from the first sample of the last frame but the 256 of the decoder,
+        // and from 320 samples behind it
+        (ends(&[(Back, 4), (Flat, 3), (Back, 1)]), 1217),
+        (ends(&[(Back, 4), (Flat, 3), (Front, 1)]), 960),
+        (ends(&[(Back, 4), (Flat, 2), (Front, 2)]), 1217),
+    ] {
+        let set = render("tail", &stream(&parts));
+        // the last frame once more
+        let on = [&parts[..], &parts[parts.len() - 1..]].concat();
+        let on = render("tail-on", &stream(&on));
+        let same = set.rows.iter().zip(&on.rows).take_while(|(a, b)| a == b);
+        let other = set.rows.len() - same.count();
+        assert_eq!(set.tail, (tail > 0).then_some(tail), "{parts:?}, {other}");
+        // the first of them hardly have a part in the filters
+        let tail = tail as usize;
+        assert!(
+            (tail.saturating_sub(256)..=tail).contains(&other),
+            "{parts:?}: {other}"
+        );
+    }
+    // the objects of a DAMF set end where the channels begin
+    let set = damf("tail-damf", &stream(&ends(&[(Back, 4), (Flat, 4)])));
+    assert_eq!((set.partial, set.tail), (true, Some(1217)));
 }
 
 /// The channels play at the level they are coded at, whatever clip gain the

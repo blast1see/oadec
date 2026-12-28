@@ -34,7 +34,7 @@ Semantic Versioning.
 - `--json --report -` gives one document for DAMF, ADM and `--render` too.
 - The reports of JOC objects give the 1,217 samples at the end that are made
   with silence after the stream (`flushed_tail_samples`). The samples are
-  unchanged.
+  unchanged. A render that ends in channels alone has none, and no such field.
 - `decode --drop-decoder-delay` leaves the first 256 samples, the decoder's
   delay, out of a decode of AC-3 or E-AC-3 to samples, so that it lines up with
   the object outputs and `--render` of the same stream. With

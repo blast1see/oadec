@@ -58,7 +58,7 @@
               "items": {"$ref": "#/$defs/missing"}
             },
             "flushed_tail_samples": {
-              "description": "The last samples of an output of JOC objects, reconstructed with silence after the end of the stream",
+              "description": "The last samples of an output of JOC objects, reconstructed with silence after the end of the stream; a render that ends in channels alone has none",
               "type": "integer",
               "minimum": 1
             },

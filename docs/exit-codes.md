@@ -232,9 +232,11 @@ follow from it.
   that is not `sound` the length is not `exact`, and an output that would be
   `complete` is `damaged`.
   Muted samples exit 7; a place where nothing was muted changes no exit code.
-- `length.flushed_tail_samples` is on the outputs of JOC objects: their last
-  1,217 samples are reconstructed with silence after the end of the stream
-  ([`joc.md`](joc.md)).
+- `length.flushed_tail_samples` is on the audio outputs that end in JOC
+  objects: their last 1,217 samples are reconstructed with silence after the
+  end of the stream ([`joc.md`](joc.md)). A render that ends in channels alone
+  does not have the field, and one whose objects begin again within those
+  samples has the number from there on.
 - `length.dropped_delay_samples` is there where `--drop-decoder-delay` left
   samples out, and is how many, per channel; `length.samples` does not count
   them. They are no missing part and change neither `status` nor `exact`. The
