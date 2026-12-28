@@ -415,4 +415,15 @@ mod tests {
         replay.keep(&[0; 16], &config, 3, false);
         assert_eq!(replay.segments.len(), 1);
     }
+
+    #[test]
+    fn a_change_ends_a_stretch_whatever_substreams_it_waited_for() {
+        let mut clock = Clock::default();
+        clock.suspect.take(true, 0, 0b1111, (7, Some(0)), 40);
+        clock.begin_again();
+        // an object presentation of fewer substreams
+        clock.suspect.take(false, 0b1011, 0b1011, (8, Some(40)), 40);
+        let places = clock.suspect.end();
+        assert_eq!((places.count(), places.kept()[0].samples), (1, 40));
+    }
 }

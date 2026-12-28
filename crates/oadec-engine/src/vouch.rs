@@ -169,7 +169,8 @@ fn is_sound(mut decoder: impl Reads, units: &[Unit]) -> bool {
 /// A decoder of one presentation, as far as [`Vouched`] asks it.
 pub(crate) trait Reads {
     /// Decodes a unit: whether its samples rest on what may be missing, or
-    /// `None` where they are not all its own.
+    /// `None` where it has a fault. After one the check of the next restart
+    /// header is not made.
     fn read(&mut self, unit: &[u8]) -> Option<bool>;
 
     fn counted(&self) -> Option<(&DecodeStats, &TimingModel)>;
@@ -178,8 +179,7 @@ pub(crate) trait Reads {
 impl Reads for Decoder {
     fn read(&mut self, unit: &[u8]) -> Option<bool> {
         let read = self.decode_following(unit).ok()?;
-        (read.fault.is_none() && read.change.is_none() && !read.decoded.concealed)
-            .then_some(read.decoded.suspect)
+        (read.fault.is_none() && read.change.is_none()).then_some(read.decoded.suspect)
     }
 
     fn counted(&self) -> Option<(&DecodeStats, &TimingModel)> {
@@ -194,7 +194,7 @@ impl Reads for (MultiDecoder, usize) {
             PresentationOut::Available {
                 decoded,
                 fault: None,
-            } if !decoded.concealed => Some(decoded.suspect),
+            } => Some(decoded.suspect),
             _ => None,
         }
     }
@@ -295,6 +295,13 @@ mod tests {
         };
         let mut at = (543..units.len()).filter(|&k| restarts(&units[k]).is_some());
         let (one, next) = (at.next().unwrap(), at.next().unwrap());
+        // a splice is no such place
+        let mut spliced = units.clone();
+        delay(&mut spliced[one], 9);
+        let mut lookout = Lookout::default();
+        let vouched = lookout.vouched();
+        given(&mut lookout, &spliced[..=one]);
+        assert!(vouched.from.try_recv().is_err());
         let directory = restarts(&units[one]).unwrap();
         // the header of the first substream is not there
         units[one].bytes[directory] ^= 0x40;
@@ -348,6 +355,7 @@ mod tests {
             (vec![(on, none), (end, none)], false),
             (vec![(on, none), (end, [0, 1, 0, 0])], false),
             (vec![(on, none), (end, [0, 0, 1, 0])], false),
+            (vec![(on, [0, 0, 1, 0]), (end, [1, 0, 0, 0])], false),
             // one before the end says nothing of what follows it
             (vec![(on, [1, 0, 0, 0]), (end, none)], false),
             (vec![(on, [0, 1, 0, 0]), (end, [1, 0, 0, 0])], false),

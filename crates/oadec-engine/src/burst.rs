@@ -255,7 +255,6 @@ impl Places {
     /// The configuration is another from here on: a stretch ends with the
     /// one it is in.
     pub(crate) fn close(&mut self) {
-        self.waiting = 0;
         if let Some(place) = self.open.take() {
             self.list.push(place);
         }
@@ -650,7 +649,7 @@ mod tests {
         /// The first unit after a loss, and whether it was muted.
         fn mutes(&mut self, value: i32) -> bool {
             self.unit(&flat(value), true, true);
-            self.out.last() == Some(&[0; 16])
+            self.out.last().unwrap()[..2] == [0; 2]
         }
     }
 
@@ -720,14 +719,16 @@ mod tests {
             assert_eq!(run.mutes(value), burst, "{value} after {before}");
         }
         // what is held to is the half second before, and no more
-        let after = |units| {
-            let mut run = Run::new(OnBurst::Mute, Reach::Presentation);
-            run.sound(100_000, 1);
-            run.sound(10_000, units);
-            run.mutes(150_000)
-        };
-        assert!(!after(599));
-        assert!(after(600));
+        for reach in [Reach::Presentation, Reach::Channel] {
+            let after = |units| {
+                let mut run = Run::new(OnBurst::Mute, reach);
+                run.sound(100_000, 1);
+                run.sound(10_000, units);
+                run.mutes(150_000)
+            };
+            assert!(!after(599));
+            assert!(after(600));
+        }
     }
 
     #[test]
@@ -758,8 +759,7 @@ mod tests {
         for reach in [Reach::Channel, Reach::Presentation] {
             let mut run = Run::new(OnBurst::Mute, reach);
             run.sound(10_000, 2);
-            run.mutes(30_000);
-            assert_eq!(run.out[3 * UNIT - 1][..2], [0; 2]);
+            assert!(run.mutes(30_000));
             run.guard.change(&mut run.list);
             assert_eq!((run.list.count(), run.guard.still_open()), (1, None));
             run.guard.reach = reach;
@@ -811,6 +811,17 @@ mod tests {
         assert!(down.windows(2).all(|w| w[0] > w[1]), "{down:?}");
         assert!(up[0] > down[11] && up[0] - down[11] < 700, "{out:?}");
         assert_eq!((up[19], up[20]), (10_000, 10_000));
+        // a second burst goes down as the first did
+        run.unit(&flat(30_000)[..12], true, true);
+        assert!(
+            run.out
+                .iter()
+                .rev()
+                .take(12)
+                .rev()
+                .map(|row| row[0])
+                .eq(down.iter().copied())
+        );
     }
 
     #[test]

@@ -398,7 +398,6 @@ impl TimingModel {
     /// the one after it arrives is no evidence of a loss, and how late the
     /// one before it was says nothing any more.
     pub fn pass_unread_unit(&mut self) {
-        self.behind = 0;
         self.prev_unread = true;
     }
 

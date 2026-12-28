@@ -384,7 +384,8 @@ fn every_way_finds_the_same_places() {
         ),
     ] {
         let path = dir.join(format!("{name}.mlp"));
-        std::fs::write(&path, units.concat()).unwrap();
+        let stream = units.concat();
+        std::fs::write(&path, &stream).unwrap();
         let path = path.to_str().unwrap();
         let damf = |tag: &str, more: &[&str]| {
             let options = [&["--format", "damf"], more].concat();
@@ -393,8 +394,11 @@ fn every_way_finds_the_same_places() {
         };
         let checked = oadec(&["verify", path, "--json"], None).stdout;
         let checked: Value = serde_json::from_slice(&checked).unwrap();
+        let pcm = ["--format", "pcm", "-p", "3"];
+        let (_, piped, _) = decode(&dir, &format!("{name}-pipe"), "-", Some(&stream), &pcm);
         for (way, found) in [
             ("decode", damf("whole", &[])),
+            ("pipe", piped["delivery"]["suspect"].clone()),
             ("metadata", damf("headers", &["--metadata-only"])),
             ("verify", checked["suspect"].clone()),
         ] {
@@ -630,6 +634,25 @@ fn sound_the_check_word_vouches_for_is_not_muted() {
             assert!(place["muted"].is_null());
         }
     }
+    // a decode without a report
+    let of = |name: &str, path: &str| {
+        let target = dir.join(name);
+        let out = oadec(
+            &[
+                "decode",
+                path,
+                "--format",
+                "pcm",
+                "-o",
+                target.to_str().unwrap(),
+            ],
+            None,
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        std::fs::read(target).unwrap()
+    };
+    assert!(of("told.pcm", &path) == of("told-sound.pcm", SCENE));
+
     // samples that are others, with every clock in its place, are not
     // vouched for
     let mut other = units.clone();
