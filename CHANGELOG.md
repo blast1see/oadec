@@ -11,6 +11,9 @@ Semantic Versioning.
 - **`oadec_engine::render::RenderTo::speakers` and `RenderTo::binaural` set
   `timing` to `RenderTiming::Player`**, `Stream` before. A caller that wants
   the earlier samples of a TrueHD render sets `timing` to `Stream`.
+- `api::THREADS_ARE_TRUEHD` is gone; `api::THREADS_NOTHING_TO_DO` is what
+  `--threads` says on an AC-3 family stream, which no longer refuses it.
+  `ObjectStopReason` has a new value, `JocEnded`.
 
 ### Added
 
@@ -72,6 +75,24 @@ Semantic Versioning.
 - The report of a render gives the clipped samples, the peak and the gain that
   avoids clipping, the render timing, and the dialogue level of a TrueHD
   presentation, which is not applied.
+- `decode`, `verify` and the other commands read an AC-3 or E-AC-3 stream that
+  begins inside a frame. The bytes before the first frame are told, and the
+  run exits 7; it was refused with exit 2.
+- `--render` plays the channels of an E-AC-3 stream where its JOC objects end
+  and a part without objects follows, each at its own loudspeaker and the
+  level it is coded at, and the objects again where their own metadata first
+  places them.
+- `oadec_render::Renderer::begin_anew`: the elements of a render are those of
+  another programme from a sample on, and nothing of where they were or how
+  loud holds.
+- `oadec_emdf::container::first_bytes`, `Oamd::parse_program` and
+  `Program::is_of`: a look at the payloads of a frame without a parse of them
+  all.
+- `verify` tells of a JOC payload that is missing (`joc.missing_payload`), of
+  JOC objects that end, begin or change their layout inside a stream
+  (`joc.program_change`), of payloads that no frame declares
+  (`joc.undeclared`), and of a second EMDF container that does not open
+  (`emdf.broken_container`). All four are errors (exit 7).
 
 ### Changed
 
@@ -148,6 +169,14 @@ Semantic Versioning.
 - A TrueHD decode in which a burst after missing access units was muted exits 7.
 - The summary of a decode counts the lossless checks that were skipped.
 - The warning of a 32-bit float render over full scale gives its peak and gain.
+- DAMF and ADM output, with `--metadata-only` too, ends where the JOC objects
+  of an E-AC-3 stream end or become others (another downmix configuration,
+  number of objects or programme): the files are partial, and the run exits 7.
+  Before, the sound after the change went to the wrong columns under the name
+  asked for. A render ends at such a change too, but not where the objects
+  only end.
+- `--threads` on an AC-3 or E-AC-3 stream says that it changes nothing, and
+  exits 0; it was refused.
 
 ### Fixed
 
@@ -205,6 +234,27 @@ Semantic Versioning.
 - `verify` reads the timing of a restart header in any block of an access unit.
 - The decoder buffer that `verify` reports follows a change of the stream's
   configuration.
+- Objects that begin again after a part without them no longer have the trims
+  and the bed distribution of the objects before.
+- `verify` reads the objects of a whole dependent substream beside an
+  independent frame that does not decode; it told of a gap in their sequence
+  that was not there.
+- A render whose objects begin again without a warp mode, where the output has
+  another, tells of it.
+- A JOC payload whose length is not what it says is no longer used: the
+  matrices of the frame before hold. Its sound could be 7 dB too loud for the
+  length of a frame.
+- A frame that lost its JOC payload is told by `decode` (exit 7) and no longer
+  read as a gap in the sequence, after which the objects ramped from silence.
+- `verify` holds the complexity index of a frame to the object metadata of
+  that frame, not of the first one.
+- Frames of channels ahead of the first that declares JOC are no longer
+  reported as frames that lost their EMDF container.
+- A JOC payload with a reserved `joc_ext_config_idx` that opens an output is
+  held to: an output ends where the payloads after it are laid out in another
+  way.
+- A run of `decode --programme all` that is refused no longer says which
+  options change nothing.
 
 ## [0.21.0] - 2026-12-26
 

@@ -65,7 +65,8 @@ measured](#what-was-measured), including where it is only approximate.
   `--split-mono` writes a mono file of each loudspeaker, named by it
   (`film.Ltf.wav`), with its own speaker bit (below).
 - **Options that apply**: those of the object decode of the stream:
-  `--fill-missing`; `--keep-duplicates`, `--on-error`, `--on-burst` and `--threads` for TrueHD; `--no-dither`, `--no-tpnp`,
+  `--fill-missing`; `--keep-duplicates`, `--on-error`, `--on-burst` and `--threads` for TrueHD
+  (`--threads` is taken for E-AC-3 too, and changes nothing there); `--no-dither`, `--no-tpnp`,
   `--ecpl-spec`, `--aht-coupling-fill`, the JOC readings and `--joc-compat` for
   E-AC-3, and `--on-crc-error` too; `--warp-mode` for 5.1, 2.0, 5.1.2 and 5.1.4
   (below); `--render-timing`; and those of a sample file and its reports:
@@ -142,6 +143,12 @@ target at once.
   at a configuration change: what came before is kept as partial output
   ([`output.md`](output.md)), the run says where it stopped, and it exits 7
   (a mid-stream configuration change).
+- **E-AC-3 whose JOC objects become others part way** (another downmix
+  configuration, other channels, another number of objects or another programme
+  of the metadata): the render ends there in the same way, exit 7. Where the
+  objects **end** and the channels go on alone, the render goes on with the
+  channels, each at its own loudspeaker, and with the objects where they begin
+  again ([`joc.md`](joc.md#where-the-objects-end)).
 
 ### Channel order and WAVE mask
 
@@ -322,6 +329,8 @@ The warp mode of 5.1, 2.0, 5.1.2 and 5.1.4 is the stream's: that of its first Ob
 Metadata payload (of a TrueHD stream, the first whose elements fit their
 sizes). A stream that declares none is read as warping, as Dolby's encoders
 read a DAMF set that names none (`docs/dolby-tools.md`), and the run says so.
+It holds for the whole output: where objects begin again behind channels alone
+and ask for another mode, or for none, the loss lines count it.
 `--warp-mode` chooses another. The other layouts are the same whatever the
 mode and take no `--warp-mode`. Warping here is the fixed scaling TS 103 420 publishes
 for the warp mode, the same for every object; there is no screen-related

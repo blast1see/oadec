@@ -258,8 +258,6 @@ pub(crate) fn decode(
             Some(api::ON_BURST_IS_TRUEHD)
         } else if asked.keep_duplicates {
             Some(api::KEEP_DUPLICATES_IS_TRUEHD)
-        } else if asked.threads.is_some() {
-            Some(api::THREADS_ARE_TRUEHD)
         } else {
             None
         }

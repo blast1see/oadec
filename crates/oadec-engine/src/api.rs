@@ -126,9 +126,12 @@ pub const PRESENTATION_IS_TRUEHD: &str = "--presentation names one of the presen
 pub const KEEP_DUPLICATES_IS_TRUEHD: &str = "--keep-duplicates keeps the access units a TrueHD \
      stream flags as duplicates at a seamless branch; it does not apply to an AC-3 or E-AC-3 stream";
 
-/// What `--threads` on an AC-3 family stream is told.
-pub const THREADS_ARE_TRUEHD: &str = "--threads decodes a TrueHD stream on several threads; an \
-     AC-3 or E-AC-3 stream is decoded on one";
+/// What `--threads` says on stderr on an AC-3 family stream. It is not
+/// refused, so that one command line serves a batch of streams of every kind,
+/// and what is written is the same for every number of threads of a TrueHD
+/// stream too.
+pub const THREADS_NOTHING_TO_DO: &str = "threads: --threads changes nothing here: it applies to \
+     the decode of a TrueHD stream";
 
 /// What the options of an object output with a sample output are told.
 pub const OBJECT_OPTIONS_ARE_OBJECTS: &str = "--no-bed-conform, --all-events, --loss-report, \
@@ -637,9 +640,9 @@ pub struct PcmOptions {
     pub aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
     /// TrueHD: the threads the decode runs on, the calling one among them
     /// ([`crate::threads`]); `None`, the default, for that one alone. What
-    /// is decoded and said does not depend on it. An AC-3 family stream
-    /// refuses it, and a decode of every member of a stream takes no notice
-    /// of it.
+    /// is decoded and said does not depend on it. On an AC-3 family stream it
+    /// changes nothing and says so ([`THREADS_NOTHING_TO_DO`]), and a decode
+    /// of every member of a stream takes no notice of it.
     pub threads: Option<usize>,
 }
 
@@ -769,7 +772,7 @@ pub fn decode_pcm(
             return Err(refusal(KEEP_DUPLICATES_IS_TRUEHD));
         }
         if options.threads.is_some() {
-            return Err(refusal(THREADS_ARE_TRUEHD));
+            writeln!(remarks, "{THREADS_NOTHING_TO_DO}")?;
         }
         return Ok(Pcm::Ac3(eac3::decode_into(
             source,
@@ -949,9 +952,6 @@ fn decode_objects_as(
     }
     if ac3 && options.keep_duplicates {
         return Err(refusal(KEEP_DUPLICATES_IS_TRUEHD));
-    }
-    if ac3 && options.threads.is_some() {
-        return Err(refusal(THREADS_ARE_TRUEHD));
     }
     if !ac3 && (!options.core.dither || !options.core.tpnp || options.core.ecpl_full) {
         return Err(refusal(CORE_DECODE_IS_AC3));

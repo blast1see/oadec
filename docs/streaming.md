@@ -727,7 +727,8 @@ Other E-AC-3 byte gaps are delivered with the first frame group starting after t
 or after the final PCM if no group follows. JOC rows can arrive after the
 group that describes them. A configuration change completes pending audio
 for the old configuration and returns `ObjectEnd::Stopped` with a typed
-reason. The last 1,217 JOC samples before a stop or EOF are synthesised with
+reason; `JocEnded` is the one where the JOC objects of an E-AC-3 stream end and
+its channels go on alone. The last 1,217 JOC samples before a stop or EOF are synthesised with
 silence after them and match a file decode cut at that point. An input or
 sink error stops delivery at the point of failure.
 

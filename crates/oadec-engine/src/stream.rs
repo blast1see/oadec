@@ -57,7 +57,7 @@ use oadec_truehd::{Extractor, Unit};
 use crate::api::{
     CORE_DECODE_IS_AC3, DECORRELATE_IS_AC3_SAMPLES, DROP_DELAY_IS_AC3_SAMPLES,
     KEEP_DUPLICATES_IS_TRUEHD, ON_ERROR_IS_TRUEHD, OnError, PRESENTATION_IS_TRUEHD,
-    PROGRAMME_IS_AC3, PcmOptions, START_IS_TRUEHD_SAMPLES, THREADS_ARE_TRUEHD,
+    PROGRAMME_IS_AC3, PcmOptions, START_IS_TRUEHD_SAMPLES, THREADS_NOTHING_TO_DO,
 };
 use crate::calls::{Format, refusal};
 use crate::decode::{self, ConfigStop, Delivery, Taken, WavSample, WavSpec};
@@ -708,7 +708,7 @@ impl StreamDecoder {
             return Ok(());
         }
         let head = std::mem::take(&mut self.head);
-        let codec = self.codec.insert(self.begin(&head[..LOOK_AHEAD])?);
+        let codec = self.codec.insert(self.begin(&head[..LOOK_AHEAD], sink)?);
         feed(codec, &head, &mut self.walking, sink)
     }
 
@@ -740,7 +740,7 @@ impl StreamDecoder {
             Some(codec) => codec,
             None => {
                 let head = std::mem::take(&mut self.head);
-                let mut codec = self.begin(&head)?;
+                let mut codec = self.begin(&head, sink)?;
                 feed(&mut codec, &head, &mut self.walking, sink)?;
                 codec
             }
@@ -802,7 +802,7 @@ impl StreamDecoder {
     /// Tells the codec apart by the first bytes of the stream, and refuses
     /// what the options ask that does not apply to it, in the words a decode
     /// of a file refuses it in.
-    fn begin(&self, head: &[u8]) -> Result<Codec> {
+    fn begin(&self, head: &[u8], sink: &mut dyn EverySink) -> Result<Codec> {
         let pcm = &self.options.pcm;
         if pcm.fills_and_shifts() {
             return Err(refusal(crate::api::FILL_KEEPS_THE_TIME));
@@ -823,11 +823,12 @@ impl StreamDecoder {
             if pcm.keep_duplicates {
                 return Err(refusal(KEEP_DUPLICATES_IS_TRUEHD));
             }
-            if pcm.threads.is_some() {
-                return Err(refusal(THREADS_ARE_TRUEHD));
-            }
             if pcm.presentation.is_some() {
                 return Err(refusal(PRESENTATION_IS_TRUEHD));
+            }
+            if pcm.threads.is_some() && self.every.is_none() {
+                let said = StreamEvent::Remark(THREADS_NOTHING_TO_DO.to_string());
+                sink.event(pcm.programme.unwrap_or(0), &said)?;
             }
             Codec::Ac3(Box::new(Ac3::new(
                 &self.options,

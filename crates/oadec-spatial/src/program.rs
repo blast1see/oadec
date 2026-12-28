@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use oadec_emdf::oamd::{
     BedChannel, Distance, ELEMENT_EXTENDED_OBJECT, Element, Gain, Oamd, ObjectElement,
-    ObjectInfoBlock, ScreenRef, TRIM_CONFIGS, TrimConfig, TrimElement,
+    ObjectInfoBlock, ProgramAssignment, ScreenRef, TRIM_CONFIGS, TrimConfig, TrimElement,
 };
 use thiserror::Error;
 
@@ -224,6 +224,17 @@ impl Program {
             isf_objects: oamd.program.isf_objects(),
             dynamic_objects: oamd.program.dynamic_objects,
         }
+    }
+
+    /// Whether a payload with this assignment is of the same programme.
+    #[must_use]
+    pub fn is_of(&self, program: &ProgramAssignment) -> bool {
+        self.isf_index == program.isf_index
+            && self.dynamic_objects == program.dynamic_objects
+            && self
+                .beds
+                .iter()
+                .eq(program.beds.iter().map(|b| &b.channels))
     }
 
     /// Name of the ISF type (table 11b) when the programme has ISF objects and
@@ -1113,6 +1124,59 @@ mod tests {
     use oadec_emdf::oamd::ElementMd;
 
     use super::*;
+
+    /// An assignment is of a programme where every part of it is, as the
+    /// programme made of it would be the same.
+    #[test]
+    fn an_assignment_is_of_the_programme_it_makes_and_of_no_other() {
+        let bed = |channels: &[BedChannel]| oadec_emdf::oamd::Bed {
+            lfe_only: false,
+            standard: true,
+            channels: channels.to_vec(),
+        };
+        let one = ProgramAssignment {
+            beds: vec![bed(&[BedChannel::LFE])],
+            isf_index: Some(0),
+            dynamic_objects: 11,
+            ..ProgramAssignment::default()
+        };
+        let made = [
+            one.clone(),
+            ProgramAssignment {
+                beds: vec![bed(&[BedChannel::C])],
+                ..one.clone()
+            },
+            ProgramAssignment {
+                beds: vec![bed(&[BedChannel::LFE]); 2],
+                ..one.clone()
+            },
+            ProgramAssignment {
+                isf_index: Some(1),
+                ..one.clone()
+            },
+            ProgramAssignment {
+                dynamic_objects: 15,
+                ..one
+            },
+        ];
+        let programs = made.clone().map(|program| {
+            Program::from_oamd(&Oamd {
+                version: 0,
+                object_count: program.objects(),
+                program,
+                alternate_object_data_present: false,
+                elements: Vec::new(),
+                padding_bits: 0,
+                padding_zero: true,
+            })
+        });
+        for (a, program) in programs.iter().enumerate() {
+            for (b, assignment) in made.iter().enumerate() {
+                assert_eq!(program.is_of(assignment), a == b, "{a} and {b}");
+                assert_eq!(program == &programs[b], a == b, "{a} and {b}");
+            }
+        }
+    }
 
     /// DAMF's bed order is the order the parser lists a bed in (tables 12
     /// and 13), so one bed instance written as coded is in that order too.

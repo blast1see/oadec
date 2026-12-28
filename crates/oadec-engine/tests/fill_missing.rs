@@ -699,23 +699,24 @@ fn both_substreams_are_parted_at_a_place() {
     }
     assert!(silence[shared..].iter().all(|&s| s == 0.0));
 
-    // The core of a group beside the place is damaged, and its counter is not.
-    // Behind the place it is told at the group after that one, the first
-    // whose counter the report takes.
-    // A decode that takes the damaged core all the same reads it there.
+    // The core of a group beside the place is damaged, and its counter, in
+    // the other substream, is not: the length is known on either side of the
+    // place, whether the damaged core is silenced or decoded all the same.
     let decode = Some(OnCrcError::Decode);
-    for (group, policy, reason) in [
-        (gone.start - 1, None, DAMAGED),
-        (gone.start, None, NOT_KNOWN),
-        (gone.start - 1, decode, DAMAGED),
-        (gone.start, decode, DAMAGED),
+    for (group, policy) in [
+        (gone.start - 1, None),
+        (gone.start, None),
+        (gone.start - 1, decode),
+        (gone.start, decode),
     ] {
         let mut bytes = cut.clone();
         let core_ends = carrier::groups(&cut).unwrap()[group][1].0;
         bytes[core_ends - 3] ^= 1;
         let left = core(&bytes, true, policy);
         let why: Vec<_> = left.missing.iter().map(|m| m.unfilled).collect();
-        assert_eq!(why, [Some(reason)], "{group}: {:?}", left.missing);
+        assert_eq!(why, [Some(DAMAGED)], "{group}: {:?}", left.missing);
+        let samples = Some((gone.len() * GROUP) as u64);
+        assert_eq!(left.missing[0].samples, samples, "{group}");
         assert_eq!(left.len(), (groups - gone.len()) * GROUP, "{group}");
     }
 }

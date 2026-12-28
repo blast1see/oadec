@@ -64,6 +64,7 @@ pub mod hrir;
 pub mod info;
 pub mod input;
 pub mod integrity;
+mod joc_part;
 pub mod missing;
 pub mod oamd;
 pub mod object_stream;

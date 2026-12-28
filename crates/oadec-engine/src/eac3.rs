@@ -16,14 +16,16 @@ use oadec_eac3::{
     frame::crc_ok,
 };
 use oadec_emdf::container::{self, ContainerError, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
-use oadec_emdf::joc::{Joc, JocError, Slope, SparseReading};
+use oadec_emdf::joc::{Joc, JocError, JocHeader, Slope, SparseReading};
 use oadec_emdf::oamd::Oamd;
 use serde_json::{Value, json};
 
 use crate::decode::{Format, Order, format_duration};
+use crate::eac3_objects::joc_place_at_a_glance;
 use crate::erasure::{Lost, Units, Verdict, View};
 use crate::fill::{self, Fill, Filler};
 use crate::integrity::{Findings, Missing, MissingBasis};
+use crate::joc_part::{JocChange, JocGroup, JocPart, JocSeen, stands_after};
 use crate::missing::{JocCounter, JocSeq, MissingList};
 use crate::source::Source;
 
@@ -38,7 +40,13 @@ fn frame_at(index: u64) -> Location {
     }
 }
 
-/// Whether the file starts with an AC-3 family sync word.
+/// What a delivery says of the frames that lost their JOC payload, and of
+/// the containers that do not open beside one that does.
+pub(crate) const JOC_MISSING: &str = "frames without the JOC payload the programme carries";
+pub(crate) const BROKEN_CONTAINERS: &str = "EMDF containers beside another that did not open";
+
+/// Whether the file is an AC-3 family stream: one that starts with a sync
+/// word, or one cut inside a frame, whose frames follow each other further on.
 pub fn is_eac3(source: &Source) -> Result<bool> {
     let mut f = source
         .open()
@@ -59,7 +67,44 @@ pub(crate) fn is_eac3_head(head: &[u8]) -> bool {
     if truehd_start(head).is_some() {
         return false;
     }
-    head.starts_with(&[0x0B, 0x77])
+    head.starts_with(&[0x0B, 0x77]) || frames_start(head).is_some()
+}
+
+/// The offset where a chain of syncframes starts inside `head`, if one does.
+///
+/// A sync word of two bytes stands in any 64 KiB by chance, so a frame counts
+/// here only with the ones behind it: each header reads, and the next sync
+/// word stands where the frame ends. What a file format wraps is not looked
+/// for: its frames are not one run of bytes, and its tables would be read as
+/// damage.
+fn frames_start(head: &[u8]) -> Option<usize> {
+    const CHAIN: usize = 4;
+    let wrapped = head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+        || [
+            b"ftyp", b"styp", b"sidx", b"moof", b"moov", b"free", b"mdat",
+        ]
+        .iter()
+        .any(|kind| head.get(4..8) == Some(&kind[..]));
+    if wrapped {
+        return None;
+    }
+    let mut at = 0;
+    while let Some(found) = find_sync(head, at) {
+        let (mut end, mut linked) = (found, 0);
+        while linked < CHAIN
+            && let Some(frame) = head.get(end..)
+            && let Ok(header) = FrameHeader::parse(frame)
+        {
+            end += header.frame_bytes;
+            linked += 1;
+        }
+        // the last frames of a short file are chain enough where they end it
+        if linked == CHAIN || linked > 1 && end == head.len() {
+            return Some(found);
+        }
+        at = found + 1;
+    }
+    None
 }
 
 /// How far into a file to look for the shape of the stream.
@@ -1102,8 +1147,8 @@ struct EmdfStats {
     /// Fields of the OAMD and JOC payload configurations outside table 56 of
     /// TS 103 420, as far as `container::table_56_violations` enforces it.
     payload_config_violations: u64,
-    /// The object total of the first OAMD payload that parsed: the bed, ISF
-    /// and dynamic objects `complexity_index_type_a` has to equal.
+    /// The object total of the last OAMD payload that parsed: the bed, ISF
+    /// and dynamic objects `complexity_index_type_a` of its frame has to equal.
     oamd_total: Option<usize>,
     /// Frames carrying auxiliary data user bits (clause 4.4.4), and how many
     /// bytes of them, and how many EMDF containers they hold. Annex H names
@@ -1153,6 +1198,20 @@ struct EmdfStats {
     joc_seq_group: JocSeq,
     joc_seq_restarts: u64,
     joc_seq_gaps: u64,
+    /// Which frames the JOC payloads speak for, and what the frame being
+    /// scanned says of its own.
+    joc_part: JocPart,
+    joc_here: JocSeen,
+    /// A payload of that frame said its number.
+    joc_counted: bool,
+    /// The frame being scanned is of the channels alone.
+    channels_alone: bool,
+    /// What the last frame scanned changed of the objects.
+    joc_change: Option<JocChange>,
+    joc_missing: u64,
+    joc_changes: u64,
+    joc_undeclared: u64,
+    broken_containers: u64,
     /// What round 7 holds a container's syntax to (ETSI TS 102 366 Annex H),
     /// counted as filed: payloads whose duration takes more than two groups,
     /// payloads that set the reserved bit after their sample offset,
@@ -1361,17 +1420,76 @@ impl EmdfStats {
     /// stream that declared it in a frame carries EMDF from that frame on,
     /// whatever the frames after it declare. What `verify` asks of every
     /// frame, and the fuzz target of the pass with it
-    /// ([`emdf_scan_frames`]).
+    /// ([`emdf_scan_frames`]). `seen` is what the frame says of itself.
     fn scan_frame(
         &mut self,
         frame_index: u64,
         skip_fields: &[Vec<u8>],
-        declares_joc: bool,
+        seen: JocSeen,
         diag: &mut Diag,
     ) {
-        let carries_emdf = declares_joc || self.declares_joc;
+        let declares_joc = seen.declares;
+        if seen.sound && declares_joc && !self.declares_joc && !self.joc_part.began() {
+            self.forget_the_channels_before();
+        }
+        // where the objects have ended a frame owes no container
+        self.channels_alone = seen.sound
+            && self.joc_part.ends_at(&seen)
+            && joc_place_at_a_glance(skip_fields).0.payloads == 0;
+        let carries_emdf = declares_joc || self.declares_joc && !self.channels_alone;
+        self.joc_here = seen;
+        self.joc_counted = false;
+        let lost_containers = self.container_errors;
         self.scan(frame_index, skip_fields, carries_emdf, diag);
         self.declares_joc |= declares_joc;
+        self.follow_joc(frame_index, self.container_errors > lost_containers, diag);
+    }
+
+    /// The stream declares JOC from here on: the frames before were channels
+    /// alone, and owed no container, unless one opened in them.
+    fn forget_the_channels_before(&mut self) {
+        if self.containers == 0 {
+            self.container_errors = self.held_frames.count;
+            self.missing_frames = Frames::default();
+            self.first_missing = None;
+        }
+    }
+
+    /// What the payload of the frame just scanned, or the want of one, says of
+    /// the objects.
+    fn follow_joc(&mut self, frame_index: u64, lost_container: bool, diag: &mut Diag) {
+        let at = frame_at(frame_index);
+        let seen = std::mem::take(&mut self.joc_here);
+        let undeclared = seen.payload && seen.sound && !seen.declares;
+        let (group, change) = self.joc_part.take(seen);
+        self.joc_change = change;
+        if undeclared {
+            self.joc_undeclared += 1;
+            let message = "a JOC payload and no JOC extension in addbsi";
+            diag.add(RuleId::JocUndeclared, at, 1, || message.to_string());
+            self.first_error
+                .get_or_insert_with(|| format!("frame {frame_index}: {message}"));
+        }
+        // a frame that lost its whole container is filed for that
+        if group == JocGroup::Lost && !lost_container {
+            self.joc_missing += 1;
+            let message = "no JOC payload in the EMDF container of the frame";
+            diag.add(RuleId::JocMissingPayload, at, 1, || message.to_string());
+            self.first_error
+                .get_or_insert_with(|| format!("frame {frame_index}: {message}"));
+        }
+        if let Some(change) = change {
+            self.joc_changes += 1;
+            diag.add(RuleId::JocProgramChange, at, 1, || change.to_string());
+            self.first_error
+                .get_or_insert_with(|| format!("frame {frame_index}: {change}"));
+        }
+        // a payload that is not there, or is not read, had its number
+        self.joc_seq_last = match group {
+            JocGroup::Channels => None,
+            _ if !self.joc_counted => self.joc_seq_last.map(Joc::seq_count_after),
+            _ => self.joc_seq_last,
+        };
     }
 
     fn scan(
@@ -1411,12 +1529,17 @@ impl EmdfStats {
         // a cut held in this frame: the frame held nothing else if no
         // container opens in it either
         let mut held_here = false;
+        // where the last container ended, and the sync words that stand in the
+        // place of another
+        let (mut end, mut broken) = (0, 0u64);
         // how many Object Audio Metadata and JOC payloads the frame's
         // containers carry: one each at most (TS 103 420, Table 55)
         let mut carried = [0usize; 2];
-        for (_, candidate) in container::candidates(&data) {
+        for (place, candidate) in container::candidates(&data) {
             match candidate {
-                Ok((c, _)) => {
+                Ok((c, declared)) => {
+                    // the length counts neither the sync word nor itself
+                    end = place + declared + 4;
                     self.containers += 1;
                     found = true;
                     for p in &c.payloads {
@@ -1515,10 +1638,16 @@ impl EmdfStats {
                         if p.id == PAYLOAD_ID_JOC {
                             self.joc += 1;
                             self.joc_seq_group.payloads += 1;
+                            let first = !std::mem::replace(&mut self.joc_here.payload, true);
                             match Joc::parse(&p.data, SparseReading::default()) {
                                 Ok(j) => {
                                     self.joc_ok += 1;
-                                    if !j.size_ok(p.data.len()) {
+                                    let fits = j.size_ok(p.data.len());
+                                    if fits && first {
+                                        self.joc_here.shape = Some(j.header().into());
+                                        self.joc_here.used = true;
+                                    }
+                                    if !fits {
                                         self.joc_size_mismatch += 1;
                                         diag.add(RuleId::JocSizeMismatch, at, 1, || {
                                             format!(
@@ -1558,7 +1687,12 @@ impl EmdfStats {
                                     // the same clause: the counter goes up
                                     // by one from frame to frame
                                     match self.joc_seq_last {
-                                        None => self.joc_seq_first = Some(j.seq_count),
+                                        // the counter of a payload that is not
+                                        // used is not read either
+                                        _ if !fits => {}
+                                        None => {
+                                            self.joc_seq_first.get_or_insert(j.seq_count);
+                                        }
                                         Some(_) if j.seq_count == 0 => {
                                             self.joc_seq_restarts += 1;
                                             diag.add(RuleId::JocSequenceRestart, at, 1, || {
@@ -1579,8 +1713,11 @@ impl EmdfStats {
                                         }
                                         Some(_) => {}
                                     }
-                                    self.joc_seq_last = Some(j.seq_count);
-                                    self.joc_seq_group.add(j.seq_count);
+                                    if fits {
+                                        self.joc_seq_last = Some(j.seq_count);
+                                        self.joc_counted = true;
+                                        self.joc_seq_group.add(j.seq_count);
+                                    }
                                     for o in &j.objects {
                                         match o {
                                             None => self.joc_absent_objects += 1,
@@ -1639,6 +1776,12 @@ impl EmdfStats {
                                 }
                                 Err(JocError::ExtConfig(ext)) => {
                                     self.joc_reserved_ext += 1;
+                                    if first {
+                                        // read through and refused: the
+                                        // header is intact
+                                        self.joc_here.shape =
+                                            JocHeader::parse(&p.data).ok().map(Into::into);
+                                    }
                                     diag.add(RuleId::JocReservedExtConfig, at, 1, || {
                                         format!("joc_ext_config_idx {ext} is reserved")
                                     });
@@ -1711,7 +1854,7 @@ impl EmdfStats {
                                         diag.add(RuleId::OamdPadding, at, 1, || text);
                                     }
                                     let program = &oamd.program;
-                                    self.oamd_total.get_or_insert(
+                                    self.oamd_total = Some(
                                         program.bed_objects()
                                             + program.isf_objects()
                                             + program.dynamic_objects,
@@ -1753,8 +1896,19 @@ impl EmdfStats {
                 }
                 Err(_) => {
                     self.false_syncs += 1;
+                    broken += u64::from(stands_after(&data, end, place));
                 }
             }
+        }
+        // a frame with no container that opens is filed for that alone
+        if found && broken > 0 {
+            self.broken_containers += broken;
+            let message = "a second EMDF container in the skip fields does not open";
+            diag.add(RuleId::EmdfBrokenContainer, at, broken, || {
+                message.to_string()
+            });
+            self.first_error
+                .get_or_insert_with(|| format!("frame {frame_index}: {message}"));
         }
         for (n, name) in carried.into_iter().zip(["Object Audio Metadata", "JOC"]) {
             if n > 1 {
@@ -1764,7 +1918,7 @@ impl EmdfStats {
                 });
             }
         }
-        if !found {
+        if !found && !self.channels_alone {
             self.container_errors += 1;
             // a fault only if the stream turns out to carry EMDF, which is known
             // at the end of the pass (`missing_containers`); a frame whose cut
@@ -1899,7 +2053,12 @@ pub fn emdf_scan_frames(frames: &[(Vec<Vec<u8>>, bool)], max_per_rule: usize) ->
     let mut diag = Diag::new(max_per_rule);
     let mut most_kept = (0, 0);
     for (frame, (skip, declares)) in frames.iter().enumerate() {
-        stats.scan_frame(frame as u64, skip, *declares, &mut diag);
+        let seen = JocSeen {
+            declares: *declares,
+            sound: true,
+            ..JocSeen::default()
+        };
+        stats.scan_frame(frame as u64, skip, seen, &mut diag);
         let (held, missing) = stats.kept();
         most_kept = (most_kept.0.max(held), most_kept.1.max(missing));
     }
@@ -3548,6 +3707,10 @@ impl Pass {
         if self.ended {
             return;
         }
+        let change = self.emdf.joc_change.take();
+        if change.is_some_and(JocChange::counts_anew) {
+            self.joc_counter = JocCounter::default();
+        }
         let counted = self.joc_counter.counts();
         let lack = self.joc_counter.frame(frame, payloads);
         let lack = if !counted && skipped > 0 && self.frames > 1 {
@@ -3691,7 +3854,7 @@ impl ProgramSeen {
 
 /// Each rule of the catalog with the counter it is counted under, as the
 /// pass counted it.
-fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 60] {
+fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 64] {
     let e = &p.emdf;
     let subs = |of: fn(&SubStats) -> u64| p.subs.values().map(of).sum::<u64>();
     // a breach of the independent substream and of the dependent ones
@@ -3755,6 +3918,10 @@ fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 60] {
         (RuleId::EmdfProtectionTruncated, e.protection_truncated),
         (RuleId::JocSequenceRestart, e.joc_seq_restarts),
         (RuleId::JocSequenceGap, e.joc_seq_gaps),
+        (RuleId::JocMissingPayload, e.joc_missing),
+        (RuleId::JocProgramChange, e.joc_changes),
+        (RuleId::JocUndeclared, e.joc_undeclared),
+        (RuleId::EmdfBrokenContainer, e.broken_containers),
         (
             RuleId::AudblkExponentReuse,
             broke(RuleId::AudblkExponentReuse),
@@ -3894,6 +4061,10 @@ fn account(
         if !d.crc_ok && !d.header_lost {
             crc_failure(p, index, diag);
         }
+        // the objects of a dependent substream that is whole go on beside it
+        if !frame.metadata_part().decoded.concealed {
+            scan_metadata(p, frame, index, diag);
+        }
         p.heard += u64::from(d.pcm.first().is_some_and(|channel| !channel.is_empty()));
         p.samples += d.header.samples() as u64;
         on_pcm(&group)?;
@@ -3943,39 +4114,7 @@ fn account(
     if !d.crc_ok {
         crc_failure(p, index, diag);
     }
-    // TS 103 420 clause 8.2: with dependent substreams present the EMDF
-    // container carrying OAMD and JOC is in the last dependent substream. With
-    // none, `metadata_part` is the independent substream and this is exactly
-    // what it was before.
-    // TS 103 420 clause 8.3.1: the addbsi extension is in the same substream
-    // as the container. It is read before the scan, because a frame that
-    // carries no skip field at all is a lost container exactly where the
-    // substream declares one.
-    let carrier = &frame.metadata_part().decoded;
-    let extension = carrier.bsi.joc_extension();
-    if !carrier.crc_concealed && !frame.unresolved_crc {
-        p.emdf.scan_frame(
-            index,
-            &carrier.skip_fields,
-            matches!(extension, Some((true, _))),
-            diag,
-        );
-        if p.metadata_bsi.is_none() {
-            p.metadata_bsi = Some(carrier.bsi.clone());
-        }
-    }
-    if let Some((true, complexity)) = extension
-        && let Some(total) = p.emdf.oamd_total
-        && let Some(problem) = complexity_problem(complexity, total)
-    {
-        p.complexity_mismatches += 1;
-        diag.add(RuleId::BsiComplexityIndex, frame_at(index), 1, || {
-            problem.clone()
-        });
-        if p.first_error.is_none() {
-            p.first_error = Some(format!("frame {index}: {problem}"));
-        }
-    }
+    scan_metadata(p, frame, index, diag);
     if frame.parts.len() > 1 {
         p.emdf.containers_in_independent += count_containers(&d.skip_fields);
     }
@@ -4015,6 +4154,41 @@ fn account(
     on_pcm(&group)?;
     p.ended |= group.ended.get();
     Ok(())
+}
+
+/// Follows the metadata and the JOC payload of a frame group.
+fn scan_metadata(p: &mut Pass, frame: &ProgramFrame, index: u64, diag: &mut Diag) {
+    // TS 103 420 clause 8.2: with dependent substreams present the EMDF
+    // container carrying OAMD and JOC is in the last dependent substream. With
+    // none, `metadata_part` is the independent substream and this is exactly
+    // what it was before.
+    // TS 103 420 clause 8.3.1: the addbsi extension is in the same substream
+    // as the container. It is read before the scan, because a frame that
+    // carries no skip field at all is a lost container exactly where the
+    // substream declares one.
+    let carrier = &frame.metadata_part().decoded;
+    let extension = carrier.bsi.joc_extension();
+    if !carrier.crc_concealed && !frame.unresolved_crc {
+        p.emdf
+            .scan_frame(index, &carrier.skip_fields, JocSeen::of(frame), diag);
+        if p.metadata_bsi.is_none() {
+            p.metadata_bsi = Some(carrier.bsi.clone());
+        }
+    }
+    // of this frame: one without the metadata has nothing to be held to
+    let total = p.emdf.oamd_total.take();
+    if let Some((true, complexity)) = extension
+        && let Some(total) = total
+        && let Some(problem) = complexity_problem(complexity, total)
+    {
+        p.complexity_mismatches += 1;
+        diag.add(RuleId::BsiComplexityIndex, frame_at(index), 1, || {
+            problem.clone()
+        });
+        if p.first_error.is_none() {
+            p.first_error = Some(format!("frame {index}: {problem}"));
+        }
+    }
 }
 
 /// Counts and files a frame of the independent substream whose checksum
@@ -4097,6 +4271,10 @@ fn is_clean(p: &Pass, sync_errors: u64, skipped: u64) -> bool {
         && p.emdf.joc_errors == 0
         && p.emdf.joc_reserved_ext == 0
         && p.emdf.joc_size_mismatch == 0
+        && p.emdf.joc_missing == 0
+        && p.emdf.joc_changes == 0
+        && p.emdf.joc_undeclared == 0
+        && p.emdf.broken_containers == 0
         && p.emdf.missing_containers() == 0
         && p.emdf.protection_truncated == 0
         && p.emdf.payload_config_violations == 0
@@ -4186,6 +4364,8 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
         p.emdf.joc_size_mismatch,
         "JOC payloads whose declared size was wrong",
     );
+    f.note(p.emdf.joc_missing, JOC_MISSING);
+    f.note(p.emdf.broken_containers, BROKEN_CONTAINERS);
     f.note(
         p.emdf.missing_containers(),
         "frames whose skip fields held no EMDF container that opens",
@@ -7308,7 +7488,7 @@ mod tests {
     #[test]
     fn every_rule_is_held_to_its_counter() {
         type Raise = fn(&mut Pass);
-        let table: [(RuleId, Raise); 58] = [
+        let table: [(RuleId, Raise); 62] = [
             (RuleId::FrameDecode, |p| p.decode_errors += 1),
             (RuleId::FrameCrc, |p| p.crc_failures += 1),
             (RuleId::FrameTailOverrun, |p| p.tail_overruns += 1),
@@ -7395,6 +7575,12 @@ mod tests {
             }),
             (RuleId::JocSequenceRestart, |p| p.emdf.joc_seq_restarts += 1),
             (RuleId::JocSequenceGap, |p| p.emdf.joc_seq_gaps += 1),
+            (RuleId::JocMissingPayload, |p| p.emdf.joc_missing += 1),
+            (RuleId::JocProgramChange, |p| p.emdf.joc_changes += 1),
+            (RuleId::JocUndeclared, |p| p.emdf.joc_undeclared += 1),
+            (RuleId::EmdfBrokenContainer, |p| {
+                p.emdf.broken_containers += 1
+            }),
             (RuleId::AudblkExponentReuse, |p| {
                 *p.breaches.entry(RuleId::AudblkExponentReuse).or_default() += 1
             }),
@@ -9420,6 +9606,16 @@ mod r7_core_only {
     /// many samples to a frame.
     fn stereo() -> Vec<u8> {
         fixture("oadec-eac3/tests/fixtures/eac3-20-coupled.ec3")
+    }
+
+    /// A TrueHD track of a disc can begin with a frame of its AC-3 core, and
+    /// is no stream of that core.
+    #[test]
+    fn a_truehd_stream_behind_an_ac3_frame_is_not_of_the_ac3_family() {
+        let truehd = fixture("oadec-cli/tests/fixtures/authored-scene.mlp");
+        let head = [&surround()[..1792], &truehd[..32 << 10]].concat();
+        assert!(!is_eac3_head(&head));
+        assert!(is_eac3_head(&surround()[..32 << 10]));
     }
 
     fn end_to_end(first: &[u8], then: &[u8]) -> Source {

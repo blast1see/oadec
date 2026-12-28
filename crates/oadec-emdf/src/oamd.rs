@@ -1145,10 +1145,14 @@ pub struct Oamd {
 }
 
 impl Oamd {
-    /// Parses a payload.
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let mut reader = BitReader::new(bytes);
-        let r = &mut reader;
+    /// The programme a payload is of, without a look at its elements. That
+    /// those read is for [`Oamd::parse`] to say.
+    pub fn parse_program(bytes: &[u8]) -> Result<ProgramAssignment> {
+        Ok(Self::head(&mut BitReader::new(bytes))?.2)
+    }
+
+    /// `oa_md_version_bits`, `object_count` and `program_assignment()`.
+    fn head(r: &mut BitReader<'_>) -> Result<(u8, usize, ProgramAssignment)> {
         let mut version = r.read(2)? as u8;
         if version == 3 {
             version += r.read(3)? as u8;
@@ -1165,6 +1169,14 @@ impl Oamd {
                 program.objects()
             ));
         }
+        Ok((version, object_count, program))
+    }
+
+    /// Parses a payload.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        let mut reader = BitReader::new(bytes);
+        let r = &mut reader;
+        let (version, object_count, program) = Self::head(r)?;
         let alternate_object_data_present = r.read_bool()?;
         let mut elements_count = r.read(4)?;
         if elements_count == 0xF {

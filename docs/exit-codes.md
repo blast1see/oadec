@@ -43,7 +43,14 @@ Anything that makes the delivered output untrustworthy:
   left trailing;
 - an Object Audio Metadata or JOC payload that would not parse or whose
   declared size was wrong, or a JOC payload whose `joc_ext_config_idx` is
-  reserved (the matrices of the previous frame are held in its place);
+  reserved (the matrices of the previous frame are held in its place, as they
+  are for a JOC payload of the wrong size);
+- an E-AC-3 frame of an object programme that lost its JOC payload, and an EMDF
+  container beside another that does not open
+  ([`joc.md`](joc.md#where-the-objects-end));
+- in an object output, objects of an E-AC-3 stream that end or become others:
+  the output ends there and is partial. A render goes on where they end, with
+  the channels, and that is no fault of the render;
 - an Object Audio Metadata payload that parses and that an object output can
   make nothing of: one without an object element, or one that describes
   other beds or another number of objects than the first payload of the
@@ -93,7 +100,9 @@ And an EMDF payload configuration outside TS 103 420 Table 56, or a
 `complexity_index_type_a` that disagrees with the object total of the Object
 Audio Metadata, changes neither the audio nor the metadata a decode delivers:
 `verify` counts both and exits 7, and a decode of the same file keeps its
-verdict.
+verdict. So it is with JOC payloads that no frame declares, and in a decode to
+samples or a render with the place where the JOC objects end or begin: `verify`
+exits 7 for them.
 
 A protection word that is not checked is no fault either. How the words of a
 container are computed is not public (ETSI TS 102 366 clause H.2.2.4.3) and
@@ -330,7 +339,7 @@ what the format is.
 | `emdf`, `oamd` | clean | non-conformant: a fault `verify` finds in the stream, or one in the metadata they read | could not be read, or holds no stream |
 | `decode` (PCM, WAV, CAF, W64, DAMF, ADM, objects) | clean | a fault above, a TrueHD access unit or a frame of AC-3 or E-AC-3 concealed among them | fatal decode failure (a TrueHD one only with `--on-error stop`, or before the first output sample), no access unit or whole syncframe in the file, a configuration change before any output, a DVD-Audio (FBB) stream whose second channel group runs at another rate, an object output asked of an FBB stream or of a TrueHD stream whose first major sync declares no 16-channel presentation, a TrueHD stream whose first Object Audio Metadata places its elements in other columns than its major sync (an object output, `docs/oamd.md`), or an option that does not apply (below) |
 | `decode --format damf\|adm` with a declared loss | -- | 4 (above) | -- |
-| `decode --render` | as `decode`; what the programme model does not carry is in its loss lines and is no declared loss (`docs/render.md`) | as `decode`, and an E-AC-3 stream whose sampling frequency changes part way: the render ends at the change | as `decode`, and a sample of the render that is not a finite number, or a TrueHD stream whose first Object Audio Metadata places its elements in other columns than its major sync (`docs/render.md`) |
+| `decode --render` | as `decode`; what the programme model does not carry is in its loss lines and is no declared loss (`docs/render.md`) | as `decode`, and an E-AC-3 stream whose sampling frequency, or the layout or number of whose JOC objects, changes part way: the render ends at the change | as `decode`, and a sample of the render that is not a finite number, or a TrueHD stream whose first Object Audio Metadata places its elements in other columns than its major sync (`docs/render.md`) |
 | `decode -o -` | as `decode` | as `decode`, and a change of the channels or the sampling frequency (below) | as `decode`, and an object format, `--format caf` or `w64`, `--split-mono`, a terminal on standard output, or `--report -` (below) |
 | `compare` | matches and clean | differs, or a fault above | could not be read, holds no stream, or an option that does not apply (below) |
 | `thd-demux`, `repair`, `eac3-joc-config`, `eac3-joc-offset`, `eac3-ecpl-inject` | the stream was written; one that ends inside a unit as a partial file with a warning (`repair` copies the cut unit, and its file is whole) | — | could not be read or written, or holds nothing the command works on: no TrueHD access unit (for `thd-demux` also a file in which no major sync holds), no whole syncframe, no frame with coupling to inject into; the file that was there stays |
@@ -485,7 +494,7 @@ output; [`output.md`](output.md#damf-metadata-only) has its list.
 | `--fill-missing` (`decode`) | every stream and output; an AC-3 or E-AC-3 stream without JOC has nothing it could fill | `--on-error stop`, `--start`, `--metadata-only` and `--joc-tap` |
 | `--expected-seconds` (`verify`) | an AC-3 or E-AC-3 stream | a TrueHD stream; a length that is not from 0 to 1000000000 |
 | `--on-crc-error` | decode of an AC-3 or E-AC-3 stream, including object outputs and renders. AC-3 retains its checksum handling | a TrueHD stream, and `-p all` |
-| `--threads` (`decode`) | the decode of one presentation of a TrueHD stream, to samples or objects, and `--render` | an AC-3 or E-AC-3 stream, `-p all` and `--metadata-only` |
+| `--threads` (`decode`) | the decode of one presentation of a TrueHD stream, to samples or objects, and `--render`; on an AC-3 or E-AC-3 stream it changes nothing, and stderr says so | `-p all` and `--metadata-only` |
 | `--start` | the sample outputs of a TrueHD stream | an AC-3 or E-AC-3 stream, an object output and `--render` |
 | `--order` (`decode`) | a sample output | an object output, which has the order of its format, and `--render` |
 | `--no-bed-conform`, `--all-events`, `--loss-report`, `--isf` | an object output (`--format damf` or `adm`) | a sample output and `--render`; `--metadata-only` refuses `--loss-report` |
@@ -507,7 +516,7 @@ output; [`output.md`](output.md#damf-metadata-only) has its list.
 | `--programme N` | an AC-3 or E-AC-3 stream, in `decode`, `compare`, `info` and `verify` | a TrueHD stream, an object output, `--render`, and `-p all` |
 | `--decorrelate` (`decode`, experimental) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output, `--render`, and `-p all` |
 | `-p all` (`decode`) | a TrueHD stream to sample files, with `--json` and `--report` | an object output, `--render`, `-o -`, `--on-layout-change`, `--start`, `--on-error stop`, `--threads`, `--programme`, the options of an AC-3 family decode (`--core-only`, `--no-dither`, `--no-tpnp`, `--ecpl-spec`, `--decorrelate`, `--drop-decoder-delay`, `--on-crc-error`), `--pipeline-stats` without a report, and an AC-3 or E-AC-3 stream |
-| `--programme all` (`decode`) | an AC-3 or E-AC-3 stream to sample files, from a file or a pipe, with `--json` and `--report` | an object output, `--render`, `-o -`, `--on-layout-change`, `--start`, `-p`, the options of a TrueHD decode (`--on-error`, `--keep-duplicates`, `--threads`), and a TrueHD stream |
+| `--programme all` (`decode`) | an AC-3 or E-AC-3 stream to sample files, from a file or a pipe, with `--json` and `--report` | an object output, `--render`, `-o -`, `--on-layout-change`, `--start`, `-p`, the options of a TrueHD decode (`--on-error`, `--keep-duplicates`), and a TrueHD stream |
 | `--reference-format` (`compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, whose reference is 32-bit float |
 | `--worst` (`compare`) | an AC-3 or E-AC-3 stream | a TrueHD stream, whose comparison is exact and lists its mismatches (`--report`) |
 | `--require-disc bd` (`verify`) | either family | -- |

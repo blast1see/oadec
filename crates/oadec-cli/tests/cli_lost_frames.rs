@@ -401,10 +401,14 @@ fn the_first_access_unit_is_taken_as_it_was() {
             assert!(actual == expected, "{name}, {what}");
         }
     }
+    // a first frame whose sync word is gone is passed over like any bytes
+    // before a frame, and the stream begins with the next one
     let mut stream = fixture(STEREO);
+    let first = FrameHeader::parse(&stream).unwrap().frame_bytes;
+    let next = pcm(&dir, &stream[first..], &[]).0;
     stream[0] ^= 1;
     let (actual, code, _) = pcm(&dir, &stream, &[]);
-    assert_eq!((actual.len(), code), (0, Some(2)));
+    assert!(actual == next && code == Some(7), "{code:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

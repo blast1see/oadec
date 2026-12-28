@@ -10,7 +10,8 @@ that the decoder relies on. Clause numbers refer to that document.
   one account for all of them. **Two data points: zero.** So two of the four
   branches of clause 6.6.5 pseudo-code 6, smooth-2 and steep-2, have still
   never been seen. Downmix configurations: 3 everywhere except three streams at
-  0 and **three at 4**; 1 and 2 are still unseen. Scanning head clips finds
+  0 and **three at 4**. A count of 152 streams in round 19 has 84 at 3, 37 at
+  4, 27 at 1 and four at 0; 2 is still unseen. Scanning head clips finds
   none of the rare syntax: the same library scanned three megabytes at a time
   gives zero sparse and zero coarse. Nor is the rare syntax a streaming habit --
   a Blu-ray remux carries sparse matrices, and coarse quantisation
@@ -512,7 +513,9 @@ that the decoder relies on. Clause numbers refer to that document.
   counter ramps from zero. A counter that skips without a zero (a gap) is
   counted (`splices:` on stderr, `seq_count_gaps` in `verify --json`), its
   place and length are [told](eac3.md#what-is-missing-from-the-stream), and it
-  changes nothing, and 1 023 followed by 1 is no event at all.
+  changes nothing, and 1 023 followed by 1 is no event at all. A frame that is
+  there and lost its payload, or whose payload is not used, had its number: the
+  payload after it follows on, and is no gap.
 
   `--joc-compat dolby` (`decode --format damf` or `adm`, or `--render`, of an
   E-AC-3 stream)
@@ -639,6 +642,17 @@ that the decoder relies on. Clause numbers refer to that document.
   the splice and gap rows of round 8 this is what made `dolby` the default
   (round 10, decided apart from the exam; `standard` has the rules of 0.12.0).
   `docs/audit/evidence/round-10-2026-12/i6-first-frame-exam.json`.
+- **A payload that is not as long as it says** is not used, in an object
+  output, in memory and in `verify` alike: its fields were read from the wrong
+  bits, or the bits after them are not what they say. The matrices of the frame
+  before hold in its place, as where a frame has no payload, and its sequence
+  number is not read either. Up to 0.21.0 it was counted and used all the same.
+  In twelve such payloads made in one scene the peak rose by up to 7.4 dB over
+  the undamaged stream; held, it rises by 0.3 dB at most.
+- **A payload that was changed and still reads** cannot be told where the
+  checksum of its frame has been put right after it: what would tell it is the
+  protection word of its container, and that word is not verified
+  ([`eac3.md`](eac3.md#what-a-metadata-container-declares-and-the-joc-sequence-counter)).
 - **The beginning of a stream.** The objects leave out the 256 samples of the
   core decoder's delay, and a channel decode of the same stream does not. The
   same moment is therefore 256 samples later in the channel decode.
@@ -669,3 +683,100 @@ that the decoder relies on. Clause numbers refer to that document.
   of a channel bed, and `dlboar` renders them to up to 9.1.6.
   `docs/dolby-tools.md` has the pipeline; `docs/evidence/2026-09-09-c.md` has
   the measurements.
+
+## Where the objects end
+
+A frame without a JOC payload is one of two things. The payload was lost out
+of a programme that goes on, and the matrices of the frame before are the best
+guess at what it said. Or the objects end there, as where a 5.1 programme is
+joined to an object programme, and the matrices of another programme say
+nothing of what is heard. Round 19 separates the two, for `verify` and for
+every object output by the same code.
+
+**What decides is what the stream says.** A frame with JOC declares it in its
+`addbsi` (TS 103 420 clause 8.3), under the checksum of the frame.
+
+| A frame without a JOC payload | is taken as |
+|---|---|
+| whose checksum fails, or that does not decode | damage, told as such; the matrices hold |
+| that still declares JOC | a lost payload (`joc.missing_payload`), however many there are in a row; the matrices hold |
+| that no longer declares it, where the payload before it was declared | the end of the objects (`joc.program_change`), at that frame |
+| without the dependent substream the payloads came in, where the independent one states another coding than beside them | the end of the objects, at that frame |
+| the same, where the independent one states what it did | a lost substream, until 3 of them have come in a row; the 3rd ends the objects |
+| that does not declare it, where the payloads never were declared | a lost payload, until 48 of them have come in a row; the 48th ends the objects |
+
+How many payloads are missing is no measure of what happened. Over runs of 192
+frames whose payloads were left out, at 30 places in 13 streams, 5 526 frames
+in all, the objects with the matrices held were nearer to the undamaged ones
+than the channels alone were in at least 96 of 100 frames at every distance.
+The number 48 is where the worst tenth of the frames held falls off: its error
+is -5 dB against the undamaged objects from frame 33 to 48, -3 dB from there to
+64, and that of silence, 0 dB, from about 100 on. None of the 152 streams with
+JOC counted above lacks a payload in a frame that declares it, and none has a
+payload it does not declare.
+
+In a 5.1.2 or 7.1 core the declaration is in the dependent substream, with the
+payloads, and a 5.1 programme joined to one has no such substream to say
+anything. What is left is the head of the independent frame: its syntax and
+size, its channels, `dialnorm`, `bsmod`, its downmix levels, which optional
+fields it has, and the JOC extension in its `addbsi`. In the 61 streams of this kind read for it
+(64 of the 152 above are of it), none of these changes in any frame, so another
+head is another programme. Damage that takes the dependent frames alone leaves
+the head as it was. A programme joined with the very same head is told from
+that only by staying: up to 2 frames of it are taken as damage. A dependent
+frame that is there and fails its checksum is damage, as in the first row. An
+independent frame that fails its checksum or does not decode states nothing:
+what the last whole one stated holds, and the payload beside it is used.
+
+A payload with a reserved `joc_ext_config_idx` is not used. Where it is the
+first, the output is laid out for it all the same, and the next one is held to
+that; a later one lays out nothing, and the matrices before it hold. Frames
+ahead of the first that declares JOC are channels alone, and owe no container.
+
+**What an output does there.**
+
+| | The objects end | They begin again | The downmix configuration, the channels, the number of objects or the programme of the metadata change |
+|---|---|---|---|
+| `--format damf`, `adm`, with `--metadata-only` too | ends, partial, exit 7 | -- | ends, partial, exit 7 |
+| `--render` | goes on with the channels | goes on with the objects | ends, partial, exit 7 |
+| a decode to samples | the channels, as ever | the same | the same |
+| `verify` | `joc.program_change`, exit 7 | `joc.program_change`, exit 7 | `joc.program_change`, exit 7 |
+
+A file of objects has one programme, and its columns have no place for
+channels, so it ends as it does at every change of layout
+([`output.md`](output.md#when-output-files-open)). No sample is written to a
+column that is not its own.
+
+A render has loudspeakers. In a part without objects each channel plays at the
+place of its bed channel, at the level it is coded at and without a clip gain,
+trims or bed distribution, the LFE among them: what the metadata of the objects
+had made of the beds does not hold for it. A part of other channels than the
+objects' core has, 7.1 for one, plays as its independent substream has it,
+which carries the whole sound in 5.1; a run says so and exits 7, as at every
+change of the channels. The channels take the place of the objects over the 256
+samples in which the core itself goes from one programme to the other, the
+overlap of its transform, so there is neither a hole nor a step, and nothing
+moves in time: past those samples the part is the decode of the channels,
+sample for sample. A run says where each part begins, and exits 0 where nothing
+else is wrong. A part whose independent substream has a channel the core of the
+objects does not (one back surround, say) ends the render as it ends a file of
+objects: partial, exit 7, with nothing left out unsaid. Behind objects with a
+5.1.2 or 7.1 core a part of 5.1 plays whole, and the run still exits 7 for the
+change of the channels, as a decode of the channels does.
+
+Where the objects begin again, they take the place of the channels over the 256
+samples from the first one their own metadata places them at, which is mostly
+the first of the frame. Up to there the channels play, for as long as no
+payload says where the objects are, with the clip gain of the payloads there,
+which such a frame is coded under; it comes in over the first 256 samples, as
+in every frame. Nothing is left of where the objects were before, or of their
+gains, trims and bed distribution: the first place holds at once, as at the
+beginning of a stream, but there is no ramp from silence as there, since the channels
+have sounded up to it. The first JOC payload starts from its own first data
+point, whatever `--joc-compat` says. Its counter is mostly 0, a splice. Where
+objects follow objects Dolby's decoder is silent for 961 samples at one, and so
+are they here by default; where objects follow channels it is not. In the one
+stream this was compared on, its channels sound to the end, with no sample of
+silence, and its objects follow at once from their own first data point. A
+stream that begins with channels alone and has its first payload later is
+refused by the object outputs as before (exit 2), and `verify` tells of it.
