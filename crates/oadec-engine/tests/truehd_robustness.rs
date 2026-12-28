@@ -2512,9 +2512,10 @@ fn changing_channels(quiet: usize) -> Vec<(String, usize, Vec<Vec<u8>>)> {
 }
 
 /// The peaks a unit is lent with are what a walk over its samples finds, in
-/// every column of the rows: also where the channels of the presentation
-/// change, between units or within one, and rows or columns hold samples of
-/// units before, which the decoder read itself or took from a section.
+/// every channel: also where the channels of the presentation change, between
+/// units or within one, and rows hold samples of units before, which the
+/// decoder read itself or took from a section. A unit without is one that
+/// becomes wider within, and no other.
 #[test]
 fn the_peaks_of_a_unit_are_those_of_its_rows_where_the_channels_change() {
     let (mut given, mut taken) = (0, 0);
@@ -2548,15 +2549,26 @@ fn the_peaks_of_a_unit_are_those_of_its_rows_where_the_channels_change() {
                     break;
                 };
                 assert!(fault.is_none(), "{name}, unit {k}: {fault:?}");
-                // once the channels are the most there were, there are peaks
-                let wide = name.contains("wider") || name.ends_with("and-back-within");
-                let last = k + 1 == units.len() && !sections && policy == OnConfigChange::Continue;
-                assert!(!last || wide == decoded.peaks.is_some());
+                // the first unit after the eight of the wide stream
+                let widens = k == 8
+                    && ["wider-within", "and-back-within"]
+                        .iter()
+                        .any(|n| name.ends_with(n));
+                assert!(
+                    sections || widens == decoded.peaks.is_none(),
+                    "{name}, unit {k}"
+                );
                 let Some(peaks) = decoded.peaks else { continue };
                 given += 1;
                 let most = |ch: usize| decoded.pcm.iter().map(|row| row[ch].unsigned_abs()).max();
-                let walked: [f32; 16] = std::array::from_fn(|ch| most(ch).unwrap() as f32);
-                assert_eq!(*peaks, walked, "{name}, {policy:?}, {sections}, unit {k}");
+                let walked: Vec<_> = (0..decoded.channels)
+                    .map(|ch| most(ch).unwrap() as f32)
+                    .collect();
+                assert_eq!(
+                    peaks[..decoded.channels],
+                    walked,
+                    "{name}, {policy:?}, {sections}, unit {k}"
+                );
             }
         }
     }
@@ -2564,4 +2576,86 @@ fn the_peaks_of_a_unit_are_those_of_its_rows_where_the_channels_change() {
         given > 200 && taken > 200,
         "{given} units with peaks, {taken} in sections"
     );
+}
+
+/// The samples of a streamed decode, and what it said of them.
+#[derive(Default)]
+struct Samples {
+    events: Vec<StreamEvent>,
+    bytes: Vec<u8>,
+}
+
+impl StreamSink for Samples {
+    fn event(&mut self, event: &StreamEvent) -> SinkResult {
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn pcm(&mut self, frame: PcmFrame<'_>) -> SinkResult {
+        self.bytes.extend_from_slice(frame.bytes);
+        Ok(())
+    }
+}
+
+/// A burst after a loss is held to the channels there are: how loud a channel
+/// was that has gone since says nothing of it, whatever the memory the
+/// samples are read into still holds. The burst goes silent, and samples and
+/// report are the same on every number of threads, each time.
+#[test]
+fn a_channel_that_went_holds_no_burst_up() {
+    // the threads read runs of 128 units and up to the next major sync
+    const RUN: usize = 136;
+    const BURST: i32 = 50_000;
+    let halves = [SPA / 2, SPA / 2];
+    let low = |channels: usize, units| squares(&vec![10; channels], None, &halves, units);
+    let loud = squares(&[10, 10, 10, 10, 10, 400_000], None, &halves, 4 * RUN);
+    // the last four units are the burst, and the one before them is lost
+    let lossy = |quiet: usize| {
+        let mut all = units(&squares(&[10; 5], Some(BURST), &halves, quiet + 5));
+        all.remove(quiet);
+        all
+    };
+    let (still, after) = (units(&low(6, 2 * RUN)), units(&low(5, 20 * RUN)));
+    let loud = units(&loud);
+    for (name, parts, behind) in [
+        (
+            "six loud, six low, five",
+            [loud.clone(), still, lossy(44 * RUN)],
+            0,
+        ),
+        (
+            "six loud, five, five",
+            [loud, lossy(20 * RUN + 1), after],
+            20 * RUN,
+        ),
+    ] {
+        let stream = repaired(&parts.concat()).concat();
+        let heard = |threads: usize| {
+            let mut options = StreamOptions::new("stream");
+            options.pcm.presentation = Some(1);
+            options.pcm.threads = Some(threads);
+            options.on_layout_change = Some(LayoutChange::Split);
+            let mut sink = Samples::default();
+            let input = Box::new(io::Cursor::new(stream.clone()));
+            let end = decode_reader(input, options, &mut sink).expect("decoded");
+            let mut said = Vec::new();
+            end.print_summary(&mut io::sink(), &mut said).expect("said");
+            end.report_findings(&mut said).expect("said");
+            let said = String::from_utf8(said).expect("text");
+            let timeless = said.lines().filter(|line| !line.starts_with("speed: "));
+            (sink, timeless.collect::<Vec<_>>().join("\n"))
+        };
+        let (alone, said) = heard(1);
+        // the burst falls within a fade, and is not heard after it
+        let end = alone.bytes.len() - behind * SPA * 5 * 3;
+        let burst = &alone.bytes[end - SPA * 5 * 3..end];
+        assert!(burst.iter().all(|&b| b == 0), "{name}");
+        assert!(said.contains("5 channels muted"), "{name}: {said}");
+        for threads in [2, 2, 2, 3, 3, 3, 4, 4, 8, 8] {
+            let (sink, told) = heard(threads);
+            assert!(sink.bytes == alone.bytes, "{name}, {threads} threads");
+            assert_eq!(sink.events, alone.events, "{name}, {threads} threads");
+            assert_eq!(told, said, "{name}, {threads} threads");
+        }
+    }
 }

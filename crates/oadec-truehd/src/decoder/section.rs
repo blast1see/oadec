@@ -425,7 +425,6 @@ impl Engine {
             &there.output[..spa],
             columns(0, sd.max_matrix_chan),
         );
-        lane.widest = lane.widest.max(sd.max_matrix_chan + 1);
         lane.dither_seed = there.dither_seed;
         lane.dither_table = there.dither_table;
     }

@@ -352,7 +352,8 @@ pub(crate) struct Guard {
     buf: Vec<[i32; 16]>,
 }
 
-/// The largest magnitude of each channel. A sample of 24 bits is exact in it,
+/// The largest magnitude of each channel, and of what else is in the columns
+/// past them that are walked with them. A sample of 24 bits is exact in it,
 /// and a burst over that right to seven digits.
 type Peaks = [f32; 16];
 
@@ -460,7 +461,13 @@ impl Guard {
         }
         // a unit can end before its first sample
         let Some(&last) = pcm.last() else { return pcm };
-        let peaks = || told.map_or_else(|| peaks(pcm, channels), |told| *told);
+        // The columns past the channels say nothing: they hold what was read
+        // into the same memory before, which had more channels.
+        let peaks = || {
+            let mut peaks = told.map_or_else(|| peaks(pcm, channels), |told| *told);
+            peaks[channels.min(16)..].fill(0.);
+            peaks
+        };
         if self.open.is_some() {
             self.hear(pcm, channels, &peaks(), unit);
         }
@@ -514,7 +521,6 @@ impl Guard {
         let Some((place, limits)) = &mut self.open else {
             return;
         };
-        let peaks = &peaks[..channels.min(16)];
         place.samples += pcm.len() as u64;
         place.peak = place.peak.max(Some(most(peaks) as u32));
         if self.on == OnBurst::Keep || place.sound {
