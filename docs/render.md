@@ -324,6 +324,8 @@ The warp mode of 5.1, 2.0, 5.1.2 and 5.1.4 is the stream's: that of its first Ob
 Metadata payload (of a TrueHD stream, the first whose elements fit their
 sizes). A stream that declares none is read as warping, as Dolby's encoders
 read a DAMF set that names none (`docs/dolby-tools.md`), and the run says so.
+It holds for the whole output: where objects begin again behind channels alone
+and ask for another mode, or for none, the loss lines count it.
 `--warp-mode` chooses another. The other layouts are the same whatever the
 mode and take no `--warp-mode`. Warping here is the fixed scaling TS 103 420 publishes
 for the warp mode, the same for every object; there is no screen-related

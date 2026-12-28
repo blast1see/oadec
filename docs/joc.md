@@ -719,12 +719,14 @@ In a 5.1.2 or 7.1 core the declaration is in the dependent substream, with the
 payloads, and a 5.1 programme joined to one has no such substream to say
 anything. What is left is the head of the independent frame: its syntax and
 size, its channels, `dialnorm`, `bsmod`, its downmix levels, which optional
-fields it has, and its `addbsi`. In the 61 streams of this kind read for it
+fields it has, and the JOC extension in its `addbsi`. In the 61 streams of this kind read for it
 (64 of the 152 above are of it), none of these changes in any frame, so another
 head is another programme. Damage that takes the dependent frames alone leaves
 the head as it was. A programme joined with the very same head is told from
 that only by staying: up to 2 frames of it are taken as damage. A dependent
-frame that is there and fails its checksum is damage, as in the first row.
+frame that is there and fails its checksum is damage, as in the first row. An
+independent frame that fails its checksum or does not decode states nothing:
+what the last whole one stated holds, and the payload beside it is used.
 
 A payload with a reserved `joc_ext_config_idx` is not used. Where it is the
 first, the output is laid out for it all the same, and the next one is held to
@@ -765,9 +767,11 @@ change of the channels, as a decode of the channels does.
 Where the objects begin again, they take the place of the channels over the 256
 samples from the first one their own metadata places them at, which is mostly
 the first of the frame. Up to there the channels play, for as long as no
-payload says where the objects are. Nothing is left of where the objects were
-before, or of their gains: the first place holds at once, as at the beginning
-of a stream, but there is no ramp from silence as there, since the channels
+payload says where the objects are, with the clip gain of the payloads there,
+which such a frame is coded under; it comes in over the first 256 samples, as
+in every frame. Nothing is left of where the objects were before, or of their
+gains, trims and bed distribution: the first place holds at once, as at the
+beginning of a stream, but there is no ramp from silence as there, since the channels
 have sounded up to it. The first JOC payload starts from its own first data
 point, whatever `--joc-compat` says. Its counter is mostly 0, a splice. Where
 objects follow objects Dolby's decoder is silent for 961 samples at one, and so

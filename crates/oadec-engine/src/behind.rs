@@ -294,6 +294,8 @@ impl<S: Target> Behind<S> {
     /// The events from here on are those of another programme, which begins at
     /// sample `from`, as [`Sink::begin_anew`].
     pub(crate) fn begin_anew(&mut self, from: u64) {
+        // the render has it off again
+        self.bed_distribution = false;
         self.batch.ops.push(Op::Anew(from));
     }
 

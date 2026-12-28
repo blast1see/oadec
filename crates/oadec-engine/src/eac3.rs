@@ -4061,6 +4061,10 @@ fn account(
         if !d.crc_ok && !d.header_lost {
             crc_failure(p, index, diag);
         }
+        // the objects of a dependent substream that is whole go on beside it
+        if !frame.metadata_part().decoded.concealed {
+            scan_metadata(p, frame, index, diag);
+        }
         p.heard += u64::from(d.pcm.first().is_some_and(|channel| !channel.is_empty()));
         p.samples += d.header.samples() as u64;
         on_pcm(&group)?;
@@ -4110,37 +4114,7 @@ fn account(
     if !d.crc_ok {
         crc_failure(p, index, diag);
     }
-    // TS 103 420 clause 8.2: with dependent substreams present the EMDF
-    // container carrying OAMD and JOC is in the last dependent substream. With
-    // none, `metadata_part` is the independent substream and this is exactly
-    // what it was before.
-    // TS 103 420 clause 8.3.1: the addbsi extension is in the same substream
-    // as the container. It is read before the scan, because a frame that
-    // carries no skip field at all is a lost container exactly where the
-    // substream declares one.
-    let carrier = &frame.metadata_part().decoded;
-    let extension = carrier.bsi.joc_extension();
-    if !carrier.crc_concealed && !frame.unresolved_crc {
-        p.emdf
-            .scan_frame(index, &carrier.skip_fields, JocSeen::of(frame), diag);
-        if p.metadata_bsi.is_none() {
-            p.metadata_bsi = Some(carrier.bsi.clone());
-        }
-    }
-    // of this frame: one without the metadata has nothing to be held to
-    let total = p.emdf.oamd_total.take();
-    if let Some((true, complexity)) = extension
-        && let Some(total) = total
-        && let Some(problem) = complexity_problem(complexity, total)
-    {
-        p.complexity_mismatches += 1;
-        diag.add(RuleId::BsiComplexityIndex, frame_at(index), 1, || {
-            problem.clone()
-        });
-        if p.first_error.is_none() {
-            p.first_error = Some(format!("frame {index}: {problem}"));
-        }
-    }
+    scan_metadata(p, frame, index, diag);
     if frame.parts.len() > 1 {
         p.emdf.containers_in_independent += count_containers(&d.skip_fields);
     }
@@ -4180,6 +4154,41 @@ fn account(
     on_pcm(&group)?;
     p.ended |= group.ended.get();
     Ok(())
+}
+
+/// Follows the metadata and the JOC payload of a frame group.
+fn scan_metadata(p: &mut Pass, frame: &ProgramFrame, index: u64, diag: &mut Diag) {
+    // TS 103 420 clause 8.2: with dependent substreams present the EMDF
+    // container carrying OAMD and JOC is in the last dependent substream. With
+    // none, `metadata_part` is the independent substream and this is exactly
+    // what it was before.
+    // TS 103 420 clause 8.3.1: the addbsi extension is in the same substream
+    // as the container. It is read before the scan, because a frame that
+    // carries no skip field at all is a lost container exactly where the
+    // substream declares one.
+    let carrier = &frame.metadata_part().decoded;
+    let extension = carrier.bsi.joc_extension();
+    if !carrier.crc_concealed && !frame.unresolved_crc {
+        p.emdf
+            .scan_frame(index, &carrier.skip_fields, JocSeen::of(frame), diag);
+        if p.metadata_bsi.is_none() {
+            p.metadata_bsi = Some(carrier.bsi.clone());
+        }
+    }
+    // of this frame: one without the metadata has nothing to be held to
+    let total = p.emdf.oamd_total.take();
+    if let Some((true, complexity)) = extension
+        && let Some(total) = total
+        && let Some(problem) = complexity_problem(complexity, total)
+    {
+        p.complexity_mismatches += 1;
+        diag.add(RuleId::BsiComplexityIndex, frame_at(index), 1, || {
+            problem.clone()
+        });
+        if p.first_error.is_none() {
+            p.first_error = Some(format!("frame {index}: {problem}"));
+        }
+    }
 }
 
 /// Counts and files a frame of the independent substream whose checksum

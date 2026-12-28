@@ -114,7 +114,8 @@ pub(crate) struct JocSeen {
     /// The substream of the metadata, the last of the group: the number of a
     /// dependent one, none for the independent one.
     pub(crate) carrier: Option<u8>,
-    /// What the independent substream states.
+    /// What the independent substream states; none where its frame is damaged,
+    /// which says nothing of the programme.
     pub(crate) independent: Option<Stated>,
     /// It decoded, and its checksum holds: what it does not carry is not
     /// there.
@@ -127,10 +128,15 @@ impl JocSeen {
         let part = frame.metadata_part();
         let carrier = &part.decoded;
         let declares = |part: &Part| matches!(part.decoded.bsi.joc_extension(), Some((true, _)));
+        let whole = |part: &Part| part.decoded.crc_ok && !part.decoded.concealed;
+        // `sound` says it of the substream of the metadata
+        let mut beside = frame.parts.iter().filter(|part| whole(part));
         Self {
-            declares: frame.parts.iter().any(declares),
+            declares: declares(part) || beside.any(declares),
             carrier: (part.key.0 == StreamType::Dependent as u8).then_some(part.key.1),
-            independent: Some(Stated::of(&frame.parts[0])),
+            independent: Some(&frame.parts[0])
+                .filter(|part| whole(part))
+                .map(Stated::of),
             sound: carrier.crc_ok
                 && !carrier.concealed
                 && frame.undecoded_carrier_crc.is_none()
@@ -205,7 +211,8 @@ struct Carried {
     /// Its frame declared it.
     declared: bool,
     carrier: Option<u8>,
-    /// What the independent substream stated beside it.
+    /// What the independent substream stated beside it, or beside the last
+    /// one before it whose frame was whole.
     independent: Option<Stated>,
 }
 
@@ -223,7 +230,8 @@ impl JocPart {
         // substreams come in the order of their numbers, the independent one
         // first: behind the last one of this group there is none
         if seen.carrier < last.carrier {
-            seen.independent != last.independent || run >= CARRIER_AWAY_RUN
+            let states = seen.independent.as_ref().zip(last.independent.as_ref());
+            states.is_some_and(|(now, before)| now != before) || run >= CARRIER_AWAY_RUN
         } else {
             last.declared || run >= UNDECLARED_RUN
         }
@@ -240,12 +248,17 @@ impl JocPart {
             let began = self.last.is_none();
             let starts = std::mem::take(&mut self.channels) || began && self.late;
             self.absent = 0;
-            // a declaration is read where the checksum bears it out
-            let declared = self.last.as_ref().is_some_and(|last| last.declared);
+            // what a frame says of itself is read where the checksum bears it
+            // out, and what the frames before it said holds where not
+            let (declares, carrier) = match &self.last {
+                Some(last) if !seen.sound => (last.declared, last.carrier),
+                _ => (seen.declares && seen.sound, seen.carrier),
+            };
+            let before = self.last.take().and_then(|last| last.independent);
             self.last = Some(Carried {
-                declared: if seen.sound { seen.declares } else { declared },
-                carrier: seen.carrier,
-                independent: seen.independent,
+                declared: declares,
+                carrier,
+                independent: seen.independent.or(before),
             });
             let mut change = starts.then_some(JocChange::Starts);
             // one that is not used lays out nothing but the output it opens
@@ -532,22 +545,24 @@ mod tests {
         assert!(told(&groups).iter().all(|t| t.1.is_none()));
     }
 
+    /// What an independent substream of this dialogue level states.
+    fn stated(dialnorm: u8) -> Option<Stated> {
+        let header = FrameHeader::parse(&[0x0B, 0x77, 0x04, 0xFF, 0x3F, 0x86, 0, 0]).unwrap();
+        Some(Stated {
+            header,
+            bsmod: 0,
+            dialnorm,
+            downmix: None,
+            metadata: (false, false),
+            extension: None,
+        })
+    }
+
     /// A group without the dependent substream that carried the payloads: the
     /// independent one states another coding, or the substream is given a few
     /// groups, or it is there and declares nothing.
     #[test]
     fn a_carrier_that_is_not_there_is_judged_by_what_the_independent_substream_states() {
-        let header = FrameHeader::parse(&[0x0B, 0x77, 0x04, 0xFF, 0x3F, 0x86, 0, 0]).unwrap();
-        let stated = |dialnorm| {
-            Some(Stated {
-                header: header.clone(),
-                bsmod: 0,
-                dialnorm,
-                downmix: None,
-                metadata: (false, false),
-                extension: None,
-            })
-        };
         let joc = JocSeen {
             carrier: Some(0),
             independent: stated(27),
@@ -579,6 +594,43 @@ mod tests {
             ..away(27)
         };
         assert_eq!(ends(&[joc, there]), Some(1));
+    }
+
+    /// A damaged frame does not change what the frames before it said: not
+    /// where the payloads come, nor that they are declared, nor what the
+    /// independent substream states.
+    #[test]
+    fn a_damaged_frame_with_a_payload_says_nothing_of_the_programme() {
+        let joc = JocSeen {
+            carrier: Some(0),
+            independent: stated(27),
+            ..JOC
+        };
+        let away = |dialnorm| JocSeen {
+            independent: stated(dialnorm),
+            ..FLAT
+        };
+        let beside = JocSeen {
+            independent: None,
+            ..joc.clone()
+        };
+        let damaged = JocSeen {
+            carrier: None,
+            declares: false,
+            sound: false,
+            ..joc.clone()
+        };
+        let ends = |groups: &[JocSeen]| {
+            let told = told(groups);
+            told.iter().position(|t| t.1 == Some(JocChange::Ends))
+        };
+        for between in [beside.clone(), damaged] {
+            let lost = [joc.clone(), between.clone(), away(27), away(27)];
+            assert_eq!(ends(&lost), None);
+            assert_eq!(ends(&[joc.clone(), between, away(31)]), Some(2));
+        }
+        // nothing was stated yet: only the groups without it say so
+        assert_eq!(ends(&[beside, away(31), away(31), away(31)]), Some(3));
     }
 
     #[test]

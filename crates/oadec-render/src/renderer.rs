@@ -351,6 +351,16 @@ impl Slot {
         }
     }
 
+    /// Whether a target of the programme that plays at sample `from` came
+    /// before it: once the element is to begin anew, those before that count
+    /// no more.
+    fn has_target_before(&self, from: u64) -> bool {
+        match self.anew {
+            Some(anew) => (self.pending.iter()).any(|c| (anew..from).contains(&c.at)),
+            None => self.started || self.pending.front().is_some_and(|c| c.at < from),
+        }
+    }
+
     /// Leaves where the element was and how loud: it is silent until its next
     /// target.
     fn forget(&mut self) {
@@ -745,12 +755,19 @@ impl Renderer {
     /// object of the programme before, and no ramp from silence either: what
     /// plays up to there is for the caller to cross over from. Events queued
     /// for `from` or later are dropped, so this comes before those of the new
-    /// programme. Channels of [`Self::add_channels`] play on.
+    /// programme. The trims are automatic again and the beds undistributed, as
+    /// in a new renderer, and what is set of them after this is for the new
+    /// programme alone. Channels of [`Self::add_channels`] play on.
     pub fn begin_anew(&mut self, from: u64) {
+        self.trims = Trims::default();
+        self.bed_distribution = false;
         for &index in self.ids.values() {
             let slot = &mut self.slots[index];
             slot.pending.retain(|change| change.at < from);
             slot.anew = Some(from);
+            slot.known = None;
+            slot.distributed = None;
+            slot.distribution_until = 0;
         }
     }
 
@@ -830,7 +847,7 @@ impl Renderer {
                 // Both rows take the same trim at the source position.
                 slot.distributed = row;
                 slot.known = None;
-                if slot.started || slot.pending.front().is_some_and(|c| c.at < from) {
+                if slot.has_target_before(from) {
                     slot.distribution_until = from.saturating_add(64);
                 }
                 self.replace_pending_gains(index, from);
@@ -876,6 +893,9 @@ impl Renderer {
 
     /// Recompute already queued events and insert a target for a held state.
     fn replace_pending_gains(&mut self, index: usize, from: u64) {
+        // the events of a programme that ends are as they were given
+        let anew = self.slots[index].anew;
+        let from = anew.map_or(from, |anew| from.max(anew));
         let pending = &self.slots[index].pending;
         if !pending.is_empty() || self.slots[index].state.is_some() {
             let retrimmed: Vec<(usize, ElementState)> = pending
@@ -891,9 +911,12 @@ impl Renderer {
                 pending
                     .iter()
                     .rev()
-                    .find(|c| c.at < from)
+                    .find(|c| c.at < from && anew.is_none_or(|anew| c.at >= anew))
                     .map(|c| c.state.clone())
-                    .or_else(|| self.slots[index].state.clone())
+                    .or_else(|| {
+                        let state = self.slots[index].state.clone();
+                        state.filter(|_| anew.is_none())
+                    })
             };
             let distribution_until = self.slots[index].distribution_until;
             for (k, state) in retrimmed {
@@ -2351,6 +2374,75 @@ mod tests {
         r.set_bed_distribution(true, &[distributed], r.position);
         assert!(before.iter().any(|s| *s != 0.0));
         assert_eq!(run(&mut r, &input), before);
+    }
+
+    /// Nor have they the trims or the bed distribution of before, and what is
+    /// set of them afterwards is for the elements that begin, not for those
+    /// that end: an event and a held state of before are as they were.
+    #[test]
+    fn elements_that_begin_anew_have_the_settings_of_a_new_render() {
+        let spread = distribution_bed(271);
+        let program = Program {
+            beds: vec![spread.channels.clone()],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let channel = spread.channels.iter().position(|&ch| ch == BedChannel::Ls);
+        let (index, object_index) = (channel.unwrap(), spread.channels.len());
+        // Ls by its row or both ways, and an object at the back
+        for (name, trims) in [("7.1.2", false), ("5.1", true)] {
+            let layout = layout(name).unwrap();
+            let new = || Renderer::for_program(layout, &program).unwrap();
+            let back = object([-1.0, -1.0, 0.0], 0);
+            let play = |r: &mut Renderer, at: u64| {
+                r.push(index, at, &bed(Gain::Db(0), 0)).unwrap();
+                r.push(object_index, at, &back).unwrap();
+                r.push(index, at + 8, &bed(Gain::Db(-6), 0)).unwrap();
+            };
+            let input = |frames: usize| {
+                let mut row = vec![0.0; object_index + 1];
+                (row[index], row[object_index]) = (1.0, 0.5);
+                row.repeat(frames)
+            };
+            let set = |r: &mut Renderer, at: u64| {
+                r.set_bed_distribution(true, std::slice::from_ref(&spread), at);
+                if trims {
+                    r.set_trims(Trims::Off, at);
+                }
+            };
+            let outs = layout.channels();
+            // the programme of before alone, and the new one alone, with the
+            // settings of its own or without
+            let mut before = new();
+            play(&mut before, 0);
+            set(&mut before, 0);
+            let before = run(&mut before, &input(40));
+            for own in [false, true] {
+                let mut alone = new();
+                play(&mut alone, 0);
+                if own {
+                    set(&mut alone, 0);
+                }
+                let alone = run(&mut alone, &input(100));
+                assert_eq!(before[..outs] == alone[..outs], own, "{name}");
+                let mut r = new();
+                play(&mut r, 0);
+                set(&mut r, 0);
+                let mut out = run(&mut r, &input(20));
+                r.push(index, 60, &bed(Gain::Db(0), 0)).unwrap();
+                r.begin_anew(40);
+                assert_eq!(*r.trims(), Trims::default());
+                play(&mut r, 40);
+                if own {
+                    // from ahead of the first place, as a payload has them
+                    set(&mut r, 30);
+                }
+                out.extend(run(&mut r, &input(120)));
+                assert_eq!(out[..40 * outs], before, "{name} {own}");
+                assert_eq!(out[40 * outs..], alone, "{name} {own}");
+            }
+        }
     }
 
     /// Elements that begin anew have nothing of where they were: not the

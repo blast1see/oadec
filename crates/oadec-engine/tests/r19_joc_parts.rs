@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use oadec_emdf::{PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_engine::api::{
-    ObjectOptions, PcmBytes, PcmOptions, Source, VerifyOptions, decode_objects,
+    ObjectOptions, OnCrcError, PcmBytes, PcmOptions, Source, VerifyOptions, Warp, decode_objects,
     decode_objects_with, decode_pcm, is_ac3_family, verify, verify_from,
 };
 use oadec_engine::eac3_objects::{DECODER_DELAY, JocCompat, joc_pcm};
@@ -26,7 +26,7 @@ use oadec_render::layout as layout_named;
 use oadec_synth::oamd::{
     BasicInfo, Bed, BlockTiming, Coords, ElementBody, ElementMd, GainCode, InfoBlock, MixedProgram,
     ObjectElement, Payload, Position, Program, Ramp, RawBits, RenderInfo, SampleOffset, SizedBlock,
-    Timing,
+    Timing, TrimElement,
 };
 use support::carrier;
 use support::joc_writer::{PayloadSpec, Quant, write_joc};
@@ -74,6 +74,11 @@ enum Part {
     Placeless,
     /// As [`Back`], and its metadata has every element silent, the bed too.
     Off,
+    /// As [`Back`], and its metadata turns the trims off, distributes the bed,
+    /// or asks for no warping.
+    Untrimmed,
+    Spread,
+    Unwarped,
     /// Its payload is one of `Config` whose extension is reserved.
     Reserved,
     /// A payload that is not as long as it says, and the scene's own behind it.
@@ -90,7 +95,8 @@ enum Part {
 }
 use Part::{
     Back, Bare, Broken, Config, Damaged, Fewer, Flat, Front, Gone, Loud, Missing, Off, Placeless,
-    Quiet, Reserved, Shut, Twice, Undeclared, Unsaid, Whole, WrongSize,
+    Quiet, Reserved, Shut, Spread, Twice, Undeclared, Unsaid, Untrimmed, Unwarped, Whole,
+    WrongSize,
 };
 
 /// The matrices of `objects` objects, far louder than those of the scene.
@@ -128,15 +134,15 @@ fn metadata(objects: usize) -> Vec<u8> {
 /// across, 0 to 62 from the left, and to the back, 0 to 62, after `offset`
 /// steps of 32 samples and over a ramp of a frame.
 fn placed(x: u8, y: u8, offset: u8) -> Vec<u8> {
-    programme(x, y, offset, true)
+    programme(x, y, offset, Whole)
 }
 
-/// [`placed`], with every element silent where the programme is not `heard`.
-fn programme(x: u8, y: u8, offset: u8, heard: bool) -> Vec<u8> {
+/// [`placed`], with what `part` has of its own.
+fn programme(x: u8, y: u8, offset: u8, part: Part) -> Vec<u8> {
     let mut payload = Payload::dynamic(16);
     payload.program = Program::Mixed(MixedProgram {
         content_description: 0b1010,
-        bed_chan_distribute: false,
+        bed_chan_distribute: part == Spread,
         beds: vec![Bed::Standard(0b11_1100_0000)],
         isf_idx: 0,
         dynamic_objects: 10,
@@ -164,7 +170,7 @@ fn programme(x: u8, y: u8, offset: u8, heard: bool) -> Vec<u8> {
         ..BasicInfo::UNITY
     };
     objects[..6].fill(vec![InfoBlock::bed(bed)]);
-    if !heard {
+    if part == Off {
         objects.fill(vec![InfoBlock::inactive()]);
     }
     payload
@@ -180,6 +186,24 @@ fn programme(x: u8, y: u8, offset: u8, heard: bool) -> Vec<u8> {
             reserved: None,
             objects,
         })));
+    // the warp mode of an output that is told none, and the trims off; or no
+    // warp, and the trims there are without this element
+    let trims = match part {
+        Untrimmed => Some((1, 1)),
+        Unwarped => Some((0, 0)),
+        _ => None,
+    };
+    if let Some((warp_mode, global_trim_mode)) = trims {
+        payload
+            .elements
+            .push(ElementMd::new(ElementBody::Trim(TrimElement {
+                warp_mode,
+                reserved: 0,
+                global_trim_mode,
+                configs: Vec::new(),
+                disable_per_object: None,
+            })));
+    }
     payload.write().unwrap()
 }
 
@@ -267,15 +291,15 @@ fn stream(parts: &[Part]) -> Vec<u8> {
                 joc.extend([0; 3]);
                 made(&[whole[0], (PAYLOAD_ID_JOC, &joc), whole[1]], &[])
             }
-            Back | Front | Placeless | Off => {
+            Back | Front | Placeless | Off | Untrimmed | Spread | Unwarped => {
                 let gains = vec![vec![0.5; 5]; 15];
                 let joc = write_joc(&PayloadSpec::dense_static(3, &gains, Quant::Coarse, 2, seq));
                 let joc = (PAYLOAD_ID_JOC, &joc[..]);
                 match part {
                     Back => made(&[(PAYLOAD_ID_OAMD, &placed(0, 62, 0)), joc], &[]),
                     Front => made(&[(PAYLOAD_ID_OAMD, &placed(62, 0, 10)), joc], &[]),
-                    Off => made(&[(PAYLOAD_ID_OAMD, &programme(0, 62, 0, false)), joc], &[]),
-                    _ => made(&[joc], &[]),
+                    Placeless => made(&[joc], &[]),
+                    _ => made(&[(PAYLOAD_ID_OAMD, &programme(0, 62, 0, part)), joc], &[]),
                 }
             }
             Fewer => {
@@ -865,6 +889,80 @@ fn objects_that_begin_again_are_where_their_own_metadata_has_them() {
     }
 }
 
+/// Nor do they have the trims or the bed distribution of the objects before:
+/// what their own metadata does not say is as in a stream that begins with
+/// them.
+#[test]
+fn objects_that_begin_again_have_the_settings_of_their_own_metadata() {
+    let render_to = |tag: &str, name: &str, bytes: &[u8]| {
+        let options = ObjectOptions {
+            render: Some(RenderTo::speakers(
+                layout_named(name).unwrap(),
+                PcmForm::of(Container::Pcm),
+            )),
+            ..options()
+        };
+        written(tag, bytes, &options)
+    };
+    // `rows` of a frame, which are of six samples here
+    for (name, rows, settings) in [
+        ("5.1", FRAME, [(Untrimmed, Back), (Back, Untrimmed)]),
+        ("7.1.2", FRAME * 10 / 6, [(Spread, Back), (Spread, Spread)]),
+    ] {
+        for (before, part) in settings {
+            let tag = format!("settings-{before:?}-{part:?}");
+            let mut parts = vec![before; 8];
+            parts.extend([Flat; 8]);
+            let ahead = stream(&parts).len();
+            parts.extend([part; 8]);
+            let bytes = stream(&parts);
+            let set = render_to(&tag, name, &bytes);
+            let own = render_to(&tag, name, &bytes[ahead..]);
+            // past the ramp a stream of its own begins with
+            let from = 2 * rows;
+            let begun = &set.rows[16 * rows..];
+            assert_eq!(begun.len(), own.rows.len());
+            let after = apart(begun, &own.rows, from..begun.len());
+            assert!(after < 1e-6, "{tag}: {after}");
+            // and the settings before are others that are heard
+            parts[16..].fill(before);
+            let other = render_to(&tag, name, &stream(&parts)[ahead..]);
+            let heard = apart(&other.rows, &own.rows, from..begun.len());
+            assert_eq!(heard > 1e-3, before != part, "{tag}: {heard}");
+        }
+    }
+}
+
+/// A render follows one warp mode, that of the first metadata, and says so
+/// where the objects that begin again ask for another, by asking for none too.
+#[test]
+fn objects_that_begin_again_with_another_warp_mode_are_told() {
+    for (before, part, lost) in [
+        (Unwarped, Back, true),
+        (Unwarped, Untrimmed, true),
+        (Unwarped, Unwarped, false),
+        (Untrimmed, Back, false),
+        (Back, Back, false),
+    ] {
+        let mut parts = vec![before; 4];
+        parts.extend([Flat; 4]);
+        parts.extend([part; 4]);
+        let set = render("warp", &stream(&parts));
+        let told = set.said.contains("1 warp mode setting");
+        assert_eq!(told, lost, "{before:?} {part:?}: {}", set.said);
+    }
+    // one that was asked for is the one of every part
+    let bytes = stream(&[&[Back; 4][..], &[Flat; 4], &[Back; 4]].concat());
+    let layout = layout_named("5.1").unwrap();
+    let options = ObjectOptions {
+        render: Some(RenderTo::speakers(layout, PcmForm::of(Container::Pcm))),
+        warp: Some(Warp::Normal),
+        ..options()
+    };
+    let set = written("warp-asked", &bytes, &options);
+    set.is_silent_about("warp mode setting");
+}
+
 /// A stream of 7.1, a tone in every channel.
 const TONES: &str = "../oadec-eac3/tests/fixtures/eac3-71-tones.ec3";
 
@@ -1007,6 +1105,49 @@ fn a_dependent_substream_that_is_lost_does_not_end_its_objects() {
             .find(|(rule, _)| rule == "emdf.missing_container");
         let missing = missing.map_or(0, |f| f.1);
         assert_eq!(missing, if damaged { 0 } else { lost as u64 }, "{found:?}");
+    }
+}
+
+/// What the head of a damaged independent frame states is no word of the
+/// programme: where the dependent substream is lost behind it, the objects go
+/// on, for every output and for `verify`.
+#[test]
+fn a_damaged_independent_frame_states_nothing() {
+    let objects = carrier::fixture(DEPENDENT);
+    let groups = dependent_groups(&objects);
+    let tones = carrier::fixture(TONES);
+    let tones = independent(&tones);
+    let own: Vec<&[u8]> = groups.iter().map(|group| group.0).collect();
+    // in the head of an AC-3 frame, and in the checksum of an E-AC-3 one
+    for (core, at) in [(&own, 6), (&tones, tones[9].len() - 1)] {
+        let mut bytes = Vec::new();
+        for (g, (_, dependent)) in groups.iter().enumerate() {
+            let from = bytes.len();
+            bytes.extend(core[g]);
+            if g == 9 {
+                bytes[from + at] ^= 1;
+            }
+            if g != 10 {
+                bytes.extend(*dependent);
+            }
+        }
+        let (found, clean) = told(&bytes);
+        assert!(!clean);
+        for rule in ["joc.program_change", "joc.sequence_gap"] {
+            assert!(!found.iter().any(|(id, _)| id == rule), "{at}: {found:?}");
+        }
+        for on_crc_error in [OnCrcError::Decode, OnCrcError::Conceal] {
+            let mut options = options();
+            options.joc.on_crc_error = Some(on_crc_error);
+            let set = written("damaged-core", &bytes, &options);
+            assert!(!set.partial, "{at}, {on_crc_error:?}: {}", set.said);
+            assert_eq!(set.rows.len(), groups.len() * FRAME - DECODER_DELAY);
+            let layout = layout_named("5.1").unwrap();
+            options.render = Some(RenderTo::speakers(layout, PcmForm::of(Container::Pcm)));
+            let set = written("damaged-core-render", &bytes, &options);
+            set.is_silent_about("the JOC objects end");
+            set.is_silent_about("JOC objects begin");
+        }
     }
 }
 

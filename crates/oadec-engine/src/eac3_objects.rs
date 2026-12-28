@@ -29,7 +29,7 @@ use oadec_joc::{
     Quadrature, SteepReading, Synthesis,
 };
 use oadec_spatial::program::BLOCK_OFFSET_STEP;
-use oadec_spatial::{LossLedger, Program, Timeline, declared_warp};
+use oadec_spatial::{LossKind, LossLedger, Program, Timeline, WarpMode, declared_warp};
 use serde_json::{Value, json};
 
 use crate::behind::{Behind, Joined};
@@ -2977,6 +2977,14 @@ pub fn write_as(
                 // nothing the objects of the part before were given holds
                 timeline.current.clear();
                 w.begin_anew(from);
+                // but the warp mode of the output: another is counted by the
+                // timeline, and none is read as warping
+                if opts.warp == Some(Warp::Stream)
+                    && declared_warp(o).is_none()
+                    && (timeline.signalled_warp).is_some_and(|warp| warp != WarpMode::Warping)
+                {
+                    timeline.losses.note(LossKind::WarpModeDropped, 0, from);
+                }
                 pl.objects_placed(from - (rows_written - pl.taken));
             }
             let payload = TimedOamd {
@@ -3915,6 +3923,26 @@ mod tests {
         })
         .expect("the fixture");
         groups
+    }
+
+    /// A frame that is damaged states nothing and declares nothing; whether
+    /// the group is sound is asked of the substream of the metadata alone.
+    #[test]
+    fn a_damaged_frame_beside_the_metadata_says_nothing() {
+        let mut groups = fixture_groups(2);
+        let mut beside = groups[1].parts.remove(0);
+        let mut group = groups.remove(0);
+        beside.key.0 = oadec_eac3::StreamType::Dependent as u8;
+        beside.decoded.bsi.addbsi.clear();
+        group.parts.push(beside);
+        let seen = crate::joc_part::JocSeen::of(&group);
+        assert!(seen.declares && seen.independent.is_some() && seen.sound);
+        for (crc_ok, concealed) in [(false, false), (true, true)] {
+            let independent = &mut group.parts[0].decoded;
+            (independent.crc_ok, independent.concealed) = (crc_ok, concealed);
+            let seen = crate::joc_part::JocSeen::of(&group);
+            assert!(!seen.declares && seen.independent.is_none() && seen.sound);
+        }
     }
 
     /// A part without objects adds its channels to the rows once.
