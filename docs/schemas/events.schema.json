@@ -32,6 +32,17 @@
             "additionalProperties": false
           }
         },
+        "suspect": {
+          "description": "Where access units are missing and what rests on them; only there where some are; of a run of several members, each member has its own",
+          "type": "object",
+          "required": ["count", "muted_samples", "places"],
+          "properties": {
+            "count": {"type": "integer", "minimum": 1},
+            "muted_samples": {"description": "Samples per channel", "type": "integer", "minimum": 0},
+            "places": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/suspect"}}
+          },
+          "additionalProperties": false
+        },
         "length": {
           "type": "object",
           "required": ["samples", "seconds", "exact", "missing_count", "missing"],
@@ -65,6 +76,30 @@
     "cut": {
       "description": "Why an output is partial, or null",
       "enum": ["input_cut", "layout_change", "decode_stopped", "name_held", "receiver_closed", "member_failed", null]
+    },
+    "suspect": {
+      "description": "A stretch of the output that rests on access units which are missing: the unit it begins with is where that was found, the first one after them",
+      "type": "object",
+      "required": ["byte_offset", "sample", "samples"],
+      "properties": {
+        "byte_offset": {"description": "The first byte of that unit, in the input", "type": "integer", "minimum": 0},
+        "sample": {"description": "Its first sample per channel, in the output; null where no output says it", "type": ["integer", "null"], "minimum": 0},
+        "samples": {"description": "The samples per channel up to the restart header that ends the stretch, the next such place or the end", "type": "integer", "minimum": 0},
+        "sound": {"description": "The lossless check of that restart header holds over them: nothing is missing, and nothing of them is muted; not there where it was not made or does not hold", "const": true},
+        "peak_dbfs": {"description": "The peak of what was decoded there, muted or not; null for silence; not there where no samples were decoded", "type": ["number", "null"]},
+        "muted": {
+          "description": "What was muted of it, or null; not there where no samples were decoded",
+          "type": ["object", "null"],
+          "required": ["sample", "samples", "channels"],
+          "properties": {
+            "sample": {"description": "The first sample muted, in the output", "type": "integer", "minimum": 0},
+            "samples": {"description": "The samples per channel from there to the end of the stretch", "type": "integer", "minimum": 1},
+            "channels": {"description": "The channels muted", "type": "integer", "minimum": 1}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
     },
     "missing": {
       "description": "A part of the programme the stream does not hold",
@@ -186,6 +221,7 @@
         "severity": {"enum": ["info", "warning", "error", "fatal"]},
         "member": {"$ref": "#/$defs/member"},
         "missing": {"$ref": "#/$defs/missing"},
+        "suspect": {"$ref": "#/$defs/suspect"},
         "omitted_kind": {"type": "string"},
         "omitted": {"type": "integer", "minimum": 1}
       },

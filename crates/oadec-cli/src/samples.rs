@@ -861,11 +861,7 @@ pub(crate) fn report(
 
 /// What `--json` and `--report` say a conversion to integers clipped.
 pub(crate) fn clipped_json(c: &Clipping) -> Value {
-    json!({
-        "samples": c.samples,
-        "peak_dbfs": c.peak_dbfs(),
-        "gain_db": c.gain_db(),
-    })
+    c.to_json()
 }
 
 pub(crate) fn sample_name(sample: oadec_engine::api::WavSample) -> &'static str {

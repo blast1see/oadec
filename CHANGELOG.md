@@ -62,6 +62,16 @@ Semantic Versioning.
 - `timing::Branch::stopped_before` says that the access units before the
   restart header of a jump stopped arriving, or that one of them came after its
   output time at an unchanged peak data rate.
+- `decode`, `verify` and `--metadata-only` name the place where access units of
+  a TrueHD stream are missing, from the arrival times: on stderr, and in
+  `delivery.suspect` with the samples that rest on the missing units.
+- `decode --on-burst mute|keep`. `mute`, the default, silences a burst between
+  such a place and the next restart header; `keep` writes it as decoded.
+  Nothing is muted where the lossless check of that header holds over the
+  samples: the place is then reported as `sound`, and the exit code stays.
+- The report of a render gives the clipped samples, the peak and the gain that
+  avoids clipping, the render timing, and the dialogue level of a TrueHD
+  presentation, which is not applied.
 
 ### Changed
 
@@ -135,6 +145,9 @@ Semantic Versioning.
 - `oamd` counts a change of programme only where the elements change.
 - An E-AC-3 object decode names a metadata payload it refuses as the first
   problem.
+- A TrueHD decode in which a burst after missing access units was muted exits 7.
+- The summary of a decode counts the lossless checks that were skipped.
+- The warning of a 32-bit float render over full scale gives its peak and gain.
 
 ### Fixed
 
@@ -189,6 +202,9 @@ Semantic Versioning.
   tell the damage of its core.
 - `object_stream` gave a TrueHD gap a length where the clocks do not settle
   one.
+- `verify` reads the timing of a restart header in any block of an access unit.
+- The decoder buffer that `verify` reports follows a change of the stream's
+  configuration.
 
 ## [0.21.0] - 2026-12-26
 

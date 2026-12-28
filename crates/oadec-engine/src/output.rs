@@ -286,6 +286,16 @@ impl Clipping {
             || float_to_int((f64::from(self.peak) * gain) as f32, self.bits).1
     }
 
+    /// What a report says of it.
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "samples": self.samples,
+            "peak_dbfs": self.peak_dbfs(),
+            "gain_db": self.gain_db(),
+        })
+    }
+
     /// What a run says of it, on stderr; nothing where nothing was clipped.
     #[must_use]
     pub fn said(&self) -> Option<String> {

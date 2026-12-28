@@ -394,6 +394,30 @@ fn missing() {
     }
 }
 
+/// Tells the places at which access units are missing, of every member that
+/// has a delivery.
+fn suspect() {
+    const KIND: &str = "suspect_samples";
+    for (id, places) in crate::outcome::record().suspect() {
+        let member = id.map(crate::outcome::member);
+        let kept = places.kept();
+        let listed = kept.len().min(WARNING_LIMIT as usize);
+        with_log(|log| {
+            let told = log.warnings.entry((KIND.to_owned(), member)).or_default();
+            told.total += places.count();
+            told.written += listed as u64;
+            for place in &kept[..listed] {
+                let mut event = json!({"type": "warning", "kind": KIND, "severity": "warning",
+                    "message": place.to_string(), "suspect": place.to_json()});
+                if let Some(member) = member {
+                    event["member"] = json!(member);
+                }
+                log.write(event);
+            }
+        });
+    }
+}
+
 /// Tells what the decode found wrong, where nothing in the log says yet why
 /// the run ends with `code`.
 fn faults(code: ExitCode) {
@@ -417,6 +441,7 @@ pub(crate) fn number_of(code: ExitCode) -> u8 {
 }
 
 pub(crate) fn finish(code: ExitCode, err: &mut dyn Write) -> ExitCode {
+    suspect();
     missing();
     faults(code);
     let Some(mut log) = LOG.with_borrow_mut(Option::take) else {

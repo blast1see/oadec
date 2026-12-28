@@ -27,7 +27,7 @@ use oadec_spatial::{ElementState, Event, LossKind, LossLedger, Program, WarpMode
 
 use crate::decode::{PcmSink, WavSample, WavSpec};
 use crate::hrir::Hrir;
-use crate::output::{PcmFile, PcmForm};
+use crate::output::{Clipping, PcmFile, PcmForm};
 
 /// The timing of a TrueHD object render. E-AC-3 JOC uses stream timing in
 /// either mode.
@@ -41,6 +41,15 @@ pub enum RenderTiming {
 
 impl RenderTiming {
     const DEFAULT: Self = Self::Player;
+
+    /// Its name in `--render-timing` and in a report.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Stream => "stream",
+            Self::Player => "player",
+        }
+    }
 }
 
 /// What `--render` asks for.
@@ -344,6 +353,9 @@ pub(crate) struct RenderWriter {
     path: PathBuf,
     /// The feeds are written as integers.
     integers: bool,
+    /// The dialogue level the presentation states, in dB; `None` where it was
+    /// not told, and where it is the -31 dB a decoder levels to.
+    dialogue_level: Option<i32>,
     /// Element samples of the frames not yet rendered, `elements` a frame.
     input: Vec<f32>,
     output: Vec<f32>,
@@ -463,6 +475,7 @@ impl RenderWriter {
                 path.to_path_buf()
             },
             integers: to.integers(),
+            dialogue_level: None,
             input: Vec::with_capacity(BLOCK * program.elements()),
             output: Vec::with_capacity(BLOCK * to.layout.channels()),
             bytes: Vec::with_capacity(BLOCK * to.layout.channels() * 4),
@@ -814,6 +827,12 @@ impl RenderWriter {
         self.out.of_input(input);
     }
 
+    /// Takes the dialogue level of the presentation as the stream codes it, a
+    /// number of dB under full scale; 0 is reserved and read as 31.
+    pub(crate) fn dialogue_level(&mut self, code: u8) {
+        self.dialogue_level = (1..31).contains(&code).then_some(-i32::from(code));
+    }
+
     /// The render ends before the stream does, and `why`: it is partial.
     pub(crate) fn ends_early(&mut self, why: crate::output::Cut) {
         self.out.ends_early(why);
@@ -915,15 +934,32 @@ impl RenderWriter {
                 self.renderer.late_events()
             ));
         }
-        if self.integers {
+        let over = Clipping {
+            samples: self.over,
+            peak: self.peak,
+            // the gain that 24-bit integers of the same render would need
+            bits: 24,
+        };
+        let level = if self.integers {
             // an integer render never clips without saying so (round 10, K45)
-            if let Some(line) = self.out.clipping().and_then(|c| c.said()) {
-                said.push(line);
+            let clipping = self.out.clipping();
+            said.extend(clipping.and_then(|c| c.said()));
+            clipping.map(Level::Clipped)
+        } else {
+            if let Some((peak, gain)) = over.peak_dbfs().zip(over.gain_db()) {
+                said.push(format!(
+                    "render: {} samples above full scale, kept in the float output (peak \
+                     {peak:+.2} dBFS); a gain of {gain:.2} dB or lower would bring them under it",
+                    self.over
+                ));
             }
-        } else if self.over > 0 {
+            Some(Level::AboveFullScale(over))
+        };
+        if let Some(db) = self.dialogue_level {
             said.push(format!(
-                "render: {} samples above full scale, kept in the float output",
-                self.over
+                "render: the presentation states a dialogue level of {db} dB; the gain of {} dB \
+                 that a player levels it to -31 dB with is not applied",
+                -31 - db
             ));
         }
         if self.left_out > 0 {
@@ -946,6 +982,8 @@ impl RenderWriter {
             losses,
             said,
             directions,
+            level,
+            dialogue_level: self.dialogue_level,
         })
     }
 }
@@ -1056,6 +1094,18 @@ pub(crate) struct Rendered {
     /// The measured direction each virtual loudspeaker of a binaural render
     /// took; empty for loudspeakers.
     pub(crate) directions: Vec<Choice>,
+    pub(crate) level: Option<Level>,
+    /// See [`RenderWriter::dialogue_level`].
+    pub(crate) dialogue_level: Option<i32>,
+}
+
+/// How far a render went over full scale.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Level {
+    /// Of integers, which end there.
+    Clipped(Clipping),
+    /// Of floats, which are kept.
+    AboveFullScale(Clipping),
 }
 
 #[cfg(test)]
@@ -1901,11 +1951,18 @@ mod tests {
         let over = output.iter().filter(|v| v.abs() > 1.0).count();
         assert!(over > 0);
         assert!(
-            done.said.iter().any(|l| l
-                == &format!("render: {over} samples above full scale, kept in the float output")),
+            done.said.iter().any(|l| l.starts_with(&format!(
+                "render: {over} samples above full scale, kept in the float output (peak +"
+            ))),
             "{:?}",
             done.said
         );
+        let Some(Level::AboveFullScale(level)) = done.level else {
+            panic!("{:?}", done.level);
+        };
+        let gain = 10f32.powf(level.gain_db().unwrap() as f32 / 20.0);
+        assert!(output.iter().all(|v| (v * gain).abs() < 1.0));
+        assert!(output.iter().any(|v| (v * gain).abs() > 0.998));
         // 2.0 is a downmix, and says of which warp mode
         assert!(
             done.said

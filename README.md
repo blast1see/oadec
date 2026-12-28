@@ -81,8 +81,9 @@ with their locations and damage regions. See [exit codes](docs/exit-codes.md).
 
 A damaged TrueHD stream still decodes, with silence in place of the audio that
 cannot be read. Where part of the file is missing, or a gap cannot be measured,
-the output is shorter. See [damaged access
-units](docs/truehd.md#damaged-access-units).
+the output is shorter. What follows a missing part can decode to a loud burst;
+such a burst is muted, and the run says where (`--on-burst keep` writes it). See
+[damaged access units](docs/truehd.md#damaged-access-units).
 
 A damaged E-AC-3 stream decodes too. A damaged frame fades to silence and keeps
 its place, so the sound after it stays in time. Where the stream does not prove

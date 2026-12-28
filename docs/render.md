@@ -55,15 +55,17 @@ measured](#what-was-measured), including where it is only approximate.
   RF64 past 4 GiB), headerless little-endian samples with `--format pcm`, a
   CAF or Wave64 file with `--format caf` or `w64`. A float render is not
   clipped: a sample above full scale stays in the file, and the run says how
-  many there were. `--sample-format s24` or `s32` writes integers instead, by
+  many there were, their peak and the gain that would bring them under it. `--sample-format s24` or `s32` writes integers instead, by
   the rule of [`output.md`](output.md): a sample at +1.0 or above, or below
   -1.0, is clipped (-1.0 itself is the smallest integer, and kept), and the
   run counts what it clipped and says the gain that would have avoided it, on
-  stderr, never silently; the exit code is not changed.
+  stderr, never silently; the exit code is not changed. `--json`, `--report`
+  and `--events` say the same, in `clipped` or `above_full_scale`
+  ([`streaming.md`](streaming.md)).
   `--split-mono` writes a mono file of each loudspeaker, named by it
   (`film.Ltf.wav`), with its own speaker bit (below).
 - **Options that apply**: those of the object decode of the stream:
-  `--fill-missing`; `--keep-duplicates`, `--on-error` and `--threads` for TrueHD
+  `--fill-missing`; `--keep-duplicates`, `--on-error`, `--on-burst` and `--threads` for TrueHD
   (`--threads` is taken for E-AC-3 too, and changes nothing there); `--no-dither`, `--no-tpnp`,
   `--ecpl-spec`, `--aht-coupling-fill`, the JOC readings and `--joc-compat` for
   E-AC-3, and `--on-crc-error` too; `--warp-mode` for 5.1, 2.0, 5.1.2 and 5.1.4
@@ -83,7 +85,10 @@ measured](#what-was-measured), including where it is only approximate.
   ([measured](dolby-tools.md#the-reference-player-also-decodes-to-objects)): on
   presentations of −27 and −28 dB it came out 4 and 3 dB lower than the coded
   samples, the distance of the stated value from −31 dB, and at −31 dB it
-  changed nothing. The render here is louder than Dolby's by that amount. Objects of
+  changed nothing. The render here is louder than Dolby's by that amount, and
+  says so for a TrueHD presentation that states another value than −31 dB: a
+  `render:` line and `object_output.dialogue_level` in the report give the
+  value and that it was not applied. Objects of
   E-AC-3 JOC streams of −26 and −27 dB had no such gain in the chain measured,
   with dynamic range control suppressed.
 - **What it says**: the summary of the object decode, with the line of what

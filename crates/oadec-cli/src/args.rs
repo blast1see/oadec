@@ -112,6 +112,25 @@ impl From<OnErrorArg> for OnError {
     }
 }
 
+/// `--on-burst`: what a TrueHD decode does with a burst after access units
+/// that are missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum OnBurstArg {
+    /// Silence from the burst to the next restart header.
+    Mute,
+    /// Write what was decoded.
+    Keep,
+}
+
+impl From<OnBurstArg> for oadec_engine::burst::OnBurst {
+    fn from(arg: OnBurstArg) -> Self {
+        match arg {
+            OnBurstArg::Mute => Self::Mute,
+            OnBurstArg::Keep => Self::Keep,
+        }
+    }
+}
+
 /// `--on-crc-error`: what an E-AC-3 decode does with a failed checksum.
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum OnCrcErrorArg {

@@ -211,6 +211,34 @@ impl BufferModel {
         }
     }
 
+    /// Follow a major sync: the declared peak, and where it changes the rate,
+    /// the unit length or the substreams the decoders read, another clock and
+    /// an empty buffer from this unit on. What was found so far is kept, the
+    /// delays in samples of the new rate.
+    pub fn follow(&mut self, fs: u32, spa: u16, declared_peak_bps: u64, decoder_masks: [u8; 4]) {
+        self.set_declared_peak(declared_peak_bps);
+        let before = self.fs;
+        if (before, self.spa, self.decoder_masks) == (u64::from(fs), u64::from(spa), decoder_masks)
+        {
+            return;
+        }
+        let new = Self::new(fs, spa, declared_peak_bps, decoder_masks);
+        let samples = |n: u64| (n * new.fs + before / 2) / before.max(1);
+        *self = Self {
+            channels: self.channels,
+            depth: self.depth,
+            max_latency: Peak {
+                value: samples(self.max_latency.value),
+                ..self.max_latency
+            },
+            min_latency: self.min_latency.map(|(n, unit)| (samples(n), unit)),
+            constant_delay: self.constant_delay,
+            max_rate: self.max_rate,
+            restarts: self.restarts + 1,
+            ..new
+        };
+    }
+
     /// The channels a substream's restart header spans, as it changes.
     pub fn set_channels(&mut self, substream: usize, channels: u32) {
         if let Some(c) = self.channels.get_mut(substream) {
@@ -420,6 +448,53 @@ mod tests {
             output_timing: [output, output, None, None],
             restart_channels: [None; 4],
             substreams: 2,
+        }
+    }
+
+    /// A major sync that changes the rate, the unit length or what the
+    /// decoders read begins an empty buffer on a clock of its own, and keeps
+    /// what was found before it; one that changes the peak alone does not.
+    #[test]
+    fn a_changed_stream_goes_on_in_a_model_of_its_own() {
+        let mut m = BufferModel::new(48_000, 40, 1000, [1, 3, 0, 0]);
+        m.set_channels(1, 4);
+        m.take(&unit(0, 0, Some(100), [100, 10]));
+        m.take(&unit(1, 10, None, [100, 10]));
+        let (rate, depth) = (m.max_rate, m.depth);
+        assert_eq!((m.max_latency.value, m.min_latency), (130, Some((100, 0))));
+        m.follow(48_000, 40, 2000, [1, 3, 0, 0]);
+        assert_eq!(
+            (m.declared_peak_bps, m.restarts, m.totals[0]),
+            (2000, 0, 200)
+        );
+
+        m.follow(96_000, 80, 3000, [1, 0, 3, 0]);
+        assert_eq!((m.fs, m.spa, m.declared_peak_bps), (96_000, 80, 3000));
+        assert_eq!((m.restarts, m.totals, m.previous), (1, [0; 9], None));
+        assert_eq!((m.max_rate, m.depth, m.channels[1]), (rate, depth, 4));
+        assert_eq!(
+            m.max_latency,
+            Peak {
+                value: 260,
+                unit: 1
+            }
+        );
+        assert_eq!(m.min_latency, Some((200, 0)));
+        // decoder 1 reads nothing now, and decoder 2 both substreams
+        assert_eq!((m.decoder_mask(1), m.decoder_mask(2)), (0, 3));
+        m.take(&unit(2, 500, Some(700), [100, 10]));
+        assert_eq!((m.totals[5], m.totals[6]), (0, 4 + 100 + 2 + 10 + 2));
+        assert_eq!(m.min_latency, Some((200, 0)), "the same 200 samples");
+
+        // each of the three alone
+        for (fs, spa, masks) in [
+            (48_000, 80, [1, 0, 3, 0]),
+            (48_000, 40, [1, 0, 3, 0]),
+            (48_000, 40, [1, 3, 0, 0]),
+        ] {
+            let before = m.restarts;
+            m.follow(fs, spa, 3000, masks);
+            assert_eq!(m.restarts, before + 1);
         }
     }
 
