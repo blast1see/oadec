@@ -387,11 +387,17 @@ impl Extractor {
     /// number of trailing bytes that did not form an access unit.
     pub fn finish(&mut self) -> Result<(Vec<Unit>, u64)> {
         let mut units = Vec::new();
-        while let Some(unit) = self.next_unit_inner(true)? {
-            units.push(unit);
-        }
-        let trailing = self.pending() as u64;
+        let trailing = self.finish_with(|unit| units.push(unit))?;
         Ok((units, trailing))
+    }
+
+    /// [`Extractor::finish`], where each unit is handed to `on_unit` and none
+    /// is kept.
+    pub fn finish_with(&mut self, mut on_unit: impl FnMut(Unit)) -> Result<u64> {
+        while let Some(unit) = self.next_unit_inner(true)? {
+            on_unit(unit);
+        }
+        Ok(self.pending() as u64)
     }
 }
 

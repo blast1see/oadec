@@ -21,7 +21,7 @@ use oadec_synth::signal::noise;
 use oadec_synth::{Above, Check, Coding, Family, Layout, Protection, Sixteen, Stream, UnitPlan};
 use oadec_truehd::{
     AccessUnit, ChannelLabel, ConfigChange, Decoder, Error, MajorSync, MultiDecoder,
-    OnConfigChange, PresentationKind, PresentationOut, RuleId, StreamConfig, Strict,
+    OnConfigChange, PresentationKind, PresentationOut, RuleId, Section, StreamConfig, Strict,
     sixteen_channel_isf,
 };
 
@@ -2376,5 +2376,286 @@ fn an_output_time_before_the_first_input_ends_no_scan() {
         assert_eq!(first.input_timing, input);
         assert_eq!(first.output_timing[0], Some(output));
         assert_eq!(scan.units, units.len() as u64, "{input}, {output}");
+    }
+}
+
+/// `units` units, in blocks of `sizes`, whose widest presentation is of a
+/// square wave for each of `peaks`, as loud as that says, and as `end` says in
+/// the last four units: an MLP stream of one substream up to two channels, the
+/// object presentation of four over it. The top substream protects its blocks,
+/// as [`objects_in_two_blocks`] does.
+fn squares(peaks: &[i32], end: Option<i32>, sizes: &[usize], units: usize) -> Stream {
+    let protection = Some(Protection {
+        counted_beyond_the_data: 0,
+        check: Check::HeaderCrc,
+    });
+    let plain = |n: usize| UnitPlan::uniform(sizes, &vec![Coding::default(); n]);
+    let mut made = if peaks.len() <= 2 {
+        let mut layout = Layout::new(Family::Mlp, 48_000, peaks.len());
+        layout.protection = protection;
+        Made {
+            layout,
+            plans: vec![plain(peaks.len()); units],
+            pcm: Vec::new(),
+        }
+    } else if peaks.len() <= 8 {
+        let mut layout = Layout::new(Family::TrueHd, 48_000, 2);
+        let above = [peaks.len().min(6) - 2, peaks.len().saturating_sub(6)];
+        layout.above = above
+            .into_iter()
+            .filter(|&n| n > 0)
+            .map(Above::new)
+            .collect();
+        layout.above.last_mut().expect("a substream").protection = protection;
+        let plan = layout.above.iter().map(|above| plain(above.channels));
+        Made {
+            plans: vec![plan.fold(plain(2), UnitPlan::over); units],
+            layout,
+            pcm: Vec::new(),
+        }
+    } else {
+        let objects = peaks.len() - 8;
+        let mut made = with_objects(objects, 1, units);
+        made.layout.above[2].protection = protection;
+        let plan = plain(2).over(plain(4)).over(plain(2)).over(plain(objects));
+        made.plans = vec![plan; units];
+        made
+    };
+    let wave = |&peak: &i32| {
+        let of = |n: usize| match end {
+            Some(end) if n >= (units - 4) * SPA => end,
+            _ => peak,
+        };
+        (0..units * SPA)
+            .map(|n| if n % 2 == 0 { of(n) } else { -of(n) })
+            .collect()
+    };
+    made.pcm = peaks.iter().map(wave).collect();
+    made.stream().expect("the stream writes")
+}
+
+/// The units of `streams`, one after the other. The first unit of the last is
+/// put together: block `k` of its top substream is the first block of the
+/// first unit of `within[k]`, with the restart header that opens it.
+fn restarted_within(streams: &[&Stream], within: &[&Stream]) -> Vec<Vec<u8>> {
+    let (last, before) = streams.split_last().expect("a stream");
+    let at: usize = before.iter().map(|s| s.unit_offsets.len()).sum();
+    let top = |stream: &Stream| {
+        let of = |s: &&oadec_synth::BlockSpans| s.unit == 0;
+        let top = stream.blocks.iter().filter(of).map(|s| s.substream).max();
+        top.expect("a block")
+    };
+    let mut bits = Vec::new();
+    for (k, stream) in within.iter().enumerate() {
+        let (from, to) = block_bits(stream, 0, top(stream), 0);
+        bits.extend(bits_of(&stream.bytes, from, to));
+        bits.push(k + 1 == within.len());
+    }
+    let s = top(last);
+    let own: Vec<_> = last
+        .blocks
+        .iter()
+        .filter(|b| (b.unit, b.substream) == (0, s))
+        .collect();
+    let end = block_bits(last, 0, s, own.len() - 1).1;
+    let trailer = own[0].segment.1 - (end + 1).div_ceil(16) * 2;
+    let all: Vec<_> = streams.iter().flat_map(|stream| units(stream)).collect();
+    with_segment(&all, at, s, &packed(&bits, trailer))
+}
+
+/// Streams whose widest presentation changes its channels, between units and
+/// within one, by name, and the presentation: the channels that go, or that
+/// have not come yet, are the loud ones, from channel `loud` on. `quiet`
+/// units follow, and four of a loud passage, before which one is lost.
+fn changing_channels(quiet: usize) -> Vec<(String, usize, Vec<Vec<u8>>)> {
+    const LOW: i32 = 10;
+    let mut all = Vec::new();
+    for (p, wide, narrow, loud) in [
+        (0, 2, 1, 1),
+        (1, 6, 5, 5),
+        (3, 12, 10, 10),
+        (3, 16, 9, 12),
+        (3, 16, 12, 12),
+    ] {
+        let halves = [SPA / 2, SPA / 2];
+        let end = |n: usize| squares(&vec![LOW; n], Some(50_000), &halves, quiet + 5);
+        let low = |n: usize, first: usize| squares(&vec![LOW; n], None, &[first, SPA - first], 8);
+        let peaks: Vec<_> = (0..wide)
+            .map(|ch| if ch < loud { LOW } else { 400_000 })
+            .collect();
+        let w = squares(&peaks, None, &halves, 8);
+        let (n, still) = (end(narrow), end(wide));
+        let (first, third) = (low(wide, 12), low(narrow, 8));
+        let cases: [(&str, &[&Stream], &[&Stream]); 6] = [
+            ("narrower", &[&w, &n], &[&n, &n]),
+            ("narrower-within-the-first", &[&n], &[&w, &n]),
+            ("narrower-within", &[&w, &n], &[&w, &n]),
+            ("wider", &[&w, &n, &still], &[&still, &still]),
+            ("wider-within", &[&w, &still], &[&n, &still]),
+            (
+                "narrower-and-back-within",
+                &[&w, &still],
+                &[&first, &third, &still],
+            ),
+        ];
+        for (name, streams, within) in cases {
+            let mut units = restarted_within(streams, within);
+            units.remove(units.len() - 5);
+            all.push((
+                format!("{wide}-{narrow}-{loud}-{name}"),
+                p,
+                repaired(&units),
+            ));
+        }
+    }
+    all
+}
+
+/// The peaks a unit is lent with are what a walk over its samples finds, in
+/// every channel: also where the channels of the presentation change, between
+/// units or within one, and rows hold samples of units before, which the
+/// decoder read itself or took from a section. A unit without is one that
+/// becomes wider within, and no other.
+#[test]
+fn the_peaks_of_a_unit_are_those_of_its_rows_where_the_channels_change() {
+    let (mut given, mut taken) = (0, 0);
+    let both = |policy| [(policy, false), (policy, true)];
+    let ways = [OnConfigChange::Continue, OnConfigChange::Stop].map(both);
+    for (name, p, units) in changing_channels(3) {
+        let sync = first_sync(&units);
+        let sync_word = units[0][4..8].to_vec();
+        let of = |bytes: &Vec<u8>| oadec_truehd::Unit {
+            offset: 0,
+            bytes: bytes.clone(),
+            has_major_sync: bytes[4..8] == sync_word,
+            resynced: false,
+            gap_before: None,
+        };
+        let framed: Vec<_> = units.iter().map(of).collect();
+        for (policy, sections) in ways.into_iter().flatten() {
+            let mut decoder = Decoder::new(&sync, p).expect("a decoder");
+            decoder.on_config_change(policy);
+            for (k, unit) in units.iter().enumerate() {
+                if sections && framed[k].has_major_sync && decoder.wants_section() {
+                    let next = (k + 1..units.len()).find(|&e| framed[e].has_major_sync);
+                    let run = &framed[k..next.unwrap_or(units.len())];
+                    if let Some(section) = Section::decode(run.into(), p, None) {
+                        decoder.give(section);
+                        taken += run.len();
+                    }
+                }
+                let Ok((decoded, fault)) = decoder.decode_concealing(unit) else {
+                    assert_eq!(policy, OnConfigChange::Stop, "{name}, unit {k}");
+                    break;
+                };
+                assert!(fault.is_none(), "{name}, unit {k}: {fault:?}");
+                // the first unit after the eight of the wide stream
+                let widens = k == 8
+                    && ["wider-within", "and-back-within"]
+                        .iter()
+                        .any(|n| name.ends_with(n));
+                assert!(
+                    sections || widens == decoded.peaks.is_none(),
+                    "{name}, unit {k}"
+                );
+                let Some(peaks) = decoded.peaks else { continue };
+                given += 1;
+                let most = |ch: usize| decoded.pcm.iter().map(|row| row[ch].unsigned_abs()).max();
+                let walked: Vec<_> = (0..decoded.channels)
+                    .map(|ch| most(ch).unwrap() as f32)
+                    .collect();
+                assert_eq!(
+                    peaks[..decoded.channels],
+                    walked,
+                    "{name}, {policy:?}, {sections}, unit {k}"
+                );
+            }
+        }
+    }
+    assert!(
+        given > 200 && taken > 200,
+        "{given} units with peaks, {taken} in sections"
+    );
+}
+
+/// The samples of a streamed decode, and what it said of them.
+#[derive(Default)]
+struct Samples {
+    events: Vec<StreamEvent>,
+    bytes: Vec<u8>,
+}
+
+impl StreamSink for Samples {
+    fn event(&mut self, event: &StreamEvent) -> SinkResult {
+        self.events.push(event.clone());
+        Ok(())
+    }
+
+    fn pcm(&mut self, frame: PcmFrame<'_>) -> SinkResult {
+        self.bytes.extend_from_slice(frame.bytes);
+        Ok(())
+    }
+}
+
+/// A burst after a loss is held to the channels there are: how loud a channel
+/// was that has gone since says nothing of it, whatever the memory the
+/// samples are read into still holds. The burst goes silent, and samples and
+/// report are the same on every number of threads, each time.
+#[test]
+fn a_channel_that_went_holds_no_burst_up() {
+    // the threads read runs of 128 units and up to the next major sync
+    const RUN: usize = 136;
+    const BURST: i32 = 50_000;
+    let halves = [SPA / 2, SPA / 2];
+    let low = |channels: usize, units| squares(&vec![10; channels], None, &halves, units);
+    let loud = squares(&[10, 10, 10, 10, 10, 400_000], None, &halves, 4 * RUN);
+    // the last four units are the burst, and the one before them is lost
+    let lossy = |quiet: usize| {
+        let mut all = units(&squares(&[10; 5], Some(BURST), &halves, quiet + 5));
+        all.remove(quiet);
+        all
+    };
+    let (still, after) = (units(&low(6, 2 * RUN)), units(&low(5, 20 * RUN)));
+    let loud = units(&loud);
+    for (name, parts, behind) in [
+        (
+            "six loud, six low, five",
+            [loud.clone(), still, lossy(44 * RUN)],
+            0,
+        ),
+        (
+            "six loud, five, five",
+            [loud, lossy(20 * RUN + 1), after],
+            20 * RUN,
+        ),
+    ] {
+        let stream = repaired(&parts.concat()).concat();
+        let heard = |threads: usize| {
+            let mut options = StreamOptions::new("stream");
+            options.pcm.presentation = Some(1);
+            options.pcm.threads = Some(threads);
+            options.on_layout_change = Some(LayoutChange::Split);
+            let mut sink = Samples::default();
+            let input = Box::new(io::Cursor::new(stream.clone()));
+            let end = decode_reader(input, options, &mut sink).expect("decoded");
+            let mut said = Vec::new();
+            end.print_summary(&mut io::sink(), &mut said).expect("said");
+            end.report_findings(&mut said).expect("said");
+            let said = String::from_utf8(said).expect("text");
+            let timeless = said.lines().filter(|line| !line.starts_with("speed: "));
+            (sink, timeless.collect::<Vec<_>>().join("\n"))
+        };
+        let (alone, said) = heard(1);
+        // the burst falls within a fade, and is not heard after it
+        let end = alone.bytes.len() - behind * SPA * 5 * 3;
+        let burst = &alone.bytes[end - SPA * 5 * 3..end];
+        assert!(burst.iter().all(|&b| b == 0), "{name}");
+        assert!(said.contains("5 channels muted"), "{name}: {said}");
+        for threads in [2, 2, 2, 3, 3, 3, 4, 4, 8, 8] {
+            let (sink, told) = heard(threads);
+            assert!(sink.bytes == alone.bytes, "{name}, {threads} threads");
+            assert_eq!(sink.events, alone.events, "{name}, {threads} threads");
+            assert_eq!(told, said, "{name}, {threads} threads");
+        }
     }
 }
