@@ -98,6 +98,11 @@ that could not go on to the end keeps what it has under a name with `.partial`
 in it, such as `film.partial.wav`. See [when output files
 open](docs/output.md#when-output-files-open).
 
+An E-AC-3 track can turn from Atmos to plain channels part way. `--render`
+then plays the channels, and the objects again where they return. A DAMF or
+ADM output ends at the change, under a `.partial` name, and the run exits 7.
+See [where the objects end](docs/joc.md#where-the-objects-end).
+
 **3. Write an output.**
 
 Decode a channel mix to WAVE. On a TrueHD track, `-p` chooses the mix. The
