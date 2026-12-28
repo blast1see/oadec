@@ -437,7 +437,7 @@ mod tests {
     /// after 255 bytes, as 0x01 is.
     #[test]
     fn only_a_register_that_comes_round_is_taken_in_lanes() {
-        assert!(CRC8_RESTART.comes_round && CRC8_SUBSTREAM.comes_round);
+        const { assert!(CRC8_RESTART.comes_round && CRC8_SUBSTREAM.comes_round) };
         for poly in 0..=255u8 {
             let crc = Crc8::new(poly);
             let back = (0..=255u8).all(|r| crc.update_bits(r, &[0; 32], 0, 255) == r);

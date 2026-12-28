@@ -3342,7 +3342,7 @@ mod tests {
             let top = first.directory.len() - 1;
             let major_sync = first.major_sync.as_ref().unwrap();
             let mut decoder = Decoder::new(major_sync, top).unwrap();
-            let (mut told, mut silent) = (0, 0);
+            let (mut told, mut silent, mut short) = (0, 0, 0);
             for (k, unit) in units.iter().enumerate() {
                 let mut unit = unit.clone();
                 if k == units.len() / 2 {
@@ -3351,18 +3351,22 @@ mod tests {
                 }
                 let (decoded, _) = decoder.decode_concealing(&unit).unwrap();
                 silent += usize::from(decoded.concealed);
+                short += usize::from(!decoded.concealed && decoded.pcm.len() < spa);
                 let Some(peaks) = decoded.peaks else {
                     assert!(decoded.concealed || decoded.pcm.len() < spa, "{name} {k}");
                     continue;
                 };
-                assert!(!decoded.concealed, "{name} {k}");
+                assert!(!decoded.concealed && decoded.pcm.len() == spa, "{name} {k}");
                 told += 1;
                 for (ch, &peak) in peaks[..decoded.channels].iter().enumerate() {
                     let of = decoded.pcm.iter().map(|row| row[ch].unsigned_abs()).max();
                     assert_eq!(peak, of.unwrap() as f32, "{name} {k} {ch}");
                 }
             }
-            assert!(told > units.len() / 4 && silent > 0, "{told} {silent}");
+            assert!(
+                told > units.len() / 4 && silent > 0 && short > 0,
+                "{told} {silent} {short}"
+            );
         }
     }
 
