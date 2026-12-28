@@ -93,7 +93,8 @@ a change of channels there ends the set later than in a complete decode.
 Use [`oadec verify`](exit-codes.md)
 for more thorough stream checks.
 
-On E-AC-3, a concealed carrier uses the duration of its position in the
+On E-AC-3, the set ends where a complete one does, at a change of the sampling
+frequency or of the objects, and is partial then too. A concealed carrier uses the duration of its position in the
 trustworthy access unit on the metadata clock without adding events.
 `--on-crc-error decode` selects the checksum
 handling of 0.19.0 for this output too. See [E-AC-3 CRC handling](eac3.md#a-frame-with-a-failed-crc).
@@ -453,6 +454,7 @@ warning: the output is partial (the input ends inside its last unit): film.parti
 |---|---|
 | the decode could not go on after samples were written | 2 |
 | it ends where the channels or the sampling frequency of the stream changed | 7 |
+| it is of objects, and those of an E-AC-3 stream end or become others ([`joc.md`](joc.md#where-the-objects-end)) | 7 |
 | the input ends inside its last frame or access unit: a copy or a download that was cut | as without it |
 | it is whole and its name could not be had (above) | 2 |
 

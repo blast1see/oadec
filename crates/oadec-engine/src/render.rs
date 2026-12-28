@@ -719,6 +719,17 @@ impl RenderWriter {
         Ok(())
     }
 
+    /// Adds `channels` behind the elements ([`Renderer::add_channels`]), from
+    /// the next frame on.
+    pub(crate) fn add_channels(
+        &mut self,
+        channels: &[oadec_emdf::oamd::BedChannel],
+    ) -> io::Result<()> {
+        self.flush()?;
+        self.renderer.add_channels(channels);
+        Ok(())
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         let n = self.renderer.elements();
         let frames = self.input.len().checked_div(n).unwrap_or(0);

@@ -322,6 +322,28 @@ struct Slot {
 }
 
 impl Slot {
+    fn new(kind: Element, outputs: usize, bed: Vec<f64>, bed_trim: Option<[f32; 3]>) -> Self {
+        Self {
+            kind,
+            started: false,
+            from: vec![0.0; outputs],
+            to: vec![0.0; outputs],
+            start: 0,
+            len: 0,
+            ramp_outputs: Vec::new(),
+            fixed_outputs: Vec::new(),
+            pending: VecDeque::new(),
+            bed,
+            bed_trim,
+            distributed: None,
+            distribution_until: 0,
+            from_target: None,
+            to_target: None,
+            state: None,
+            known: None,
+        }
+    }
+
     fn gain_at(&self, c: usize, sample: u64) -> f32 {
         if sample >= self.start + self.len {
             self.to[c]
@@ -623,25 +645,7 @@ impl Renderer {
                     ),
                     _ => (Vec::new(), None),
                 };
-                Slot {
-                    kind: e.kind,
-                    started: false,
-                    from: vec![0.0; outputs],
-                    to: vec![0.0; outputs],
-                    start: 0,
-                    len: 0,
-                    ramp_outputs: Vec::new(),
-                    fixed_outputs: Vec::new(),
-                    pending: VecDeque::new(),
-                    bed,
-                    bed_trim,
-                    distributed: None,
-                    distribution_until: 0,
-                    from_target: None,
-                    to_target: None,
-                    state: None,
-                    known: None,
-                }
+                Slot::new(e.kind, outputs, bed, bed_trim)
             })
             .collect();
         let mut ids = BTreeMap::new();
@@ -685,6 +689,38 @@ impl Renderer {
     pub fn with_initial_ramp(mut self) -> Self {
         self.initial_ramp = true;
         self
+    }
+
+    /// Adds `channels` behind the elements there are, each at the place of its
+    /// bed channel from the next sample on: a part of the programme that has
+    /// no metadata of its own. They have no id, so no event moves them, and
+    /// they take neither trim nor bed distribution.
+    pub fn add_channels(&mut self, channels: &[BedChannel]) {
+        let back_pair = [BedChannel::Lb, BedChannel::Rb]
+            .iter()
+            .all(|ch| channels.contains(ch));
+        let outputs = self.layout.channels();
+        for &channel in channels {
+            let (gains, _) = bed_row(
+                self.layout,
+                self.fold.as_ref(),
+                self.options.small,
+                channel,
+                self.options.bed,
+                back_pair,
+            );
+            let gains: Vec<f32> = gains.iter().map(|&g| g as f32).collect();
+            let mut slot = Slot::new(Element::Bed(channel), outputs, Vec::new(), None);
+            slot.fixed_outputs = (0..outputs)
+                .filter(|&c| gains[c] != 0.0)
+                .map(|c| (c, gains[c]))
+                .collect();
+            slot.from.clone_from(&gains);
+            slot.to = gains;
+            slot.start = self.position;
+            slot.started = true;
+            self.slots.push(slot);
+        }
     }
 
     /// Apply a change of the OAMD bed distribution flag, in payload order,
@@ -2241,6 +2277,44 @@ mod tests {
         .unwrap();
         r.set_trims(Trims::Off, 0);
         r
+    }
+
+    /// Channels added behind the elements play at the places of their beds from
+    /// the sample they are added at, and no event of the metadata moves them.
+    #[test]
+    fn added_channels_play_at_their_places_and_nothing_moves_them() {
+        let elements = [spec(Element::Bed(BedChannel::LFE))];
+        for (name, channels, expected) in [
+            // the 5.1 is L R C LFE Ls Rs
+            ("5.1", &[BedChannel::Ls][..], [0.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+            ("5.1", &[BedChannel::C], [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
+        ] {
+            let small = SmallLayout::Downmix(WarpMode::Warping);
+            let mut r = with_table_6(name, small, &elements);
+            r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+            assert!(near(&run(&mut r, &[1.0]), &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+            r.add_channels(channels);
+            assert_eq!(r.elements(), 2);
+            assert!(near(&run(&mut r, &[0.0, 1.0]), &expected), "{channels:?}");
+            r.push(0, r.position, &bed(Gain::MinusInfinity, 0)).unwrap();
+            assert!(near(&run(&mut r, &[0.0, 1.0]), &expected), "{channels:?}");
+        }
+        // nor does the distribution of a bed that has the channel too
+        let distributed = distribution_bed(175);
+        assert!(distributed.channels.contains(&BedChannel::Ls));
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let mut r = Renderer::for_program(layout("7.1.4").unwrap(), &program).unwrap();
+        r.add_channels(&[BedChannel::Ls]);
+        let input = [0.0, 1.0].repeat(128);
+        let before = run(&mut r, &input);
+        r.set_bed_distribution(true, &[distributed], r.position);
+        assert!(before.iter().any(|s| *s != 0.0));
+        assert_eq!(run(&mut r, &input), before);
     }
 
     /// Under the table 6 reading, beds go by table 6 of the 5.1, unwarped,

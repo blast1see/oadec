@@ -27,7 +27,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{Builder, JoinHandle};
 
 use anyhow::Result;
-use oadec_emdf::oamd::Oamd;
+use oadec_emdf::oamd::{BedChannel, Oamd};
 use oadec_spatial::Event;
 
 use crate::damf::Sink;
@@ -45,6 +45,11 @@ pub(crate) trait Target: Send + 'static {
     /// Takes a payload the timeline has taken, from `at`, its first sample;
     /// see [`Sink::note_payload`].
     fn note_payload(&mut self, _oamd: &Oamd, _at: PayloadTime) {}
+    /// Adds the channels of a part without objects behind the elements; see
+    /// [`Sink::add_channels`].
+    fn add_channels(&mut self, _channels: &[BedChannel]) -> io::Result<()> {
+        Ok(())
+    }
     /// Whether [`Target::note_payload`] does anything: the payloads are
     /// held for the writer only then.
     fn takes_payloads(&self) -> bool {
@@ -77,6 +82,10 @@ impl Target for Sink {
         Sink::note_payload(self, oamd, at);
     }
 
+    fn add_channels(&mut self, channels: &[BedChannel]) -> io::Result<()> {
+        Sink::add_channels(self, channels)
+    }
+
     fn takes_payloads(&self) -> bool {
         self.is_render()
     }
@@ -102,6 +111,8 @@ enum Op {
     Event(usize),
     /// A payload the timeline has taken, from `at`, its first sample.
     Payload { oamd: Box<Oamd>, at: PayloadTime },
+    /// The rows from here on have these channels behind the elements.
+    Channels(Vec<BedChannel>),
     /// One write call of what the decode said, the text up to `end` in
     /// [`Batch::text`] from where the call before it ends.
     Said { end: usize },
@@ -265,6 +276,12 @@ impl<S: Target> Behind<S> {
         }
     }
 
+    /// Adds `channels` behind the elements of the rows from here on, as
+    /// [`Sink::add_channels`].
+    pub(crate) fn add_channels(&mut self, channels: Vec<BedChannel>) {
+        self.batch.ops.push(Op::Channels(channels));
+    }
+
     /// Ends a unit: the batch is sent once it holds its units.
     ///
     /// # Errors
@@ -347,7 +364,7 @@ impl<S: Target> Behind<S> {
                         start = *end;
                     }
                     Op::Flushed => remarks.flush()?,
-                    Op::Frames { .. } | Op::Event(..) | Op::Payload { .. } => {}
+                    Op::Frames { .. } | Op::Event(..) | Op::Payload { .. } | Op::Channels(..) => {}
                 }
             }
         }
@@ -500,6 +517,7 @@ fn write_batch<S: Target>(sink: &mut S, batch: &Batch) -> Option<(usize, io::Err
                 sink.note_payload(oamd, *at);
                 Ok(())
             }
+            Op::Channels(channels) => sink.add_channels(channels),
             Op::Said { .. } | Op::Flushed => Ok(()),
         };
         if let Err(e) = result {

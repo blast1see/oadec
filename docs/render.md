@@ -63,7 +63,8 @@ measured](#what-was-measured), including where it is only approximate.
   `--split-mono` writes a mono file of each loudspeaker, named by it
   (`film.Ltf.wav`), with its own speaker bit (below).
 - **Options that apply**: those of the object decode of the stream:
-  `--fill-missing`; `--keep-duplicates`, `--on-error` and `--threads` for TrueHD; `--no-dither`, `--no-tpnp`,
+  `--fill-missing`; `--keep-duplicates`, `--on-error` and `--threads` for TrueHD
+  (`--threads` is taken for E-AC-3 too, and changes nothing there); `--no-dither`, `--no-tpnp`,
   `--ecpl-spec`, `--aht-coupling-fill`, the JOC readings and `--joc-compat` for
   E-AC-3, and `--on-crc-error` too; `--warp-mode` for 5.1, 2.0, 5.1.2 and 5.1.4
   (below); `--render-timing`; and those of a sample file and its reports:
@@ -137,6 +138,12 @@ target at once.
   at a configuration change: what came before is kept as partial output
   ([`output.md`](output.md)), the run says where it stopped, and it exits 7
   (a mid-stream configuration change).
+- **E-AC-3 whose JOC objects become others part way** (another downmix
+  configuration, other channels, another number of objects or another programme
+  of the metadata): the render ends there in the same way, exit 7. Where the
+  objects **end** and the channels go on alone, the render goes on with the
+  channels, each at its own loudspeaker, and with the objects where they begin
+  again ([`joc.md`](joc.md#where-the-objects-end)).
 
 ### Channel order and WAVE mask
 

@@ -343,6 +343,20 @@ impl JocDecoder {
         }
     }
 
+    /// Makes the first data point of `joc` the history of every object it
+    /// carries, and zero that of the others: `joc` begins the objects anew in
+    /// a stream that goes on, where neither the matrices from before nor a
+    /// ramp from silence belong.
+    pub fn adopt(&mut self, joc: &Joc) {
+        self.reset();
+        let nch = self.num_channels.min(joc.num_channels);
+        for (prev, info) in self.prev.iter_mut().zip(&joc.objects) {
+            if let Some(info) = info {
+                *prev = data_point(info, 0, nch);
+            }
+        }
+    }
+
     /// Keeps the tail of the frame that is about to be replaced, so that the
     /// slots still in the filter meet their own matrices.
     fn carry(&mut self) {

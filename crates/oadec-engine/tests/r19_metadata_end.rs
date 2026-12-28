@@ -83,6 +83,8 @@ fn stream(of: impl Fn(usize) -> Payload) -> Vec<u8> {
 }
 
 struct Set {
+    /// Its files have the names of a partial output.
+    partial: bool,
     metadata: String,
     said: String,
 }
@@ -124,8 +126,11 @@ fn damf(tag: &str, bytes: &[u8], metadata_only: bool) -> Set {
     .unwrap_or_else(|e| panic!("{tag}: {e:#}"));
     objects.print_summary(&mut said).unwrap();
     objects.findings().unwrap().report(&mut said).unwrap();
+    let partial = dir.join("set.partial.atmos.metadata");
+    let whole = dir.join("set.atmos.metadata");
     let set = Set {
-        metadata: std::fs::read_to_string(dir.join("set.atmos.metadata")).unwrap(),
+        partial: partial.exists() && !whole.exists(),
+        metadata: std::fs::read_to_string(if partial.exists() { partial } else { whole }).unwrap(),
         said: String::from_utf8(said).unwrap(),
     };
     std::fs::remove_dir_all(&dir).unwrap();
@@ -154,12 +159,12 @@ fn metadata_only_drops_the_events_past_the_end_of_the_objects() {
     }
 }
 
-/// A payload the timeline refuses is counted as a problem and named: the
-/// frame, and why.
+/// A payload of another programme ends an output of one: with audio and
+/// without, both are partial, end at the same sample and say why.
 #[test]
-fn a_payload_of_another_programme_is_the_first_problem_said() {
+fn a_payload_of_another_programme_ends_the_output() {
     let bytes = stream(|g| {
-        let mut p = payload(10, 0);
+        let mut p = payload(10 + g as u8, 0);
         if g == 3 {
             p.program = Program::DynamicOnly { lfe_present: false };
             let ElementBody::Object(element) = &mut p.elements[0].body else {
@@ -169,15 +174,19 @@ fn a_payload_of_another_programme_is_the_first_problem_said() {
         }
         p
     });
-    for only in [false, true] {
-        let set = damf(&format!("programme-{only}"), &bytes, only);
-        assert!(
-            set.said
-                .contains("first problem: frame 3: OAMD payload: program changed: "),
-            "{}",
-            set.said
+    let [full, only] = [false, true].map(|only| damf(&format!("programme-{only}"), &bytes, only));
+    for set in [&full, &only] {
+        let says = |text: &str| assert!(set.said.contains(text), "{}", set.said);
+        assert!(set.partial, "{}", set.said);
+        says(
+            "stopped at frame group 3: the object programme changed from 1 bed channels and 15 \
+             objects to 0 bed channels and 16 objects, which one output cannot follow; 4352 \
+             samples written",
         );
+        says("mid-stream configuration change (the object programme); the output ends there");
+        assert_eq!(set.samples(), [0, FRAME, 2 * FRAME]);
     }
+    assert_eq!(full.metadata, only.metadata);
 }
 
 /// Code 63 of a position is past the last value the standard gives, and a

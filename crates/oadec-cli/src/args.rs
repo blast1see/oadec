@@ -402,6 +402,18 @@ pub(crate) fn aht_coupling_fill_said(
     }
 }
 
+/// Says on `err` that `--threads` changes nothing for an AC-3 family stream,
+/// where it was given.
+pub(crate) fn say_threads_do_nothing(
+    err: &mut dyn std::io::Write,
+    given: Option<usize>,
+) -> std::io::Result<()> {
+    match given {
+        Some(_) => writeln!(err, "{}", oadec_engine::api::THREADS_NOTHING_TO_DO),
+        None => Ok(()),
+    }
+}
+
 /// Says on `err` what [`aht_coupling_fill_said`] gives, if anything.
 pub(crate) fn say_aht_coupling_fill(
     err: &mut dyn std::io::Write,

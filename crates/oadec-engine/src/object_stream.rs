@@ -171,6 +171,9 @@ pub enum ObjectStopReason {
     SampleRate,
     Columns,
     JocMapping,
+    /// The JOC objects of an E-AC-3 programme end, and its channels go on
+    /// alone.
+    JocEnded,
     TrueHdConfiguration,
     TrueHdPresentationGone,
 }

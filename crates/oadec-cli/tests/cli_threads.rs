@@ -134,20 +134,49 @@ fn standard_output_is_the_same_on_threads() {
     assert_eq!(alone.status.code(), on.status.code());
 }
 
+/// One command line serves a batch of streams of every kind: on an E-AC-3
+/// stream `--threads` changes neither what is written nor the exit code, and
+/// a line says that it does nothing.
+#[test]
+fn threads_change_nothing_for_an_e_ac_3_stream_and_say_so() {
+    let dir = temp("nothing");
+    let out = dir.join("out.wav");
+    let out = out.to_str().unwrap();
+    let ec3 = fixture("authored-scene.ec3");
+    let ec3_bytes = std::fs::read(&ec3).unwrap();
+    let cases: [&[&str]; 6] = [
+        &[&ec3],
+        &[&ec3, "--format", "damf"],
+        &[&ec3, "--render", "7.1.4"],
+        &[&ec3, "--json"],
+        &["-"],
+        &[&ec3, "--programme", "all"],
+    ];
+    for options in cases {
+        let [alone, on] = [&[][..], &["--threads", "2"]].map(|threads| {
+            let args = [&["decode"][..], options, &["-o", out], threads].concat();
+            let ran = oadec(&args, (options[0] == "-").then_some(&ec3_bytes));
+            assert_eq!(ran.status.code(), Some(0), "{options:?}: {}", said(&ran));
+            let files = taken(&dir);
+            assert!(!files.is_empty(), "{options:?}");
+            let line = said(&ran)
+                .matches("threads: --threads changes nothing here")
+                .count();
+            (files, line)
+        });
+        assert_eq!((alone.1, on.1), (0, 1), "{options:?}");
+        assert!(alone.0 == on.0, "{options:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn threads_are_refused_where_they_do_nothing() {
     let dir = temp("refused");
     let out = dir.join("out.wav");
     let out = out.to_str().unwrap();
-    let (ec3, thd) = (fixture("authored-scene.ec3"), fixture("authored-scene.mlp"));
-    let ec3_bytes = std::fs::read(&ec3).unwrap();
-    let of_truehd = "--threads decodes a TrueHD stream on several threads";
-    let cases: [(&[&str], &str); 8] = [
-        (&[&ec3], of_truehd),
-        (&[&ec3, "--format", "damf"], of_truehd),
-        (&[&ec3, "--render", "7.1.4"], of_truehd),
-        (&[&ec3, "--json"], of_truehd),
-        (&["-"], of_truehd),
+    let thd = fixture("authored-scene.mlp");
+    let cases: [(&[&str], &str); 2] = [
         (
             &[&thd, "-p", "all"],
             "-p all decodes every presentation in one pass",
@@ -156,14 +185,10 @@ fn threads_are_refused_where_they_do_nothing() {
             &[&thd, "-p", "all", "--json"],
             "-p all decodes every presentation in one pass",
         ),
-        (
-            &[&ec3, "--programme", "all"],
-            "--programme all decodes an AC-3 or E-AC-3 stream to samples",
-        ),
     ];
     for (options, words) in cases {
         let args = [&["decode"][..], options, &["-o", out, "--threads", "2"]].concat();
-        let ran = oadec(&args, (options[0] == "-").then_some(&ec3_bytes));
+        let ran = oadec(&args, None);
         assert_eq!(ran.status.code(), Some(2), "{options:?}: {}", said(&ran));
         assert!(said(&ran).contains(words), "{options:?}: {}", said(&ran));
         assert!(taken(&dir).is_empty(), "{options:?}: something was written");

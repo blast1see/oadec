@@ -381,8 +381,8 @@ enum Command {
         /// same for every N. 3 is about as fast as it gets, because the
         /// checks of the stream beside the decode then take longer than the
         /// decode; more threads take more memory. Presentation 0 is decoded
-        /// on one thread whatever N is (docs/truehd.md). -p all and an AC-3
-        /// or E-AC-3 stream refuse it.
+        /// on one thread whatever N is (docs/truehd.md). On an AC-3 or
+        /// E-AC-3 stream it changes nothing, and says so; -p all refuses it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=oadec_engine::threads::MOST_THREADS as i64))]
         threads: Option<u8>,
         /// DAMF: write only .atmos and .atmos.metadata. Audio damage may go
@@ -1465,11 +1465,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     || on_layout_change.is_some()
                 {
                     Some(every::PROGRAMMES_ARE_FILES)
-                } else if given_beyond_samples
-                    || on_error.is_some()
-                    || keep_duplicates
-                    || threads.is_some()
-                {
+                } else if given_beyond_samples || on_error.is_some() || keep_duplicates {
                     // nor what a TrueHD decode takes besides its samples
                     Some(every::PROGRAMMES_TAKE_LITTLE)
                 } else {
@@ -1502,6 +1498,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     pipeline_stats,
                 };
                 break 'decode joc_compat_does_nothing(joc_compat_given, err, |err| {
+                    args::say_threads_do_nothing(err, threads)?;
                     every::decode(&asked, err)
                 });
             }
@@ -1809,8 +1806,6 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     Err(anyhow::anyhow!(api::JOC_READINGS_ARE_EAC3_OBJECTS))
                 } else if keep_duplicates && eac3::is_eac3(&source).unwrap_or(false) {
                     Err(anyhow::anyhow!(api::KEEP_DUPLICATES_IS_TRUEHD))
-                } else if threads.is_some() && eac3::is_eac3(&source).unwrap_or(false) {
-                    Err(anyhow::anyhow!(api::THREADS_ARE_TRUEHD))
                 } else if presentation.is_some()
                     && eac3::is_eac3(&source).unwrap_or(false)
                     && !matches!(format, Format::Damf | Format::Adm)
@@ -1872,8 +1867,8 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                             render: None,
                             // refused below for E-AC-3
                             split: false,
-                            // and above
-                            threads: None,
+                            // changes nothing, and is said to
+                            threads,
                         };
                         // a dump that would be refused is refused before the
                         // decode it follows writes anything
@@ -1914,6 +1909,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     }
                 } else if eac3::is_eac3(&source).unwrap_or(false) {
                     crate::args::say_aht_coupling_fill(err, fill_given, true, !no_dither)?;
+                    crate::args::say_threads_do_nothing(err, threads)?;
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         eac3::decode(
                             &progress::diagnosed(&source),

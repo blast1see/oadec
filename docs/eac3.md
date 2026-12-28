@@ -1209,6 +1209,19 @@ stream is repaired, and nothing of the frame is decoded. `decode
 --on-crc-error decode`, `verify`, `info`, `oamd`, `emdf` and `compare` cut the
 stream as they always did.
 
+## A stream that does not begin with a syncframe
+
+A recording can begin inside a frame. Such a stream is one of the AC-3 family
+if frames follow each other in its first 64 KiB: four of them, each with a
+header that reads and the next sync word where it ends, or fewer that end with
+the stream itself, but not one alone. A sync word is two bytes and stands in
+any 64 KiB by chance, so it says nothing by itself. A TrueHD stream is looked
+for first, and an MP4 or Matroska file is refused as before: its frames are not
+one run of bytes. The bytes before the first frame are skipped and told
+(`frame.sync` and `frame.skipped`, exit 7), of a file as of a pipe, and the
+output is that of the stream from its first whole frame on. Up to 0.21.0 a
+stream had to begin with the sync word, and any other was refused (exit 2).
+
 ## A change of the sampling frequency
 
 A stream may be two streams laid end to end, and the second may have another
@@ -1751,7 +1764,8 @@ as it has reset the matrices at a splice. `verify` follows it too, and files:
 object decode prints (`splices: … restarted the sequence counter, … did not
 follow the previous one`) counts the same two things, and a test holds the
 two to each other on a stream put behind itself and on one with a frame
-taken out.
+taken out. A frame that is there without a payload that is used had its number,
+and leaves no gap; where the objects end, the count begins anew.
 
 All five are at `info`. They fail nothing but a `verify --fail-on info`, and
 a decode keeps its verdict. What each is worth is a question for a count of
@@ -1808,7 +1822,7 @@ not known (`null`):
   `--on-crc-error decode`, hold a syncframe to the sync word after it and skip
   a sound one right before bytes of no frame, so that a group among those
   bytes may not be missing at all.
-- A group without a payload that reads, one whose carrier does not decode, or
+- A group without a payload that is used, one whose carrier does not decode, or
   a concealed one, lies between
   them. It is there and is counted, and nothing says what its counter was.
 - A group has two payloads, whether both read or not, so that a step of the

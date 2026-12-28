@@ -866,7 +866,7 @@ pub struct Options {
     pub split: bool,
     /// TrueHD: the threads the decode runs on, the calling one among them
     /// ([`crate::threads`]); `None`, the default, for that one alone. An
-    /// E-AC-3 decode is not to be handed any.
+    /// E-AC-3 decode says that they change nothing.
     pub threads: Option<usize>,
 }
 
@@ -1352,6 +1352,15 @@ impl Sink {
     pub(crate) fn note_payload(&mut self, oamd: &Oamd, at: crate::render::PayloadTime) {
         if let Writer::Render(w) = self.writer() {
             w.note_payload(oamd, at);
+        }
+    }
+
+    /// Adds `channels` behind the elements of a render: the rows of a part
+    /// without objects have them.
+    pub(crate) fn add_channels(&mut self, channels: &[BedChannel]) -> io::Result<()> {
+        match self.writer() {
+            Writer::Render(w) => w.add_channels(channels),
+            Writer::Damf(_) | Writer::Adm(_) => Ok(()),
         }
     }
 
