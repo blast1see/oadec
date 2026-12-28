@@ -24,7 +24,17 @@ pub struct Crc8 {
     /// is the XOR of what each byte has become, so eight bytes are eight
     /// look-ups that do not wait for one another.
     slices: [[u8; 256]; 8],
+    /// Whether the register is the same after 255 bits of zeros, whatever it
+    /// held: x^255 is 1, as it is for both polynomials of the bitstream.
+    comes_round: bool,
 }
+
+/// Bytes [`Crc8::update_lanes`] takes side by side: x^256, the weight of a
+/// byte against the one this many later, is x where x^255 is 1.
+const LANES: usize = 32;
+
+/// The least bytes taken in lanes: over fewer the steps are as fast.
+const LANED: usize = 4 * LANES;
 
 impl Crc8 {
     /// Builds the byte table for `poly` (the low eight coefficients of the generator).
@@ -47,7 +57,12 @@ impl Crc8 {
             }
             k += 1;
         }
-        Self { poly, slices }
+        Self {
+            poly,
+            slices,
+            // the register is linear in what it held: 1 stands for all of it
+            comes_round: Self::shift_only(poly, 1, 255) == 1,
+        }
     }
 
     const fn shift_only(poly: u8, mut value: u8, steps: usize) -> u8 {
@@ -83,29 +98,64 @@ impl Crc8 {
         self.slices[0][crc as usize] ^ byte
     }
 
-    /// Advances the register over `bytes`, eight at a step and the rest one
-    /// by one: what [`Crc8::update_byte`] gives over the same bytes.
+    /// Advances the register over `bytes`: what [`Crc8::update_byte`] gives
+    /// over the same bytes, one by one.
+    #[must_use]
+    pub fn update_bytes(&self, crc: u8, bytes: &[u8]) -> u8 {
+        if self.comes_round && bytes.len() >= LANED {
+            self.update_lanes(crc, bytes)
+        } else {
+            self.update_steps(crc, bytes)
+        }
+    }
+
+    /// [`Crc8::update_bytes`] with a register for each of [`LANES`] bytes that
+    /// stand side by side. From a byte to the next of its lane is a shift by
+    /// one bit, as `comes_round` says, which all lanes do at once and without
+    /// a table. In the end the registers are bytes that follow one another.
+    fn update_lanes(&self, crc: u8, bytes: &[u8]) -> u8 {
+        let (head, body) = bytes.split_at(bytes.len() % LANES);
+        let mut lanes = [0u8; LANES];
+        lanes[LANES - 1] = self.update_steps(crc, head);
+        for block in body.as_chunks::<LANES>().0 {
+            for (lane, &b) in lanes.iter_mut().zip(block) {
+                let fell_out = if *lane >= 0x80 { self.poly } else { 0 };
+                *lane = (*lane << 1) ^ fell_out ^ b;
+            }
+        }
+        self.update_steps(0, &lanes)
+    }
+
+    /// [`Crc8::update_bytes`], eight at a step.
     ///
     /// A byte at a time, every byte waits for the look-up of the one before
     /// it. Eight at a step, the register and seven bytes are looked up side
-    /// by side, each in the table of the zeros that follow it.
-    #[must_use]
-    pub fn update_bytes(&self, mut crc: u8, bytes: &[u8]) -> u8 {
+    /// by side, each in the table of the zeros that follow it. What the bytes
+    /// give is summed first, so that a step waits for the register of the one
+    /// before it with one look-up and one XOR only.
+    ///
+    /// The bytes over whole eights come first, as the end of eight that begin
+    /// with zeros. The register is XORed onto the byte right before them.
+    fn update_steps(&self, mut crc: u8, bytes: &[u8]) -> u8 {
         let t = &self.slices;
-        let (eights, rest) = bytes.as_chunks::<8>();
-        for b in eights {
-            crc = t[7][crc as usize]
-                ^ t[6][b[0] as usize]
-                ^ t[5][b[1] as usize]
-                ^ t[4][b[2] as usize]
-                ^ t[3][b[3] as usize]
-                ^ t[2][b[4] as usize]
-                ^ t[1][b[5] as usize]
-                ^ t[0][b[6] as usize]
-                ^ b[7];
-        }
-        for &b in rest {
-            crc = self.update_byte(crc, b);
+        let given = |b: &[u8; 8]| {
+            (t[6][b[0] as usize] ^ t[5][b[1] as usize])
+                ^ (t[4][b[2] as usize] ^ t[3][b[3] as usize])
+                ^ (t[2][b[4] as usize] ^ t[1][b[5] as usize])
+                ^ (t[0][b[6] as usize] ^ b[7])
+        };
+        let Some(first) = bytes.first_chunk::<8>() else {
+            for &b in bytes {
+                crc = self.update_byte(crc, b);
+            }
+            return crc;
+        };
+        let (head, eights) = bytes.split_at(bytes.len() % 8);
+        let bits = 8 * head.len();
+        let zeros_and_head = u64::from_be_bytes(*first) >> 1 >> (63 - bits);
+        crc = given(&(zeros_and_head ^ (u64::from(crc) << bits)).to_be_bytes());
+        for b in eights.as_chunks::<8>().0 {
+            crc = given(b) ^ t[7][crc as usize];
         }
         crc
     }
@@ -356,6 +406,20 @@ mod tests {
                 }
             }
         }
+        // the lengths at which bytes are taken in lanes and those round them,
+        // for polynomials that come round (the first three) and others
+        for poly in [0x1Du8, 0x63, 0xF9, 0x01, 0x05, 0x07, 0x2F, 0x62] {
+            let crc = Crc8::new(poly);
+            let bytes = noise(u32::from(poly) + 5, 300);
+            for init in [0u8, 1, 0x80, 0xA2] {
+                let mut slow = init;
+                for (len, &b) in bytes.iter().enumerate() {
+                    let fast = crc.update_bytes(init, &bytes[..len]);
+                    assert_eq!(fast, slow, "{poly:#04x}, {len} bytes");
+                    slow = crc.update_byte(slow, b);
+                }
+            }
+        }
         // and a megabyte, where a step that loses a byte once in a while shows
         let bytes = noise(7, 1 << 20);
         let slow8 = bytes
@@ -366,6 +430,20 @@ mod tests {
             .iter()
             .fold(0u16, |r, &b| CRC16_MAJOR_SYNC.update_byte(r, b));
         assert_eq!(CRC16_MAJOR_SYNC.update_bytes(0, &bytes), slow16);
+    }
+
+    /// Both polynomials of the bitstream come round, and one whose powers of
+    /// x are not 1 again after 255 bits is not taken in lanes, though it be 1
+    /// after 255 bytes, as 0x01 is.
+    #[test]
+    fn only_a_register_that_comes_round_is_taken_in_lanes() {
+        assert!(CRC8_RESTART.comes_round && CRC8_SUBSTREAM.comes_round);
+        for poly in 0..=255u8 {
+            let crc = Crc8::new(poly);
+            let back = (0..=255u8).all(|r| crc.update_bits(r, &[0; 32], 0, 255) == r);
+            assert_eq!(crc.comes_round, back, "{poly:#04x}");
+        }
+        assert!(!Crc8::new(0x01).comes_round && !Crc8::new(0x62).comes_round);
     }
 
     /// The byte at a time the test above goes by is the bit at a time, for
