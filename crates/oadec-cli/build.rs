@@ -1,8 +1,11 @@
 //! The stack of the command.
 
-/// As large as the one Linux gives a process: the one Windows gives, 1 MiB,
-/// is not enough for a build without optimisation to read the options of
-/// every command.
+/// As large as the one a Linux system gives a process unless told otherwise.
+/// The one a Windows program gets where it asks for none, 1 MiB, is not
+/// enough for a build without optimisation to read the options of every
+/// command. Elsewhere nothing is asked for here: on Linux the stack of the
+/// first thread grows up to the limit the system sets (`ulimit -s`), whatever
+/// the program says, and such a build needs that limit to be large enough.
 const STACK: usize = 8 << 20;
 
 fn main() {
