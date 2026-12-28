@@ -245,8 +245,9 @@ pub struct Decoded<'a> {
     /// The output is silence standing in for damage
     /// ([`Decoder::decode_concealing`]).
     pub concealed: bool,
-    /// The largest magnitude in each channel of `pcm`, which the decode has at
-    /// hand; `None` where it has not, as of the samples of a [`Section`].
+    /// The largest magnitude in each column of `pcm`, those past `channels`
+    /// among them, which the decode has at hand; `None` where it has not, as
+    /// of the samples of a [`Section`], or once the channels have changed.
     pub peaks: Option<&'a [f32; MAX_CHANNELS]>,
     /// See [`Decoder::output_delta`].
     pub output_delta: Option<u16>,
@@ -961,6 +962,11 @@ struct Lane {
     /// far, and how many they are.
     peaks: [f32; MAX_CHANNELS],
     measured: usize,
+    /// The fewest channels a block of the access unit was rematrixed to.
+    narrowest: usize,
+    /// The most channels `output` was ever written with: columns past those of
+    /// a block keep the samples of the blocks before it, which had more.
+    widest: usize,
     /// See [`Decoded::lost_before`].
     lost_before: bool,
     /// The substreams [`Decoded::suspect`] is said for, a bit each.
@@ -1023,6 +1029,8 @@ impl Lane {
             fault: None,
             peaks: [0.; MAX_CHANNELS],
             measured: 0,
+            narrowest: MAX_CHANNELS,
+            widest: 0,
             lost_before: false,
             suspect: 0,
             outcome: Outcome::Pending,
@@ -1381,10 +1389,22 @@ impl Lane {
             self.peaks[ch] = self.peaks[ch].max(most as f32).max(-(least as f32));
         }
         self.measured += n1 - n0;
+        self.narrowest = self.narrowest.min(w);
+        self.widest = self.widest.max(w);
         self.lossless_au ^= check;
         self.lossless_accum ^= check;
         self.dither_seed = dither_seed;
         self.matrix_bypass_outputs += matrix_bypass_outputs;
+    }
+
+    /// The peaks of the access unit that came to `out`, where they are those
+    /// of every column of its rows: each row was rematrixed in this unit, to
+    /// the channels `out` has, and `output` never had more. Else a column has
+    /// samples the peaks were not taken of, and there are none to tell.
+    fn told(&self, out: &UnitOut) -> Option<&[f32; MAX_CHANNELS]> {
+        let whole = !out.concealed && self.measured == out.len;
+        let alike = self.narrowest == out.channels && self.widest == out.channels;
+        (whole && alike).then_some(&self.peaks)
     }
 
     /// Marks substream `from` and every substream of the presentation after
@@ -1795,6 +1815,7 @@ impl Engine {
             lane.lost_before = false;
             lane.peaks = [0.; MAX_CHANNELS];
             lane.measured = 0;
+            lane.narrowest = MAX_CHANNELS;
             lane.silent = false;
             lane.fault = None;
             lane.outcome = match lane.stopped {
@@ -2227,8 +2248,11 @@ impl Engine {
             duplicate: out.duplicate,
             concealed: out.concealed,
             output_delta: lane.output_delta,
-            peaks: (self.lent.is_none() && !out.concealed && lane.measured == out.len)
-                .then_some(&lane.peaks),
+            peaks: if self.lent.is_none() {
+                lane.told(&out)
+            } else {
+                None
+            },
             branch: lane.timing.unit_branch(),
             lost_before: lane.lost_before,
             suspect: lane.suspect != 0,
@@ -3367,6 +3391,92 @@ mod tests {
                 told > units.len() / 4 && silent > 0 && short > 0,
                 "{told} {silent} {short}"
             );
+        }
+    }
+
+    /// What is told of the peaks is what a walk over the rows finds in every
+    /// column, or nothing: the channels go or come between units and within
+    /// one, and what the columns past them hold is as loud as it was. Each
+    /// unit is its blocks, of so many channels and so loud, in two halves or
+    /// in three parts, and whether its peaks are told.
+    #[test]
+    fn peaks_are_told_of_rows_of_one_width_alone() {
+        const LOUD: i32 = 400_000;
+        type Units<'a> = &'a [(&'a [(usize, i32)], bool)];
+        let cases: [(&str, Units<'_>); 7] = [
+            (
+                "one width",
+                &[(&[(6, 9), (6, LOUD)], true), (&[(6, 9)], true)],
+            ),
+            (
+                "6 to 2 within",
+                &[(&[(6, LOUD), (2, 9)], false), (&[(2, 9)], false)],
+            ),
+            (
+                "6 to 2 between",
+                &[(&[(6, LOUD)], true), (&[(2, 9)], false)],
+            ),
+            (
+                "6 to 5 between",
+                &[(&[(6, LOUD)], true), (&[(5, 9), (5, 9)], false)],
+            ),
+            (
+                "2 to 6 within",
+                &[
+                    (&[(2, LOUD)], true),
+                    (&[(2, 9), (6, 9)], false),
+                    (&[(6, 9)], true),
+                ],
+            ),
+            (
+                "6 to 2 to 6 within",
+                &[
+                    (&[(6, LOUD)], true),
+                    (&[(6, 9), (2, 9), (6, 9)], false),
+                    (&[(6, 9)], true),
+                ],
+            ),
+            ("5 to 6 between", &[(&[(5, LOUD)], true), (&[(6, 9)], true)]),
+        ];
+        let units = fixture_units("truehd-51-88k.thd");
+        let (first, config) = AccessUnit::parse(&units[0], None).unwrap();
+        let major_sync = first.major_sync.as_ref().unwrap();
+        let (state, buf) = (ParserState::new(&config), SampleBuffer::default());
+        let spa = 48;
+        for (name, units) in cases {
+            let mut lane = Lane::new(0, &config, StreamTiming::new(major_sync, &config)).unwrap();
+            (lane.top, lane.substream_mask) = (0, 1);
+            for (k, &(blocks, tells)) in units.iter().enumerate() {
+                (lane.peaks, lane.measured) = ([0.; MAX_CHANNELS], 0);
+                lane.narrowest = MAX_CHANNELS;
+                let size = spa / blocks.len();
+                for (j, &(channels, peak)) in blocks.iter().enumerate() {
+                    let mut sub: [SubstreamDecoder; 4] = Default::default();
+                    sub[0].active = true;
+                    sub[0].sync_word = SYNC_B;
+                    sub[0].max_chan = channels - 1;
+                    sub[0].max_matrix_chan = channels - 1;
+                    sub[0].ch_assign = core::array::from_fn(|ch| ch as u8);
+                    sub[0].recorrelated.fill([-peak; MAX_CHANNELS]);
+                    let (n0, n1) = (j * size, (j + 1) * size);
+                    lane.rematrix_block(&sub, 0, &state, &buf, n0, n1, spa, j > 0, false);
+                }
+                let mut out = UnitOut {
+                    len: spa,
+                    channels: blocks[blocks.len() - 1].0,
+                    duplicate: false,
+                    concealed: false,
+                };
+                assert_eq!(lane.told(&out).is_some(), tells, "{name}, unit {k}");
+                let most = |ch: usize| lane.output[..spa].iter().map(|row| row[ch].abs()).max();
+                let walked = core::array::from_fn(|ch| most(ch).unwrap() as f32);
+                assert!(
+                    lane.told(&out).is_none_or(|&p| p == walked),
+                    "{name}, unit {k}"
+                );
+                out.concealed = true;
+                assert!(lane.told(&out).is_none(), "{name}, unit {k}");
+            }
         }
     }
 

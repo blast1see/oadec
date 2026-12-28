@@ -425,6 +425,7 @@ impl Engine {
             &there.output[..spa],
             columns(0, sd.max_matrix_chan),
         );
+        lane.widest = lane.widest.max(sd.max_matrix_chan + 1);
         lane.dither_seed = there.dither_seed;
         lane.dither_table = there.dither_table;
     }
@@ -515,6 +516,7 @@ mod tests {
         for lane in &mut lanes {
             // set at the start of every unit too
             (lane.peaks, lane.measured) = ([0.; MAX_CHANNELS], 0);
+            lane.narrowest = MAX_CHANNELS;
         }
         format!(
             "{config:?}{parser:?}{sub:?}{samples_per_au}{lanes:?}{on_config_change:?}\
