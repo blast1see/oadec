@@ -804,7 +804,7 @@ impl OutputGuard {
             use std::os::unix::fs::MetadataExt as _;
             Ok(Self {
                 identity: Some((metadata.dev(), metadata.ino())),
-                ending: Ending::File(std::sync::Arc::new(File::open(path)?)),
+                ending: Ending::of(std::sync::Arc::new(File::open(path)?)),
                 record: Record::default(),
             })
         }
@@ -813,7 +813,7 @@ impl OutputGuard {
             let input = std::sync::Arc::new(File::open(path)?);
             Ok(Self {
                 input: Some(input.clone()),
-                ending: Ending::File(input),
+                ending: Ending::of(input),
                 record: Record::default(),
             })
         }
@@ -836,7 +836,7 @@ impl OutputGuard {
             use std::os::unix::fs::MetadataExt as _;
             Ok(Self {
                 identity: Some((metadata.dev(), metadata.ino())),
-                ending: Ending::File(std::sync::Arc::new(file.try_clone()?)),
+                ending: Ending::of(std::sync::Arc::new(file.try_clone()?)),
                 record: Record::default(),
             })
         }
@@ -845,7 +845,7 @@ impl OutputGuard {
             let input = std::sync::Arc::new(file.try_clone()?);
             Ok(Self {
                 input: Some(input.clone()),
-                ending: Ending::File(input),
+                ending: Ending::of(input),
                 record: Record::default(),
             })
         }

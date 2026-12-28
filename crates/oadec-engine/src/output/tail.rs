@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek as _, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use oadec_eac3::FrameHeader;
 use oadec_truehd::{AuHeader, Extractor, MajorSync};
@@ -20,6 +21,8 @@ const FRAMES: u64 = 16 << 10;
 /// Bytes that hold a major sync of a TrueHD stream and the units after it:
 /// of most streams, and of one at the largest rate and interval.
 const UNITS: [u64; 2] = [1 << 20, 4 << 20];
+/// Bytes of them the units are looked for in at a time: no more is held twice.
+const PART: usize = 64 << 10;
 const SYNC: [u8; 2] = [0x0B, 0x77];
 /// Bytes within which the header and the directory of an access unit end,
 /// that of four substreams with an extra word each.
@@ -86,24 +89,52 @@ pub(super) enum Ending {
     /// Nowhere: nothing is known of the input.
     #[default]
     Unknown,
-    File(Arc<File>),
+    File(Arc<File>, Arc<Told>),
     Read(LastBytes),
 }
 
+/// What the end of a file told, and the length and the time of the file it
+/// told it of: every output of an input asks, and the report does.
+#[derive(Debug, Default)]
+pub(super) struct Told(Mutex<Option<(u64, Option<SystemTime>, bool)>>);
+
+impl Told {
+    /// [`file_ends_inside_a_unit`], looked at again only where the file is
+    /// another than it was.
+    fn ends_inside_a_unit(&self, file: &File) -> io::Result<bool> {
+        let is = file.metadata()?;
+        let (len, time) = (is.len(), is.modified().ok());
+        let mut told = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((of, at, cut)) = *told
+            && (of, at) == (len, time)
+        {
+            return Ok(cut);
+        }
+        let cut = file_ends_inside_a_unit(file)?;
+        *told = Some((len, time, cut));
+        Ok(cut)
+    }
+}
+
 impl Ending {
+    /// The end of the input `file` is.
+    pub(super) fn of(file: Arc<File>) -> Self {
+        Self::File(file, Arc::default())
+    }
+
     /// Whether the input, which was read to its end, ends inside a frame or
     /// an access unit. Where that cannot be told it does not.
     pub(super) fn is_inside_a_unit(&self) -> bool {
         match self {
             Self::Unknown => false,
-            Self::File(file) => file_ends_inside_a_unit(file).unwrap_or(false),
+            Self::File(file, told) => told.ends_inside_a_unit(file).unwrap_or(false),
             Self::Read(last) => ends_short(|bytes| Ok(last.last(bytes))).unwrap_or(false),
         }
     }
 
     /// `reader`, its last bytes kept here where they cannot be read again.
     pub(super) fn follow(&mut self, reader: Box<dyn Read + Send>) -> Box<dyn Read + Send> {
-        if let Self::File(_) = self {
+        if let Self::File(..) = self {
             return reader;
         }
         let last = LastBytes::default();
@@ -140,7 +171,7 @@ pub(super) fn file_ends_inside_a_unit(mut file: &File) -> io::Result<bool> {
     let size = file.seek(SeekFrom::End(0))?;
     let read = ends_short(|bytes| {
         file.seek(SeekFrom::Start(size.saturating_sub(bytes)))?;
-        let mut tail = Vec::new();
+        let mut tail = Vec::with_capacity(bytes.min(size) as usize);
         file.take(bytes).read_to_end(&mut tail)?;
         Ok(tail)
     });
@@ -193,9 +224,15 @@ fn frames_end_short(tail: &[u8]) -> Option<bool> {
 /// sync leads to.
 fn units_end_short(tail: &[u8]) -> Option<bool> {
     let mut extractor = Extractor::new();
-    extractor.push(tail);
-    let (units, left) = extractor.finish().ok()?;
-    if units.is_empty() {
+    let mut units = 0u64;
+    for part in tail.chunks(PART) {
+        extractor.push(part);
+        while extractor.next_unit().ok()?.is_some() {
+            units += 1;
+        }
+    }
+    let left = extractor.finish_with(|_| units += 1).ok()?;
+    if units == 0 {
         return None;
     }
     // where sync was lost after the last unit, what is left begins none
@@ -305,6 +342,38 @@ mod tests {
             }
         }
         assert!(!Ending::Unknown.is_inside_a_unit());
+    }
+
+    /// What the end of a file told once is told again without a look at it,
+    /// as long as the file is the same: one that has grown is looked at anew.
+    #[test]
+    fn the_end_of_a_file_is_looked_at_once() {
+        let thd = fixture("truehd-51-88k.thd");
+        let path = std::env::temp_dir().join(format!("oadec-tail-once-{}", std::process::id()));
+        std::fs::write(&path, &thd[..thd.len() - 5]).unwrap();
+        let ending = Ending::of(Arc::new(File::open(&path).unwrap()));
+        let told = |ending: &Ending| match ending {
+            Ending::File(_, told) => *told.0.lock().unwrap(),
+            _ => None,
+        };
+        assert_eq!(told(&ending), None);
+        assert!(ending.is_inside_a_unit());
+        let first = told(&ending).unwrap();
+        assert!(first.2 && first.0 == thd.len() as u64 - 5);
+        // a copy of the guard knows it too, and does not look
+        let Ending::File(_, known) = &ending else {
+            panic!("a file")
+        };
+        *known.0.lock().unwrap() = Some((first.0, first.1, false));
+        assert!(!ending.clone().is_inside_a_unit());
+        *known.0.lock().unwrap() = Some(first);
+        let mut file = File::options().append(true).open(&path).unwrap();
+        file.write_all(&thd[thd.len() - 5..]).unwrap();
+        drop(file);
+        assert!(!ending.is_inside_a_unit());
+        assert_eq!(told(&ending).unwrap().0, thd.len() as u64);
+        drop(ending);
+        std::fs::remove_file(path).unwrap();
     }
 
     /// The place a file is read from is the one it had.
