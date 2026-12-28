@@ -3029,13 +3029,12 @@ pub fn write(
     let mut on_unit =
         |unit: &oadec_truehd::Unit, mut given: Option<Box<Ahead>>, begins: bool| -> Result<()> {
             let ear = || Ear::of(vec![session.copy()]);
-            let Some(mut ready) = lookout.hear(unit, session.is_late(unit), ear) else {
+            let Some(ready) = lookout.hear(unit, session.is_late(unit), ear) else {
                 session.shaper.sound = false;
                 return decode(&mut session, unit, given, begins);
             };
-            if begins || given.is_some() {
-                ready.append(&mut lookout.end());
-            }
+            // the change that begins a set ends the stretch it comes in
+            debug_assert!(!(begins || given.is_some()) || !ready.is_empty());
             for (held, sound) in &ready {
                 session.shaper.sound = *sound != 0;
                 let this = held.offset == unit.offset;

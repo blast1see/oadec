@@ -355,6 +355,33 @@ mod tests {
     }
 
     #[test]
+    fn what_speaks_against_the_sound_is_what_the_decoder_counts() {
+        let stats = DecodeStats {
+            lossless_checks: 5,
+            lossless_mismatches: 1,
+            lossless_checks_skipped: 2,
+            max_bits_violations: 3,
+            ..DecodeStats::default()
+        };
+        let mut session = session(2);
+        decoded(&mut session, &scene(0)[..1]);
+        let mut timing = session.copy().unwrap().timing().clone();
+        timing.output_jumps = 4;
+        let read = Read::of((true, true), &stats, &timing);
+        assert_eq!((read.checks, read.faults), (5, [1, 2, 3, 4]));
+    }
+
+    #[test]
+    fn a_unit_with_a_fault_ends_the_stretch() {
+        let mut units = scene(9);
+        let middle = units[546].bytes.len() / 2;
+        units[546].bytes[middle] ^= 1;
+        let (each, sound, _) = decoded(&mut session(2), &units);
+        assert_eq!(each[542..548], [543, 543, 543, 543, 547, 548]);
+        assert!(sound.is_empty());
+    }
+
+    #[test]
     fn each_presentation_is_vouched_for_as_far_as_its_own_header() {
         let none = [0; 4];
         let (begin, on, end) = (read('l', 5, none), read('s', 5, none), read('.', 6, none));
@@ -368,6 +395,10 @@ mod tests {
             vec![bad, bad],
         ];
         assert_eq!(told(&reads), (vec![0, 0, 0, 4], vec![1, 1, 0, 0]));
+        // the second begins later, and is vouched for from there
+        let before = read('.', 5, none);
+        let reads = [vec![begin, before], vec![on, begin], vec![end, end]];
+        assert_eq!(told(&reads), (vec![0, 0, 3], vec![1, 3, 3]));
         // the first ends in a fault, the second is sound
         let reads = [vec![begin, begin], vec![None, on], vec![None, end]];
         assert_eq!(told(&reads), (vec![0, 0, 3], vec![2; 3]));

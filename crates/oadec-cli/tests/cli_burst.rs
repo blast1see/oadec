@@ -710,6 +710,12 @@ fn sound_the_check_word_vouches_for_is_not_muted() {
         "{said}"
     );
     assert!(!said.contains("may be wrong"), "{said}");
+
+    // the stream ends before that header
+    let whole = units_of(&std::fs::read(SCENE).unwrap());
+    let cut = written(&dir, "cut.mlp", &units[..560].concat());
+    let whole = written(&dir, "cut-sound.mlp", &whole[..560].concat());
+    assert!(every("every-cut", &cut).1 == every("every-cut-sound", &whole).1);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
