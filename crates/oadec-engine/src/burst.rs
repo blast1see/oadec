@@ -357,9 +357,9 @@ pub(crate) struct Guard {
 type Peaks = [f32; 16];
 
 fn peaks(rows: &[[i32; 16]], channels: usize) -> Peaks {
-    // Every unit of a stream comes here: no more columns than there are
-    // channels in, and as `f32`, which every x86-64 compares several of at a
-    // time.
+    // Every unit of a decode on threads comes here: no more columns than
+    // there are channels in, and as `f32`, which every x86-64 compares several
+    // of at a time.
     fn of<const N: usize>(rows: &[[i32; 16]]) -> Peaks {
         let (mut most, mut least) = ([0f32; N], [0f32; N]);
         for row in rows {
@@ -445,11 +445,13 @@ impl Guard {
     }
 
     /// Takes the samples of a unit and gives those to write, noting in
-    /// `list` the stretch that ends with it.
+    /// `list` the stretch that ends with it. `told` are their peaks, where
+    /// the decoder has them.
     pub(crate) fn take<'a>(
         &'a mut self,
         pcm: &'a [[i32; 16]],
         channels: usize,
+        told: Option<&Peaks>,
         unit: Heard,
         list: &mut SuspectList,
     ) -> &'a [[i32; 16]] {
@@ -458,12 +460,13 @@ impl Guard {
         }
         // a unit can end before its first sample
         let Some(&last) = pcm.last() else { return pcm };
+        let peaks = || told.map_or_else(|| peaks(pcm, channels), |told| *told);
         if self.open.is_some() {
-            self.hear(pcm, channels, unit);
+            self.hear(pcm, channels, &peaks(), unit);
         }
         let sound = self.open.as_ref().is_none_or(|(place, _)| place.sound);
         if sound && self.on == OnBurst::Mute && !unit.concealed {
-            let (peaks, samples) = (peaks(pcm, channels), pcm.len() as u32);
+            let (peaks, samples) = (peaks(), pcm.len() as u32);
             let held = &mut self.held;
             match self.reach {
                 Reach::Presentation => {
@@ -507,11 +510,11 @@ impl Guard {
 
     /// The samples of a unit in a stretch: which channels go silent in it.
     #[cold]
-    fn hear(&mut self, pcm: &[[i32; 16]], channels: usize, unit: Heard) {
+    fn hear(&mut self, pcm: &[[i32; 16]], channels: usize, peaks: &Peaks, unit: Heard) {
         let Some((place, limits)) = &mut self.open else {
             return;
         };
-        let peaks = &peaks(pcm, channels)[..channels.min(16)];
+        let peaks = &peaks[..channels.min(16)];
         place.samples += pcm.len() as u64;
         place.peak = place.peak.max(Some(most(peaks) as u32));
         if self.on == OnBurst::Keep || place.sound {
@@ -649,7 +652,7 @@ mod tests {
                 rate: RATE,
                 sound: self.vouched,
             };
-            let got = self.guard.take(pcm, 2, heard, &mut self.list);
+            let got = self.guard.take(pcm, 2, None, heard, &mut self.list);
             self.out.extend_from_slice(got);
         }
 

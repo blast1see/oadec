@@ -436,7 +436,9 @@ impl Shaper {
         }
         self.guard.reach = Reach::of(decoded.channels, self.labels.len());
         let suspect = &mut self.concealment.suspect;
-        let pcm = self.guard.take(pcm, decoded.channels, heard, suspect);
+        let pcm = self
+            .guard
+            .take(pcm, decoded.channels, decoded.peaks, heard, suspect);
         self.position += (lead_silence + pcm.len()) as u64;
         if self.order.len() != decoded.channels {
             self.order = match self.order_kind {
@@ -2395,6 +2397,7 @@ mod tests {
             channels: 2,
             duplicate: false,
             concealed: false,
+            peaks: None,
             output_delta: Some(0),
             branch: None,
             lost_before: false,
