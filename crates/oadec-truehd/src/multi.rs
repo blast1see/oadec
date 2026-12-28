@@ -21,6 +21,7 @@ use crate::decoder::{
 use crate::error::{Error, Result};
 use crate::presentation::MAX_PRESENTATIONS;
 use crate::sync::MajorSync;
+use crate::timing::TimingModel;
 
 /// Substreams a stream can carry.
 const SUBSTREAMS: usize = 4;
@@ -143,6 +144,16 @@ impl MultiDecoder {
     pub fn stats(&self, p: usize) -> Option<&DecodeStats> {
         let k = (*self.lane.get(p)?)?;
         Some(self.engine.stats(k))
+    }
+
+    /// The timing of presentation `p`, as [`Decoder::timing`] has it of one;
+    /// `None` when `p` was not selected.
+    ///
+    /// [`Decoder::timing`]: crate::Decoder::timing
+    #[must_use]
+    pub fn timing(&self, p: usize) -> Option<&TimingModel> {
+        let k = (*self.lane.get(p)?)?;
+        Some(self.engine.timing(k))
     }
 
     /// Access units given so far.

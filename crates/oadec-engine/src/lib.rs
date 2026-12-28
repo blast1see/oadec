@@ -77,6 +77,7 @@ pub mod spool;
 pub mod stream;
 pub mod threads;
 pub mod verify;
+mod vouch;
 
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/streaming.md")]

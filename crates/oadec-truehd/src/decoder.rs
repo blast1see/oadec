@@ -1645,6 +1645,10 @@ impl Engine {
         &self.lanes[lane].stats
     }
 
+    pub(crate) fn timing(&self, lane: usize) -> &TimingModel {
+        &self.lanes[lane].timing
+    }
+
     fn channels(&self, lane: usize) -> usize {
         self.sub[self.lanes[lane].top].max_matrix_chan + 1
     }

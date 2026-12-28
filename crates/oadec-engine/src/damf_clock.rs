@@ -60,6 +60,7 @@ impl Clock {
         self.channels = None;
         self.replay.reset();
         self.damaged.fill(false);
+        self.suspect.close();
     }
 
     /// Advance past a framed unit whose directory could not be read.

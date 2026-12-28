@@ -263,7 +263,7 @@ impl Findings {
     /// said, and changes neither the verdict nor the exit code.
     pub fn suspect(&mut self, places: &SuspectList) {
         self.suspect = places.clone();
-        self.in_doubt |= places.count() > 0;
+        self.in_doubt |= !places.is_sound();
         self.note_in_place(places.muted(), "samples muted in bursts after a loss");
     }
 
@@ -939,6 +939,7 @@ mod tests {
             samples: 40,
             peak: None,
             muted: None,
+            sound: false,
         });
         findings.suspect(&places);
         let d = delivery(Some(output(9_216, None)), Some(&findings));

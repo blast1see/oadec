@@ -1375,15 +1375,17 @@ place and that header, 107 ms at the most, the decoder predicts each unit from
 units it never had, and the result is often wrong and sometimes a burst at
 full scale, or over it in a render.
 
-**Where the units are gone.** The input timing says it earlier. A unit stays
-in the decoder's buffer no longer than the unit's own duration in the stream,
-so the next one arrives within the length of a unit, or within the time the
-unit before it took to arrive at the peak rate where that is longer. A unit
-without a restart header that arrives later than both follows units that are
-missing. A little is allowed for: in some streams units come late one after the
-other for a while, each by a little more, because the encoder lets its buffer
-run empty. So a unit counts where it is later by more than a fifth of a unit
-than the one before it was. The report names it: the first byte
+**Where the units are gone.** The input timing says it earlier. An encoder
+that keeps its buffer as it is sends the next unit within the length of a unit,
+or within the time the unit before it took to arrive at the peak rate where
+that is longer. A unit without a restart header that arrives later than both
+is taken to follow units that are missing. A little is allowed for: in some
+streams units come late one after the other for a while, each by a little more,
+because the encoder lets its buffer run empty. So a unit counts where it is
+later by more than a fifth of a unit than the one before it was. This rests on
+what encoders do and not on the format, which lets units lie in the decoder's
+buffer for up to 75 ms and lets that run empty in one step; the paragraph on
+sound that is vouched for, below, is for such a stream. The report names it: the first byte
 of that unit, its sample in the output, and how many samples there are to the
 next restart header. A valid seamless branch and a splice carry a restart
 header and are not such places, and a unit whose bytes do not read is no
@@ -1399,6 +1401,19 @@ unit taken out at every place where the next has no restart header was found in
 film that hides the most of them, one unit in 99.7 %. A loss that is not found is one whose units arrived early
 enough to hide it.
 
+**Sound that is vouched for.** A decode holds the units back from such a place
+to the restart header, 128 of them at the most and nowhere else, and reads them
+with a copy of the decoder first. Where the check word of that header is the
+one of the samples before it, the output timing of every substream goes on and
+no unit had a fault, nothing is missing: the sound is written as it is, the
+exit code stays what it was, and the report says of the place that it is
+`sound`. The check word is that of the presentation's own substream and is made
+of every sample of every channel written. It has 8 bits, so wrong sound passes
+it once in 256 times; the output timing has 16 bits in each substream, and a
+loss leaves it in place only where 65 536 samples are gone, or a multiple.
+Where no such header comes within 128 units, a unit does not read or the
+stream ends, nothing is vouched for.
+
 **What is muted.** `decode --on-burst mute`, the default, listens from such a
 place to the restart header and nowhere else. Where the peak of an access unit
 rises 6 dB over the peak of the half second before the loss (taken as -60 dBFS
@@ -1413,14 +1428,19 @@ for damage does not count as sound, nor does an earlier stretch of this kind.
 
 A decode of a channel presentation mutes all its channels: they come from
 common matrices, and a burst is in most of them. An object output and a render
-mute the object or bed channel the burst is in, before the render. Measured
+mute the object or bed channel the burst is in, before the render; a
+presentation of beds alone, or of beds and an intermediate spatial format, has
+no objects, and is muted whole. Measured
 over losses made in object streams, muting every object in place of the ones
 with a burst took ten times as much sound that was not damaged and left more
 of the bursts, not less, and so did muting after the render. Object Audio
 Metadata is written through the stretch as it was read.
 
-The run says each place on stderr, `verify` too, and in `delivery.suspect`
-([`exit-codes.md`](exit-codes.md#the-state-of-a-delivery)). Muted samples are
+The run says each place on stderr, and in `delivery.suspect`
+([`exit-codes.md`](exit-codes.md#the-state-of-a-delivery)). `verify` says them
+on stdout with the rest of its report, and at the top of that of `--json`, as
+`suspect`; it and `--metadata-only` go by the headers, and vouch for nothing.
+Muted samples are
 a finding, and the run exits 7. A place where nothing was muted changes no exit
 code. A stream without such a place is written as before, byte for byte.
 

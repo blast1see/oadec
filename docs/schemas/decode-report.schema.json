@@ -424,6 +424,7 @@
         "byte_offset": {"description": "The first byte of that unit, in the input", "type": "integer", "minimum": 0},
         "sample": {"description": "Its first sample per channel, in the output; null where no output says it", "type": ["integer", "null"], "minimum": 0},
         "samples": {"description": "The samples per channel up to the restart header that ends the stretch, the next such place or the end", "type": "integer", "minimum": 0},
+        "sound": {"description": "The lossless check of that restart header holds over them: nothing is missing, and nothing of them is muted; not there where it was not made or does not hold", "const": true},
         "peak_dbfs": {"description": "The peak of what was decoded there, muted or not; null for silence; not there where no samples were decoded", "type": ["number", "null"]},
         "muted": {
           "description": "What was muted of it, or null; not there where no samples were decoded",

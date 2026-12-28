@@ -41,6 +41,7 @@
 //! it: the output ends there, or the codec keeps the layout of the first
 //! unit where it can.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::Arc;
@@ -67,6 +68,7 @@ use crate::integrity::{Findings, Verdict};
 use crate::scan::Scan;
 use crate::source::{Walking, Watcher};
 use crate::threads::{Handed, Sections};
+use crate::vouch::Lookout;
 
 /// How many bytes [`decode_reader`] reads at a time, and the size of one
 /// piece in its queue.
@@ -765,7 +767,9 @@ impl StreamDecoder {
     /// `verify` is waited for. A caller that is about to wait for more of the
     /// stream says it, so that what was decoded is out before then;
     /// [`decode_reader`] does. Nothing else waits for it: what is told is
-    /// the same whether it is said or not.
+    /// the same whether it is said or not, and the units of a stretch that
+    /// waits for its restart header (`docs/truehd.md`, *After a loss*) go on
+    /// waiting.
     ///
     /// # Errors
     /// What the sink gives, and when a call before this one ended with an
@@ -1115,7 +1119,9 @@ struct TrueHd {
     split: bool,
     /// The members, once the first unit has said which they are.
     lanes: Vec<ThdLane>,
-    /// The units on their way to the decode, where it has threads.
+    /// The units on their way to the decode: those held back after a late
+    /// one, and those the threads of the decode have.
+    lookout: Lookout,
     sections: Option<Sections>,
     checks: Checks,
     waiting: VecDeque<Waiting>,
@@ -1281,6 +1287,7 @@ impl TrueHd {
                 threads: pcm.threads.unwrap_or(1),
             },
             lanes: Vec::new(),
+            lookout: Lookout::default(),
             sections: None,
             checks: Checks::spawn(&options.name, gate.clone()),
             waiting: VecDeque::new(),
@@ -1309,7 +1316,7 @@ impl TrueHd {
     /// The members, told by the first unit: the presentation the options
     /// name, or the default; or every presentation its major sync says the
     /// stream carries itself, each opened in `sink`.
-    fn lanes_of(&self, unit: &Unit, sink: &mut dyn EverySink) -> Result<Vec<ThdLane>> {
+    fn lanes_of(&mut self, unit: &Unit, sink: &mut dyn EverySink) -> Result<Vec<ThdLane>> {
         let presentations = if self.every {
             let (au, _) = oadec_truehd::AccessUnit::parse(&unit.bytes, None)?;
             let Some(ms) = au.major_sync else {
@@ -1332,6 +1339,7 @@ impl TrueHd {
             if self.follow {
                 delivery.session.follow_changes();
             }
+            delivery.session.vouched = Some(self.lookout.vouched());
             let opened = sink.open(presentation as u8);
             lanes.push(ThdLane {
                 presentation,
@@ -1383,6 +1391,15 @@ impl TrueHd {
                 }
             }
         }
+        let mut next = self.lookout.take(Cow::Owned(unit));
+        while let Some(unit) = next {
+            self.hand(unit.into_owned(), sink)?;
+            next = self.lookout.next().map(Cow::Owned);
+        }
+        Ok(())
+    }
+
+    fn hand(&mut self, unit: Unit, sink: &mut dyn EverySink) -> Result<()> {
         let Some(sections) = &mut self.sections else {
             return self.decode(Handed::Alone(unit), sink);
         };
@@ -1421,6 +1438,7 @@ impl TrueHd {
                         self.tell(sink, true)?;
                         return Err(e);
                     }
+                    lane.delivery.session.vouched = None;
                     self.lanes[k].failed = Some((index, e));
                     told.push((Vec::new(), Vec::new()));
                 }
@@ -1484,6 +1502,10 @@ impl TrueHd {
         let (rest, trailing_bytes) = self.extractor.finish()?;
         for unit in rest {
             self.unit(unit, sink)?;
+        }
+        self.lookout.end();
+        while let Some(unit) = self.lookout.next() {
+            self.hand(unit, sink)?;
         }
         self.flush(sink)?;
         let pass = PassSummary {

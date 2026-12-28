@@ -217,7 +217,9 @@ follow from it.
   `samples` the length to the next restart header, which rests on the missing
   units. `peak_dbfs` is the peak decoded there, and `muted` what was muted of
   it (`sample`, `samples`, `channels`), or null; the two are not there where no
-  audio was decoded. The output is `damaged` and its length not `exact`.
+  audio was decoded. `sound` is there, and true, where the lossless check of
+  the restart header shows that nothing is missing after all. With a place
+  that is not `sound` the output is `damaged` and its length not `exact`.
   Muted samples exit 7; a place where nothing was muted changes no exit code.
 - `length.flushed_tail_samples` is on the outputs of JOC objects: their last
   1,217 samples are reconstructed with silence after the end of the stream

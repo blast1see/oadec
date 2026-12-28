@@ -55,6 +55,9 @@ pub struct Suspect {
     /// nothing was.
     pub peak: Option<u32>,
     pub muted: Option<Muted>,
+    /// The lossless check of the restart header that ends the stretch holds
+    /// over it: nothing is missing, and the sound is the encoder's.
+    pub sound: bool,
 }
 
 /// What is muted of a stretch: from the first burst in it to its end.
@@ -84,6 +87,9 @@ impl Suspect {
             "sample": self.sample,
             "samples": self.samples,
         });
+        if self.sound {
+            entry["sound"] = json!(true);
+        }
         if self.peak.is_some() {
             entry["peak_dbfs"] = json!(self.peak_dbfs().map(|db| (db * 10.0).round() / 10.0));
             entry["muted"] = json!(self.muted.map(|muted| json!({
@@ -98,9 +104,10 @@ impl Suspect {
 
 impl std::fmt::Display for Suspect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let are = if self.sound { "seem to be" } else { "are" };
         write!(
             f,
-            "access units are missing right before byte {}",
+            "access units {are} missing right before byte {}",
             self.byte_offset
         )?;
         if let Some(sample) = self.sample {
@@ -108,9 +115,14 @@ impl std::fmt::Display for Suspect {
         }
         write!(
             f,
-            "; the {} samples from there to the next restart header rest on them and may be wrong",
+            "; the {} samples from there to the next restart header ",
             self.samples
         )?;
+        f.write_str(if self.sound {
+            "are sound: the lossless check of that header holds over them"
+        } else {
+            "rest on them and may be wrong"
+        })?;
         if let Some(muted) = self.muted {
             let s = if muted.channels == 1 { "" } else { "s" };
             write!(
@@ -132,6 +144,7 @@ impl std::fmt::Display for Suspect {
 pub struct SuspectList {
     kept: Vec<Suspect>,
     count: u64,
+    sound: u64,
     muted: u64,
 }
 
@@ -142,6 +155,7 @@ impl SuspectList {
     /// Counts a place, and keeps it if there is room.
     pub fn push(&mut self, place: Suspect) {
         self.count += 1;
+        self.sound += u64::from(place.sound);
         self.muted += place.muted.map_or(0, |muted| muted.samples);
         if self.kept.len() < MISSING_LISTED {
             self.kept.push(place);
@@ -158,6 +172,12 @@ impl SuspectList {
     #[must_use]
     pub const fn count(&self) -> u64 {
         self.count
+    }
+
+    /// Whether every place there is turned out to be sound.
+    #[must_use]
+    pub const fn is_sound(&self) -> bool {
+        self.sound == self.count
     }
 
     /// The samples muted, per channel.
@@ -226,9 +246,19 @@ impl Places {
                 samples: 0,
                 peak: None,
                 muted: None,
+                sound: false,
             });
         }
         self.pass(samples);
+    }
+
+    /// The configuration is another from here on: a stretch ends with the
+    /// one it is in.
+    pub(crate) fn close(&mut self) {
+        self.waiting = 0;
+        if let Some(place) = self.open.take() {
+            self.list.push(place);
+        }
     }
 
     /// `samples` samples more, of a unit that says nothing.
@@ -265,6 +295,9 @@ pub(crate) struct Heard {
     pub suspect: bool,
     /// They are the silence that stands in for damage.
     pub concealed: bool,
+    /// The lossless check of the restart header that ends the stretch holds
+    /// ([`crate::vouch`]).
+    pub sound: bool,
     pub byte_offset: u64,
     /// The first of them in the output.
     pub sample: u64,
@@ -300,14 +333,21 @@ impl Reach {
 pub(crate) struct Guard {
     pub(crate) on: OnBurst,
     pub(crate) reach: Reach,
-    /// The peaks of the last units that are sound, and their samples: the
-    /// last 500 ms.
-    before: VecDeque<(Peaks, u32)>,
+    /// The peak of each of the last units that are sound over all channels,
+    /// and their samples: the last 500 ms.
+    before: VecDeque<(u32, u32)>,
+    /// The peaks of the same units by channel, where that is held to.
+    each: VecDeque<Peaks>,
     held: u32,
     /// The stretch the output is in, and the peaks that are a burst there.
     open: Option<(Suspect, [f64; 16])>,
-    /// The channels that are muted, a bit each.
+    /// The channels that are muted, and those coming back, a bit each.
     muted: u16,
+    rising: u16,
+    /// The samples each of them has of its fade behind it, which a short
+    /// unit can end inside of, and what a channel fades down from.
+    faded: [usize; 16],
+    from: [i32; 16],
     /// The last row written.
     last: [i32; 16],
     buf: Vec<[i32; 16]>,
@@ -338,7 +378,9 @@ fn peaks(rows: &[[i32; 16]], channels: usize) -> Peaks {
     }
     match channels {
         0..=2 => of::<2>(rows),
-        3..=8 => of::<8>(rows),
+        3..=6 => of::<6>(rows),
+        7..=8 => of::<8>(rows),
+        9..=12 => of::<12>(rows),
         _ => of::<16>(rows),
     }
 }
@@ -366,10 +408,18 @@ impl Guard {
         }
     }
 
-    /// The channels are others from here on: no peak before says anything.
-    pub(crate) fn change(&mut self) {
-        self.before.clear();
-        self.held = 0;
+    /// The channels are others from here on: no peak before says anything,
+    /// and the stretch noted in `list` ends with those it is in.
+    pub(crate) fn change(&mut self, list: &mut SuspectList) {
+        list_open(&mut self.open, list);
+        *self = Self {
+            buf: std::mem::take(&mut self.buf),
+            ..Self::new(self.on)
+        };
+    }
+
+    /// Silence comes before the next samples.
+    pub(crate) fn silence(&mut self) {
         self.last = [0; 16];
     }
 
@@ -382,81 +432,115 @@ impl Guard {
         unit: Heard,
         list: &mut SuspectList,
     ) -> &'a [[i32; 16]] {
-        let Some(&last) = pcm.last() else { return pcm };
-        if unit.lost_before || !unit.suspect {
-            if let Some((place, _)) = self.open.take() {
-                list.push(place);
-            }
-            if unit.lost_before {
-                let place = Suspect {
-                    byte_offset: unit.byte_offset,
-                    sample: Some(unit.sample),
-                    samples: 0,
-                    peak: None,
-                    muted: None,
-                };
-                // of what came before the first of several losses in a row
-                self.open = Some((place, self.limits()));
-            }
+        if unit.lost_before || (!unit.suspect && self.open.is_some()) {
+            self.turn(unit, list);
         }
-        let n = fade(unit.rate);
+        // a unit can end before its first sample
+        let Some(&last) = pcm.last() else { return pcm };
+        if self.open.is_some() {
+            self.hear(pcm, channels, unit);
+        }
+        let sound = self.open.as_ref().is_none_or(|(place, _)| place.sound);
+        if sound && self.on == OnBurst::Mute && !unit.concealed {
+            self.remember(peaks(pcm, channels), pcm.len() as u32, unit.rate);
+        }
+        if self.muted | self.rising != 0 {
+            return self.fade(pcm, fade(unit.rate));
+        }
+        self.last = last;
+        pcm
+    }
+
+    /// `unit` ends the stretch the output is in, begins one, or both.
+    #[cold]
+    fn turn(&mut self, unit: Heard, list: &mut SuspectList) {
+        list_open(&mut self.open, list);
+        if unit.lost_before {
+            let place = Suspect {
+                byte_offset: unit.byte_offset,
+                sample: Some(unit.sample),
+                samples: 0,
+                peak: None,
+                muted: None,
+                sound: unit.sound,
+            };
+            // of what came before the first of several losses in a row
+            self.open = Some((place, self.limits()));
+        }
+        if !unit.lost_before || unit.sound {
+            // a fade that is under way turns round where it is
+            let n = fade(unit.rate);
+            for c in (0..16).filter(|c| self.muted & (1 << c) != 0) {
+                self.faded[c] = n - self.faded[c].min(n);
+            }
+            self.rising |= std::mem::take(&mut self.muted);
+        }
+    }
+
+    /// The samples of a unit in a stretch: which channels go silent in it.
+    #[cold]
+    fn hear(&mut self, pcm: &[[i32; 16]], channels: usize, unit: Heard) {
         let Some((place, limits)) = &mut self.open else {
-            if self.on == OnBurst::Mute {
-                self.remember(pcm, channels, last, unit);
-            }
-            let rising = std::mem::take(&mut self.muted);
-            if rising == 0 {
-                return pcm;
-            }
-            self.buf.clear();
-            self.buf.extend_from_slice(pcm);
-            for (i, row) in self.buf.iter_mut().take(n).enumerate() {
-                for (c, v) in row.iter_mut().enumerate() {
-                    if rising & (1 << c) != 0 {
-                        *v = raised(*v, i, n);
-                    }
-                }
-            }
-            return &self.buf;
+            return;
         };
         let peaks = &peaks(pcm, channels)[..channels.min(16)];
         place.samples += pcm.len() as u64;
         place.peak = place.peak.max(peaks.iter().copied().max());
-        let was = self.muted;
-        if self.on == OnBurst::Mute {
-            for (c, (&peak, limit)) in peaks.iter().zip(limits).enumerate() {
-                if f64::from(peak) > *limit || f64::from(peak) >= LOUD {
-                    self.muted |= match self.reach {
+        if self.on == OnBurst::Keep || place.sound {
+            return;
+        }
+        for (c, (&peak, limit)) in peaks.iter().zip(limits).enumerate() {
+            if f64::from(peak) > *limit || f64::from(peak) >= LOUD {
+                let falls = !self.muted
+                    & match self.reach {
                         Reach::Presentation => u16::MAX,
                         Reach::Channel => 1 << c,
                     };
+                for c in (0..16).filter(|c| falls & (1 << c) != 0) {
+                    (self.faded[c], self.from[c]) = (0, self.last[c]);
                 }
+                self.muted |= falls;
+                self.rising &= !falls;
             }
         }
-        if self.muted == 0 {
-            self.last = last;
-            return pcm;
+        if self.muted != 0 {
+            let told = place.muted.get_or_insert(Muted {
+                sample: unit.sample,
+                samples: 0,
+                channels: 0,
+            });
+            told.samples += pcm.len() as u64;
+            told.channels = (self.muted.count_ones()).min(channels as u32);
         }
-        let told = place.muted.get_or_insert(Muted {
-            sample: unit.sample,
-            samples: 0,
-            channels: 0,
-        });
-        told.samples += pcm.len() as u64;
-        told.channels = (self.muted.count_ones()).min(channels as u32);
+    }
+
+    /// `pcm` with the channels muted silent and those coming back rising,
+    /// over `n` samples each.
+    #[cold]
+    fn fade(&mut self, pcm: &[[i32; 16]], n: usize) -> &[[i32; 16]] {
         self.buf.clear();
         self.buf.extend_from_slice(pcm);
-        let falls = self.muted & !was;
-        for (i, row) in self.buf.iter_mut().enumerate() {
-            for (c, v) in row.iter_mut().enumerate() {
-                if falls & (1 << c) != 0 && i < n {
-                    *v = self.last[c] - raised(self.last[c], i, n);
-                } else if self.muted & (1 << c) != 0 {
-                    *v = 0;
+        let fading = self.muted | self.rising;
+        for c in (0..16).filter(|c| fading & (1 << c) != 0) {
+            let falls = self.muted & (1 << c) != 0;
+            for row in &mut self.buf {
+                let i = self.faded[c];
+                if falls {
+                    row[c] = if i < n {
+                        self.from[c] - raised(self.from[c], i, n)
+                    } else {
+                        0
+                    };
+                } else if i < n {
+                    row[c] = raised(row[c], i, n);
                 }
+                self.faded[c] += 1;
+            }
+            if !falls && self.faded[c] >= n {
+                self.rising &= !(1 << c);
             }
         }
-        self.last = last;
+        self.last = self.buf.last().copied().unwrap_or_default();
         &self.buf
     }
 
@@ -465,19 +549,19 @@ impl Guard {
         self.open.map(|(place, _)| place)
     }
 
-    fn remember(&mut self, pcm: &[[i32; 16]], channels: usize, last: [i32; 16], unit: Heard) {
-        self.last = last;
-        if unit.concealed {
-            return;
+    fn remember(&mut self, peaks: Peaks, samples: u32, rate: u32) {
+        let most = peaks.iter().copied().max().unwrap_or(0);
+        self.before.push_back((most, samples));
+        if self.reach == Reach::Channel {
+            self.each.push_back(peaks);
         }
-        let samples = pcm.len() as u32;
-        self.before.push_back((peaks(pcm, channels), samples));
         self.held += samples;
         while let Some(&(_, first)) = self.before.front()
-            && self.held - first >= unit.rate / 2
+            && self.held - first >= rate / 2
         {
             self.held -= first;
             self.before.pop_front();
+            self.each.pop_front();
         }
     }
 
@@ -489,15 +573,22 @@ impl Guard {
             return [LOUD; 16];
         }
         let mut most = [0; 16];
-        for (peaks, _) in &self.before {
+        if self.reach == Reach::Presentation {
+            most = [self.before.iter().map(|(peak, _)| *peak).max().unwrap_or(0); 16];
+        }
+        for peaks in &self.each {
             for (most, peak) in most.iter_mut().zip(peaks) {
                 *most = (*most).max(*peak);
             }
         }
-        if self.reach == Reach::Presentation {
-            most = [most.into_iter().max().unwrap_or(0); 16];
-        }
         most.map(|peak| f64::from(peak).max(FLOOR) * RISE)
+    }
+}
+
+/// Notes the stretch that is `open` in `list`, if one is.
+fn list_open(open: &mut Option<(Suspect, [f64; 16])>, list: &mut SuspectList) {
+    if let Some((place, _)) = open.take() {
+        list.push(place);
     }
 }
 
@@ -517,6 +608,7 @@ mod tests {
         guard: Guard,
         list: SuspectList,
         out: Vec<[i32; 16]>,
+        vouched: bool,
     }
 
     impl Run {
@@ -527,6 +619,7 @@ mod tests {
                 guard,
                 list: SuspectList::default(),
                 out: Vec::new(),
+                vouched: false,
             }
         }
 
@@ -542,6 +635,7 @@ mod tests {
                 byte_offset: 7,
                 sample: self.out.len() as u64,
                 rate: RATE,
+                sound: self.vouched,
             };
             let got = self.guard.take(pcm, 2, heard, &mut self.list);
             self.out.extend_from_slice(got);
@@ -600,6 +694,7 @@ mod tests {
                 samples: 2 * UNIT as u64,
                 channels: 2,
             }),
+            sound: false,
         };
         assert_eq!(run.list.kept(), [place]);
         assert_eq!(run.list.muted(), 2 * UNIT as u64);
@@ -654,8 +749,106 @@ mod tests {
         // nor does a programme of other channels
         let mut run = Run::new(OnBurst::Mute, Reach::Presentation);
         run.sound(100, 700);
-        run.guard.change();
+        run.guard.change(&mut run.list);
         assert!(!run.mutes(db(-1.5)));
+    }
+
+    #[test]
+    fn a_change_of_the_channels_ends_the_stretch_and_the_muting() {
+        for reach in [Reach::Channel, Reach::Presentation] {
+            let mut run = Run::new(OnBurst::Mute, reach);
+            run.sound(10_000, 2);
+            run.mutes(30_000);
+            assert_eq!(run.out[3 * UNIT - 1][..2], [0; 2]);
+            run.guard.change(&mut run.list);
+            assert_eq!((run.list.count(), run.guard.still_open()), (1, None));
+            run.guard.reach = reach;
+            run.sound(9_000, 1);
+            assert_eq!(run.out[3 * UNIT..], flat(9_000));
+            assert_eq!(run.list.count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_unit_without_samples_begins_a_stretch_and_ends_one() {
+        let mut run = Run::new(OnBurst::Mute, Reach::Presentation);
+        run.sound(10_000, 2);
+        run.unit(&[], true, true);
+        run.unit(&flat(30_000), false, true);
+        assert_eq!(run.out.last(), Some(&[0; 16]));
+        run.unit(&[], false, false);
+        assert_eq!((run.list.count(), run.list.muted()), (1, UNIT as u64));
+        run.sound(10_000, 1);
+        assert_eq!(run.out[3 * UNIT + 31..], flat(10_000)[31..]);
+        assert_eq!(run.list.count(), 1);
+    }
+
+    #[test]
+    fn a_fade_goes_on_over_units_shorter_than_it() {
+        let whole = |units: &[usize]| {
+            let mut run = Run::new(OnBurst::Mute, Reach::Presentation);
+            run.sound(10_000, 2);
+            for (n, suspect) in [(true, true), (false, false)] {
+                for (k, len) in units.iter().enumerate() {
+                    let value = if suspect { 30_000 } else { 9_000 };
+                    let first = n && k == 0;
+                    run.unit(&flat(value)[..*len], first, suspect);
+                }
+            }
+            run.out
+        };
+        let want = whole(&[UNIT]);
+        assert_eq!(whole(&[10, 10, 11, 9]), want);
+        assert_eq!(whole(&[1; UNIT]), want);
+        // the stretch ends while the sound still goes down: it comes back
+        // from where it is
+        let mut run = Run::new(OnBurst::Mute, Reach::Presentation);
+        run.sound(10_000, 2);
+        run.unit(&flat(30_000)[..12], true, true);
+        run.sound(10_000, 1);
+        let out: Vec<i32> = run.out[2 * UNIT..].iter().map(|row| row[0]).collect();
+        let (down, up) = out.split_at(12);
+        assert!(down.windows(2).all(|w| w[0] > w[1]), "{down:?}");
+        assert!(up[0] > down[11] && up[0] - down[11] < 700, "{out:?}");
+        assert_eq!((up[19], up[20]), (10_000, 10_000));
+    }
+
+    #[test]
+    fn a_burst_after_silence_fades_down_from_it() {
+        let mut run = Run::new(OnBurst::Mute, Reach::Presentation);
+        run.sound(10_000, 2);
+        run.guard.silence();
+        assert!(run.mutes(30_000));
+        assert_eq!(run.out[2 * UNIT..], flat(0));
+    }
+
+    #[test]
+    fn what_is_vouched_for_is_told_and_written_as_it_is() {
+        let mut run = Run::new(OnBurst::Mute, Reach::Presentation);
+        run.sound(10_000, 1);
+        run.vouched = true;
+        run.unit(&flat(i32::MAX), true, true);
+        run.unit(&flat(200_000), false, true);
+        run.vouched = false;
+        run.sound(10_000, 1);
+        assert_eq!(run.out[UNIT..2 * UNIT], flat(i32::MAX));
+        assert_eq!(run.out[2 * UNIT..3 * UNIT], flat(200_000));
+        assert_eq!(run.out[3 * UNIT..], flat(10_000));
+        assert!(run.list.is_sound());
+        let place = run.list.kept()[0];
+        assert_eq!((place.sound, place.muted), (true, None));
+        assert_eq!(place.to_json()["sound"], true);
+        assert_eq!(
+            place.to_string(),
+            "access units seem to be missing right before byte 7 (output sample 40); the 80 \
+             samples from there to the next restart header are sound: the lossless check of that \
+             header holds over them, decoded peak +48.2 dBFS"
+        );
+        // it is held to as what came before it is, and one that is not
+        // vouched for leaves the output in doubt
+        assert!(!run.mutes(db(-1.5)));
+        run.sound(1, 1);
+        assert!(!run.list.is_sound());
     }
 
     #[test]
@@ -692,8 +885,6 @@ mod tests {
         run.unit(&flat(18_000), true, true);
         run.unit(&flat(30_000), true, true);
         run.unit(&flat(5), true, true);
-        // a repeated unit that is dropped has no samples, and ends nothing
-        run.unit(&[], false, false);
         run.unit(&flat(5), false, true);
         let open = run.guard.still_open().unwrap();
         assert_eq!((open.samples, open.muted.unwrap().samples), (80, 80));
@@ -731,6 +922,7 @@ mod tests {
                 samples: 3,
                 peak: Some(8_388_608),
                 muted,
+                sound: false,
             });
         }
         let json = list.to_json();
@@ -795,6 +987,22 @@ mod tests {
             .collect();
         assert_eq!(told, [(1, 120), (4, 40)]);
         assert_eq!(list.kept()[0].sample, Some(10));
+        // another configuration may not have the substreams waited for
+        places.close();
+        places.take(false, 0b01, 0b01, at(5), 40);
+        places.take(true, 0, 0b01, at(6), 40);
+        places.take(false, 0b01, 0b01, at(7), 40);
+        assert_eq!(
+            places.end().kept()[1..],
+            [
+                list.kept()[1],
+                Suspect {
+                    byte_offset: 6,
+                    sample: Some(60),
+                    ..list.kept()[1]
+                }
+            ]
+        );
         assert_eq!(
             list.kept()[0].to_json(),
             json!({"byte_offset": 1, "sample": 10, "samples": 120})

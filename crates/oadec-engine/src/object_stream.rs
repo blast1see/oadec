@@ -1,5 +1,9 @@
 //! Experimental, may change. Read one TrueHD Atmos or E-AC-3 JOC programme
 //! as borrowed, interleaved object PCM and typed Object Audio Metadata.
+//!
+//! The samples are those that were decoded: a burst after missing access
+//! units of a TrueHD stream is not muted here, as [`crate::burst`] does in a
+//! decode to files.
 
 use std::io::{self, Read};
 

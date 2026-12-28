@@ -46,6 +46,8 @@ use std::thread::JoinHandle;
 use anyhow::Result;
 use oadec_truehd::{Decoder, MajorSync, Section, Unit};
 
+use crate::vouch::Lookout;
+
 #[cfg(test)]
 use tests::RunReceiver as Receiver;
 
@@ -451,28 +453,44 @@ impl Sections {
 /// Has `walk` walk a stream for a decode on the threads of `sections`, or on
 /// the calling one alone where that is `None`: what `walk` is given takes
 /// every unit it comes to, and `on_unit` is told the same units in the same
-/// order, some of them later. The units before an error of the walk are told
-/// before the error is given, as they are without threads.
+/// order, some of them later, those `lookout` holds back among them. The
+/// units before an error of the walk are told before the error is given, as
+/// they are without threads.
 pub(crate) fn walk<T>(
-    sections: Option<Sections>,
+    mut lookout: Lookout,
+    mut sections: Option<Sections>,
     mut on_unit: impl FnMut(&Unit) -> Result<()>,
     walk: impl FnOnce(&mut dyn FnMut(Cow<'_, Unit>) -> Result<()>) -> Result<T>,
 ) -> Result<T> {
-    let Some(mut sections) = sections else {
-        return walk(&mut |unit| on_unit(&unit));
-    };
-    let mut refused = false;
-    let walked = walk(&mut |unit| {
+    let refused = Cell::new(false);
+    let mut hand = |unit: Cow<'_, Unit>| {
+        let Some(sections) = &mut sections else {
+            return on_unit(&unit).inspect_err(|_| refused.set(true));
+        };
         sections.push(unit.into_owned());
         while let Some(unit) = sections.next() {
-            on_unit(&unit).inspect_err(|_| refused = true)?;
+            on_unit(&unit).inspect_err(|_| refused.set(true))?;
+        }
+        Ok(())
+    };
+    let walked = walk(&mut |unit| {
+        let mut next = lookout.take(unit);
+        while let Some(unit) = next {
+            hand(unit)?;
+            next = lookout.next().map(Cow::Owned);
         }
         Ok(())
     });
-    if !refused {
-        while let Some(unit) = sections.next_of_all() {
-            on_unit(&unit)?;
-        }
+    lookout.end();
+    while !refused.get()
+        && let Some(unit) = lookout.next()
+    {
+        hand(Cow::Owned(unit))?;
+    }
+    while !refused.get()
+        && let Some(unit) = sections.as_mut().and_then(Sections::next_of_all)
+    {
+        on_unit(&unit)?;
     }
     walked
 }
@@ -1318,6 +1336,7 @@ mod tests {
         let walked = |threads: usize, refused: Option<u64>, broken: Option<u64>| {
             let mut told = Vec::new();
             let ended = walk(
+                Lookout::default(),
                 Sections::reading_with(threads, 3, no_section),
                 |unit| {
                     anyhow::ensure!(refused != Some(unit.offset), "refused");
@@ -1354,6 +1373,7 @@ mod tests {
         }
         let panics = catch_unwind(|| {
             walk(
+                Lookout::default(),
                 Sections::reading_with(3, 3, no_section),
                 |unit| {
                     assert!(unit.offset < 300, "the decode panics");

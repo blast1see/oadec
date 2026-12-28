@@ -459,9 +459,6 @@ pub struct Scan {
     /// no restart header, and what rests on them.
     #[serde(skip)]
     pub(crate) suspect: crate::burst::Places,
-    /// The unit before could not be read: the clock says nothing of the next.
-    #[serde(skip)]
-    unread_before: bool,
     pub timing_stats: TimingStats,
     pub crc_present_units: [u64; 4],
     pub drc_updates: [u64; 4],
@@ -768,7 +765,6 @@ impl Scan {
             unread_units: 0,
             missing: crate::missing::MissingList::default(),
             suspect: crate::burst::Places::default(),
-            unread_before: false,
             timing_stats: TimingStats::default(),
             crc_present_units: [0; 4],
             drc_updates: [0; 4],
@@ -914,7 +910,9 @@ impl Scan {
                 if self.timing.is_some() {
                     self.unread_units = self.unread_units.wrapping_add(1);
                 }
-                self.unread_before = true;
+                if let Some(model) = &mut self.timing {
+                    model.pass_unread_unit();
+                }
                 self.suspect
                     .pass(self.config.as_ref().map_or(0, |c| c.samples_per_au as u64));
                 if index > 0 && unit.gap_before.is_some() {
@@ -1245,6 +1243,10 @@ impl Scan {
             if let Some(parser) = &mut self.parser {
                 parser.set_channel_meaning(ms);
             }
+            let was = self.config.as_ref();
+            if was.is_some_and(|was| was.incompatible_with(&config).is_some()) {
+                self.suspect.close();
+            }
             let timing = StreamTiming::new(ms, &config);
             match &mut self.timing {
                 Some(model)
@@ -1266,9 +1268,8 @@ impl Scan {
         self.output_delta = None;
         if let Some(model) = &mut self.timing {
             model.begin_unit(au.header.input_timing, u32::from(au.header.length_words));
-            let unread = std::mem::take(&mut self.unread_before);
             self.suspect.take(
-                !unread && model.late_arrival().is_some(),
+                model.late_arrival().is_some(),
                 crate::burst::restarts_of(&au),
                 !(u8::MAX << au.directory.len()),
                 (unit.offset, None),

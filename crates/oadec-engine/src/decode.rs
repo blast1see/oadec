@@ -23,6 +23,7 @@ use crate::missing::{self, MissingList};
 use crate::output::carrying;
 use crate::source::Source;
 use crate::threads::{self, Ahead, Sections};
+use crate::vouch::{Lookout, Vouched};
 
 /// Output container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +249,9 @@ pub struct Shaper {
     units_seen: u64,
     /// Finds what follows access units that are missing, and mutes it.
     guard: Guard,
+    /// The unit is of a stretch whose lossless check holds
+    /// ([`Vouched::holds`]).
+    pub(crate) sound: bool,
 }
 
 impl Shaper {
@@ -272,6 +276,7 @@ impl Shaper {
             bytes_seen: 0,
             units_seen: 0,
             guard: Guard::new(OnBurst::Keep),
+            sound: false,
         }
     }
 
@@ -419,12 +424,16 @@ impl Shaper {
             lost_before: decoded.lost_before,
             suspect: decoded.suspect,
             concealed: decoded.concealed,
+            sound: self.sound,
             byte_offset: unit.offset,
             sample: self.position + lead_silence as u64,
             rate: sampling_frequency,
         };
         if changed {
-            self.guard.change();
+            self.guard.change(&mut self.concealment.suspect);
+        }
+        if lead_silence > 0 {
+            self.guard.silence();
         }
         self.guard.reach = Reach::of(decoded.channels, self.labels.len());
         let suspect = &mut self.concealment.suspect;
@@ -500,6 +509,9 @@ pub struct Session {
     /// What is read of the units to come, in a decode on threads
     /// ([`crate::threads`]).
     ahead: Option<Ahead>,
+    /// What is known of the stretches after a late unit, where the units
+    /// come by a [`Lookout`].
+    pub(crate) vouched: Option<Vouched>,
 }
 
 /// The substream whose matrices make presentation `p` of `config`: the
@@ -548,6 +560,7 @@ impl Session {
             sync: None,
             gone: false,
             ahead: None,
+            vouched: None,
         }
     }
 
@@ -750,6 +763,10 @@ impl Session {
             ahead.idle(false);
             ahead.give(decoder, unit);
         }
+        self.shaper.sound = match &mut self.vouched {
+            Some(vouched) => vouched.holds(unit.offset, || decoder.clone()),
+            None => false,
+        };
         let index = decoder.stats().units;
         let samples_per_unit = u32::from(decoder.config().samples_per_au);
         let source = decoder.source_presentation();
@@ -1778,6 +1795,7 @@ impl Delivery {
                 return match ConfigStop::from_error(&e, index, unit.offset) {
                     Some(stop) if self.output_started => {
                         self.stopped = Some(stop);
+                        self.session.vouched = None;
                         Ok(Taken::Stopped)
                     }
                     _ => Err(e),
@@ -1904,7 +1922,10 @@ pub fn decode(
     if let Some(sections) = &sections {
         delivery.session.take_from(sections.ahead());
     }
+    let mut lookout = Lookout::default();
+    delivery.session.vouched = Some(lookout.vouched());
     let pass = threads::walk(
+        lookout,
         sections,
         |unit| delivery.take(unit, sink, remarks).map(|_| ()),
         |each| input::for_each_unit(source, |unit| each(Cow::Owned(unit))),
@@ -2071,7 +2092,10 @@ pub fn run_every(
             );
         }
     };
-    let pass = input::for_each_unit(source, |unit| {
+    let mut lookout = Lookout::default();
+    // of each of `every`
+    let mut vouched = Vec::from_iter((0..4).map(|_| lookout.vouched()));
+    let on_unit = |unit: &Unit| {
         if decoder.is_none() {
             let (au, _) = AccessUnit::parse(&unit.bytes, None)?;
             let Some(ms) = au.major_sync else {
@@ -2081,6 +2105,7 @@ pub fn run_every(
             let carried: Vec<usize> = (0..oadec_truehd::MAX_PRESENTATIONS)
                 .filter(|&p| config.presentations.is_carried(p))
                 .collect();
+            vouched.truncate(carried.len());
             let mut made = oadec_truehd::MultiDecoder::new(&ms, &carried)?;
             made.keep_duplicates(keep_duplicates);
             for &p in &carried {
@@ -2126,6 +2151,10 @@ pub fn run_every(
             .iter()
             .map(|w| multi.stats(w.presentation).map_or(0, |s| s.units))
             .collect();
+        for (w, vouched) in every.iter_mut().zip(&mut vouched) {
+            let one = || (multi.clone(), w.presentation);
+            w.shaper.sound = vouched.holds(unit.offset, one);
+        }
         let decoded = match multi.decode_concealing(&unit.bytes) {
             Ok(decoded) => decoded,
             Err(e) => {
@@ -2173,7 +2202,7 @@ pub fn run_every(
                 continue;
             };
             let Some(frame) = w.shaper.shape(
-                &unit,
+                unit,
                 index,
                 *samples_per_unit,
                 decoded,
@@ -2208,6 +2237,9 @@ pub fn run_every(
             w.shaper.clipped += clipped;
         }
         Ok(())
+    };
+    let pass = threads::walk(lookout, None, on_unit, |each| {
+        input::for_each_unit(source, |unit| each(Cow::Owned(unit)))
     });
     let pass = match pass {
         Ok(pass) => pass,
@@ -2299,6 +2331,56 @@ pub fn run_every(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A gap filled with silence before a repeated unit, which writes no
+    /// samples of its own: what fades down after it does so from silence.
+    #[test]
+    fn a_burst_after_a_filled_gap_fades_down_from_silence() {
+        let mut shaper = Shaper::new(Order::Stream, OnError::Conceal);
+        shaper.on_burst(OnBurst::Mute);
+        shaper.sampling_frequency = 48_000;
+        let mut unit = Unit {
+            offset: 0,
+            bytes: vec![0; 100],
+            has_major_sync: false,
+            resynced: false,
+            gap_before: None,
+        };
+        let sound = [[1_000; 16]; 40];
+        let burst = [[8_000_000; 16]; 40];
+        let decoded = oadec_truehd::Decoded {
+            pcm: &sound,
+            channels: 2,
+            duplicate: false,
+            concealed: false,
+            output_delta: Some(0),
+            branch: None,
+            lost_before: false,
+            suspect: false,
+        };
+        shaper.shape(&unit, 0, 40, decoded, None, false).unwrap();
+        unit.gap_before = Some(oadec_truehd::Gap {
+            bytes: 100,
+            ..oadec_truehd::Gap::default()
+        });
+        let repeated = oadec_truehd::Decoded {
+            duplicate: true,
+            output_delta: Some(40),
+            ..decoded
+        };
+        let frame = shaper.shape(&unit, 1, 40, repeated, None, false).unwrap();
+        assert_eq!((frame.lead_silence, frame.pcm.len()), (40, 0));
+        unit.gap_before = None;
+        let lost = oadec_truehd::Decoded {
+            pcm: &burst,
+            output_delta: None,
+            lost_before: true,
+            suspect: true,
+            ..decoded
+        };
+        let frame = shaper.shape(&unit, 2, 40, lost, None, false).unwrap();
+        assert!(frame.pcm.iter().all(|row| row[..2] == [0; 2]));
+    }
 
     #[cfg(windows)]
     #[test]

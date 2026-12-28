@@ -543,6 +543,11 @@ so that other threads can read it ahead ([`truehd.md`](truehd.md#a-decode-on-thr
 A queue that stays empty for 20 milliseconds is one the decode waits on: what
 was gathered is then decoded as it would be without the option, and goes out.
 
+In a TrueHD stream the units from one that arrives late to the next restart
+header, 128 at the most, wait for that header
+([`truehd.md`](truehd.md#after-a-loss)). `flush` does not hurry them, as what
+is told does not depend on it; nothing waits elsewhere.
+
 An AC-3 or E-AC-3 stream is checked by the pass that decodes it, as a decode
 of a file has always been. Its syncframes are cut from the bytes as the reader
 of a file cuts them, the reads of four megabytes it would make included, so
@@ -800,6 +805,8 @@ carry. The object stream starts at sample zero. The auditor
 checks that origin against the output timestamps and against FFOA or the
 BWF time reference when present. A TrueHD stream whose decode fills a timing
 gap with silence always differs, since the reader adds no samples for the gap.
+The reader mutes nothing either: decode a TrueHD stream that lost access units
+with `--on-burst keep` to compare it.
 A gap the decode [leaves as it is](truehd.md#damaged-access-units)
 makes no such difference.
 

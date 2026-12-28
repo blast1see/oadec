@@ -33,6 +33,7 @@ use crate::integrity::{Reason, Verdict, WrittenOutput};
 use crate::render::{Level, RenderTiming};
 use crate::source::Source;
 use crate::threads::Sections;
+use crate::vouch::Lookout;
 
 #[path = "damf_clock.rs"]
 mod clock;
@@ -2595,6 +2596,8 @@ pub fn write(
     if let Some(sections) = &sections {
         session.take_from(sections.ahead());
     }
+    let mut lookout = Lookout::default();
+    session.vouched = Some(lookout.vouched());
     let mut timeline = Timeline::new(opts.all_events);
     let player_timing = opts
         .render
@@ -3057,6 +3060,7 @@ pub fn write(
                 .map_err(|e| crate::pipeline::read_error(source.name(), e))?
                 .framed_as(crate::pipeline::Codec::TrueHd);
             let end = crate::threads::walk(
+                lookout,
                 sections,
                 |unit| feed.take(unit, &mut on_unit),
                 |each| {
@@ -3080,6 +3084,7 @@ pub fn write(
         run()
     } else {
         crate::threads::walk(
+            lookout,
             sections,
             |unit| feed.take(unit, &mut on_unit),
             |each| input::for_each_unit(source, |unit| each(Cow::Owned(unit))),

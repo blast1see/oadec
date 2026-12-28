@@ -394,6 +394,14 @@ impl TimingModel {
         jumped
     }
 
+    /// An access unit that cannot be read comes here and is not given: when
+    /// the one after it arrives is no evidence of a loss, and how late the
+    /// one before it was says nothing any more.
+    pub fn pass_unread_unit(&mut self) {
+        self.behind = 0;
+        self.prev_unread = true;
+    }
+
     /// The samples by which the access unit being read began to arrive too
     /// late to be the one after the unit before it. A unit begins to arrive
     /// no later than the longer of an access unit's samples and the time the
@@ -744,6 +752,40 @@ mod tests {
             assert_eq!(late(latest + 9), Some(9), "{words} words");
             // the clock counts modulo 65 536: one that goes back is late
             assert_eq!(late(65_000), Some(65_000 - u32::from(latest)));
+        }
+    }
+
+    #[test]
+    fn a_fifth_of_a_unit_is_allowed_at_every_rate() {
+        for samples in [40u16, 80, 160] {
+            let config = StreamTiming {
+                samples_per_au: samples.into(),
+                sampling_frequency: 1_200 * u32::from(samples),
+                ..cfg()
+            };
+            for (late, told) in [(samples / 5, false), (samples / 5 + 1, true)] {
+                let mut m = TimingModel::new(config);
+                m.begin_unit(0, 1);
+                m.end_unit();
+                m.begin_unit(samples + late, 1);
+                let want = told.then_some(u32::from(late));
+                assert_eq!(m.late_arrival(), want, "{samples}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_unit_passed_over_is_no_evidence_either() {
+        let mut m = TimingModel::new(cfg());
+        run_continuous(&mut m, 0, 40, 8);
+        m.begin_unit(326, 1);
+        m.end_unit();
+        m.pass_unread_unit();
+        // the units after it, and how late the one before it was is forgotten
+        for (at, late) in [(410, None), (459, Some(9))] {
+            m.begin_unit(at, 1);
+            assert_eq!(m.late_arrival(), late, "{at}");
+            m.end_unit();
         }
     }
 

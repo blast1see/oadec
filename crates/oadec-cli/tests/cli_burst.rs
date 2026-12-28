@@ -61,6 +61,26 @@ fn without(lost: usize) -> (Vec<u8>, usize) {
     (stream, starts[lost])
 }
 
+/// The access units of `stream`.
+fn units_of(stream: &[u8]) -> Vec<Vec<u8>> {
+    let starts = starts(stream);
+    let units = starts.windows(2).map(|at| stream[at[0]..at[1]].to_vec());
+    units.collect()
+}
+
+/// Writes `stream` to `name` in `dir` and gives its path.
+fn written(dir: &Path, name: &str, stream: &[u8]) -> String {
+    let path = dir.join(name);
+    std::fs::write(&path, stream).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+/// Has `unit` begin to arrive `samples` after `before` does.
+fn arrives(unit: &mut [u8], before: &[u8], samples: u16) {
+    let at = u16::from_be_bytes([before[2], before[3]]).wrapping_add(samples);
+    mended(unit, |unit| unit[2..4].copy_from_slice(&at.to_be_bytes()));
+}
+
 /// `value`, held to the schema `root`.
 fn held(root: &str, value: &Value) {
     let root: Value = serde_json::from_str(root).unwrap();
@@ -307,11 +327,7 @@ fn mended(unit: &mut [u8], change: impl FnOnce(&mut [u8])) {
 fn every_way_finds_the_same_places() {
     let dir = temp("ways");
     let scene = std::fs::read(SCENE).unwrap();
-    let starts = starts(&scene);
-    let units: Vec<Vec<u8>> = starts
-        .windows(2)
-        .map(|at| scene[at[0]..at[1]].to_vec())
-        .collect();
+    let units = units_of(&scene);
     let is_restart = |unit: &&Vec<u8>| unit[4..8] == [0xf8, 0x72, 0x6f, 0xba];
     let restart = 1 + units[1..].iter().position(|u| is_restart(&u)).unwrap();
     let next = restart
@@ -340,6 +356,18 @@ fn every_way_finds_the_same_places() {
     assert!(!au.directory[0].restart_nonexistent && au.directory.iter().all(|e| !e.extra_word));
     mended(&mut denied[restart], |unit| unit[directory] ^= 0x40);
 
+    // how late the unit before an unread one came says nothing after it
+    let mut behind = units.clone();
+    mended(&mut behind[11], |unit| {
+        (unit[4], unit[5]) = (unit[4] | 0x0f, 0xff)
+    });
+    let ten = units[10].clone();
+    arrives(&mut behind[11], &ten, 40);
+    arrives(&mut behind[12], &ten, 46);
+    for k in 13..behind.len() {
+        arrives(&mut behind[k], &units[k], u16::MAX - 23);
+    }
+
     let rest = ((restart - 15) * 40) as u64;
     for (name, units, want) in [
         ("restart", lost(&units, restart - 1), None),
@@ -348,6 +376,7 @@ fn every_way_finds_the_same_places() {
         ("end", lost(&units[..restart], 14), Some(rest)),
         ("unread", lost(&unread, 14), Some(rest)),
         ("astray", astray, None),
+        ("behind", behind[..restart].to_vec(), Some(rest + 80)),
         (
             "denied",
             lost(&denied, 14),
@@ -486,5 +515,202 @@ fn on_burst_is_refused_where_it_could_change_nothing() {
         );
     }
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A stretch ends with the configuration it is in, muted or not: what comes
+/// after a change is written as it is, and none of it is in the stretch.
+#[test]
+fn a_change_of_configuration_ends_the_stretch() {
+    let dir = temp("split");
+    let scene = units_of(&std::fs::read(SCENE).unwrap());
+    let other = std::fs::read("tests/fixtures/truehd-51-88k.thd").unwrap();
+    let mut first = scene[..123].to_vec();
+    first.remove(14);
+    let first = first.concat();
+    let two = written(&dir, "two.mlp", &[&first[..], &other].concat());
+    let again = scene[513..634].concat();
+    let three = written(&dir, "three.mlp", &[&first[..], &other, &again].concat());
+    let rest = (122 - 14) * 40;
+    for (name, path, options, files, muted) in [
+        ("channels", &two, &["-p", "2", "--format", "pcm"][..], 2, 0),
+        ("objects", &three, &["--format", "damf"], 6, 4),
+    ] {
+        let of = |tag: &str, more: &[&str]| {
+            let options = [options, &["--on-layout-change", "split"], more].concat();
+            decode(&dir, &format!("{name}-{tag}"), path, None, &options)
+        };
+        let (ran, report, mute) = of("mute", &[]);
+        assert_eq!(ran.status.code(), Some(7), "{name}: {}", stderr(&ran));
+        let suspect = &report["delivery"]["suspect"];
+        assert_eq!(
+            (&suspect["count"], &suspect["places"][0]["samples"]),
+            (&1.into(), &rest.into())
+        );
+        let (_, _, keep) = of("keep", &["--on-burst", "keep"]);
+        assert_eq!(mute.len(), keep.len());
+        // the names of the second set come first where they have an ending:
+        // out.002.atmos and its sidecars, out.atmos and its
+        let differ: Vec<_> = (0..mute.len()).filter(|&k| mute[k] != keep[k]).collect();
+        assert_eq!((mute.len(), differ), (files, vec![muted]), "{name}");
+    }
+    let options = [
+        "--format",
+        "damf",
+        "--metadata-only",
+        "--on-layout-change",
+        "split",
+    ];
+    let (_, report, _) = decode(&dir, "headers", &three, None, &options);
+    let alone = &report["delivery"]["suspect"];
+    let checked = oadec(&["verify", &two, "--json"], None).stdout;
+    let checked: Value = serde_json::from_slice(&checked).unwrap();
+    for found in [alone, &checked["suspect"]] {
+        assert_eq!(
+            (&found["count"], &found["places"][0]["samples"]),
+            (&1.into(), &rest.into())
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The outputs every way of decoding has a hand in.
+const WAYS: [&[&str]; 9] = [
+    &["--format", "pcm"],
+    &["--format", "pcm", "--threads", "3"],
+    &["--format", "pcm", "-p", "3", "--on-error", "stop"],
+    &["--format", "wav", "--split-mono", "--fill-missing"],
+    &["--format", "pcm", "--on-layout-change", "split"],
+    &["--format", "pcm", "--render", "7.1.4", "--threads", "3"],
+    &["--format", "damf"],
+    &[
+        "--format",
+        "damf",
+        "--threads",
+        "3",
+        "--on-layout-change",
+        "split",
+    ],
+    &["--format", "adm"],
+];
+
+/// An encoder may let its buffer run empty in one step, which arrives as
+/// late as a unit after missing ones does. The check word of the next
+/// restart header then holds, and the sound is written as it is.
+#[test]
+fn sound_the_check_word_vouches_for_is_not_muted() {
+    let dir = temp("vouched");
+    let scene = std::fs::read(SCENE).unwrap();
+    let mut units = units_of(&scene);
+    let byte = units[..543].concat().len();
+    for k in 534..543 {
+        let before = units[k - 1].clone();
+        arrives(&mut units[k], &before, 39);
+    }
+    let late = units.concat();
+    assert_eq!(late.len(), scene.len());
+    let path = written(&dir, "late.mlp", &late);
+    for (n, options) in WAYS.iter().enumerate() {
+        let (_, _, want) = decode(&dir, &format!("sound{n}"), SCENE, None, options);
+        for (tag, path, stdin) in [
+            ("file", path.as_str(), None),
+            ("pipe", "-", Some(&late[..])),
+        ] {
+            let (ran, report, got) = decode(&dir, &format!("{tag}{n}"), path, stdin, options);
+            assert_eq!(ran.status.code(), Some(0), "{options:?}: {}", stderr(&ran));
+            assert!(got == want, "{options:?} {tag}");
+            let delivery = &report["delivery"];
+            assert_eq!(delivery["status"], "complete", "{options:?}: {delivery}");
+            assert_eq!(delivery["length"]["exact"], true);
+            let place = &delivery["suspect"]["places"][0];
+            assert_eq!(
+                (&place["byte_offset"], &place["sound"]),
+                (&byte.into(), &true.into())
+            );
+            assert!(place["muted"].is_null());
+        }
+    }
+    // samples that are others, with every clock in its place, are not
+    // vouched for
+    let mut other = units.clone();
+    other[560] = units[561].clone();
+    let before = units[559].clone();
+    arrives(&mut other[560], &before, 40);
+    let other = written(&dir, "other.mlp", &other.concat());
+    let (_, report, _) = decode(&dir, "other", &other, None, WAYS[0]);
+    let delivery = &report["delivery"];
+    assert_eq!(delivery["status"], "damaged");
+    assert!(delivery["suspect"]["places"][0].get("sound").is_none());
+
+    // a place before the start of the decode is none of it
+    for k in 100..109 {
+        let before = units[k - 1].clone();
+        arrives(&mut units[k], &before, 39);
+    }
+    let twice = written(&dir, "twice.mlp", &units.concat());
+    let options = ["--format", "pcm", "--start", "0.3", "-p", "3"];
+    let (_, _, want) = decode(&dir, "start-sound", SCENE, None, &options);
+    let (_, report, got) = decode(&dir, "start", &twice, None, &options);
+    assert!(got == want);
+    let suspect = &report["delivery"]["suspect"];
+    assert_eq!(
+        (&suspect["count"], &suspect["places"][0]["sound"]),
+        (&1.into(), &true.into())
+    );
+    let (_, report, _) = decode(&dir, "twice", &twice, None, &["--format", "pcm"]);
+    assert_eq!(report["delivery"]["suspect"]["count"], 2);
+    assert_eq!(report["delivery"]["status"], "complete");
+
+    let every = |tag: &str, path: &str| {
+        let into = dir.join(tag);
+        std::fs::create_dir(&into).unwrap();
+        let target = into.join("all.pcm");
+        let args = [
+            "decode",
+            path,
+            "-p",
+            "all",
+            "--format",
+            "pcm",
+            "-o",
+            target.to_str().unwrap(),
+        ];
+        let out = oadec(&args, None);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let read = |p| std::fs::read(into.join(format!("all.p{p}.pcm"))).unwrap();
+        (stderr(&out), [0, 1, 2, 3].map(read))
+    };
+    let (said, got) = every("every", &path);
+    assert!(got == every("every-sound", SCENE).1);
+    assert!(
+        said.contains("the lossless check of that header holds over them"),
+        "{said}"
+    );
+    assert!(!said.contains("may be wrong"), "{said}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What is muted is the same whatever the way: a pipe, threads, a mono file
+/// a channel, `--on-error stop`.
+#[test]
+fn every_way_mutes_the_same() {
+    let dir = temp("same");
+    let (stream, byte) = without(14);
+    let path = written(&dir, "cut.mlp", &stream);
+    for (n, options) in WAYS.iter().enumerate() {
+        let (ran, report, want) = decode(&dir, &format!("file{n}"), &path, None, options);
+        assert_eq!(ran.status.code(), Some(7), "{options:?}: {}", stderr(&ran));
+        let place = &report["delivery"]["suspect"]["places"][0];
+        assert_eq!(place["byte_offset"], byte);
+        assert!(place["muted"].is_object() && place.get("sound").is_none());
+        let threads: Vec<&str> = [options, &["--threads", "4"][..]].concat();
+        let threads = if options.contains(&"--threads") {
+            options.to_vec()
+        } else {
+            threads
+        };
+        let (_, _, piped) = decode(&dir, &format!("pipe{n}"), "-", Some(&stream), &threads);
+        assert!(piped == want, "{options:?}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
