@@ -16,7 +16,7 @@ use oadec_eac3::{
     frame::crc_ok,
 };
 use oadec_emdf::container::{self, ContainerError, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
-use oadec_emdf::joc::{Joc, JocError, Slope, SparseReading};
+use oadec_emdf::joc::{Joc, JocError, JocHeader, Slope, SparseReading};
 use oadec_emdf::oamd::Oamd;
 use serde_json::{Value, json};
 
@@ -1202,6 +1202,8 @@ struct EmdfStats {
     /// scanned says of its own.
     joc_part: JocPart,
     joc_here: JocSeen,
+    /// A payload of that frame said its number.
+    joc_counted: bool,
     /// The frame being scanned is of the channels alone.
     channels_alone: bool,
     /// What the last frame scanned changed of the objects.
@@ -1427,26 +1429,41 @@ impl EmdfStats {
         diag: &mut Diag,
     ) {
         let declares_joc = seen.declares;
+        if seen.sound && declares_joc && !self.declares_joc && !self.joc_part.began() {
+            self.forget_the_channels_before();
+        }
         // where the objects have ended a frame owes no container
         self.channels_alone = seen.sound
-            && self.joc_part.ends_at(declares_joc, seen.dependent)
+            && self.joc_part.ends_at(&seen)
             && joc_place_at_a_glance(skip_fields).0.payloads == 0;
         let carries_emdf = declares_joc || self.declares_joc && !self.channels_alone;
         self.joc_here = seen;
+        self.joc_counted = false;
         let lost_containers = self.container_errors;
         self.scan(frame_index, skip_fields, carries_emdf, diag);
         self.declares_joc |= declares_joc;
         self.follow_joc(frame_index, self.container_errors > lost_containers, diag);
     }
 
+    /// The stream declares JOC from here on: the frames before were channels
+    /// alone, and owed no container, unless one opened in them.
+    fn forget_the_channels_before(&mut self) {
+        if self.containers == 0 {
+            self.container_errors = self.held_frames.count;
+            self.missing_frames = Frames::default();
+            self.first_missing = None;
+        }
+    }
+
     /// What the payload of the frame just scanned, or the want of one, says of
     /// the objects.
     fn follow_joc(&mut self, frame_index: u64, lost_container: bool, diag: &mut Diag) {
         let at = frame_at(frame_index);
-        let seen = self.joc_here;
+        let seen = std::mem::take(&mut self.joc_here);
+        let undeclared = seen.payload && seen.sound && !seen.declares;
         let (group, change) = self.joc_part.take(seen);
         self.joc_change = change;
-        if seen.payload && seen.sound && !seen.declares {
+        if undeclared {
             self.joc_undeclared += 1;
             let message = "a JOC payload and no JOC extension in addbsi";
             diag.add(RuleId::JocUndeclared, at, 1, || message.to_string());
@@ -1470,7 +1487,7 @@ impl EmdfStats {
         // a payload that is not there, or is not read, had its number
         self.joc_seq_last = match group {
             JocGroup::Channels => None,
-            _ if seen.shape.is_none() => self.joc_seq_last.map(Joc::seq_count_after),
+            _ if !self.joc_counted => self.joc_seq_last.map(Joc::seq_count_after),
             _ => self.joc_seq_last,
         };
     }
@@ -1628,6 +1645,7 @@ impl EmdfStats {
                                     let fits = j.size_ok(p.data.len());
                                     if fits && first {
                                         self.joc_here.shape = Some(j.header().into());
+                                        self.joc_here.used = true;
                                     }
                                     if !fits {
                                         self.joc_size_mismatch += 1;
@@ -1697,6 +1715,7 @@ impl EmdfStats {
                                     }
                                     if fits {
                                         self.joc_seq_last = Some(j.seq_count);
+                                        self.joc_counted = true;
                                         self.joc_seq_group.add(j.seq_count);
                                     }
                                     for o in &j.objects {
@@ -1757,6 +1776,12 @@ impl EmdfStats {
                                 }
                                 Err(JocError::ExtConfig(ext)) => {
                                     self.joc_reserved_ext += 1;
+                                    if first {
+                                        // read through and refused: the
+                                        // header is intact
+                                        self.joc_here.shape =
+                                            JocHeader::parse(&p.data).ok().map(Into::into);
+                                    }
                                     diag.add(RuleId::JocReservedExtConfig, at, 1, || {
                                         format!("joc_ext_config_idx {ext} is reserved")
                                     });
@@ -4102,8 +4127,10 @@ fn account(
             p.metadata_bsi = Some(carrier.bsi.clone());
         }
     }
+    // of this frame: one without the metadata has nothing to be held to
+    let total = p.emdf.oamd_total.take();
     if let Some((true, complexity)) = extension
-        && let Some(total) = p.emdf.oamd_total
+        && let Some(total) = total
         && let Some(problem) = complexity_problem(complexity, total)
     {
         p.complexity_mismatches += 1;

@@ -103,6 +103,9 @@ pub(crate) struct Asked {
     /// The fill `--aht-coupling-fill` names, where it is given: what the
     /// decode takes is in `pcm`, and only a fill that is named is said.
     pub fill_given: Option<oadec_eac3::frame::AhtCouplingFill>,
+    /// What `--threads` names, where it is given and changes nothing: it is
+    /// said once the stream is known to be one of the AC-3 family.
+    pub threads_given: Option<usize>,
     /// Programmes or presentations.
     pub every: Every,
     /// The report as JSON on standard output, instead of the summaries in
@@ -223,6 +226,7 @@ impl EverySink for Members<'_> {
         if let StreamEvent::Opened { format, .. } = event
             && let Some((fill, dither)) = self.aht_coupling_fill.take()
         {
+            crate::args::say_threads_do_nothing(self.err, self.asked.threads_given)?;
             crate::args::say_aht_coupling_fill(self.err, fill, format.is_ac3_family(), dither)?;
         }
         let member = self.member(id)?;

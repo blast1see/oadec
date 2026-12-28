@@ -28,6 +28,7 @@ use oadec_joc::{
     Analysis, BANDS, Carry, Complex, DELAY, JocDecoder, LOW_DELAY, LOW_TAPS, MATRIX_ALIGN,
     Quadrature, SteepReading, Synthesis,
 };
+use oadec_spatial::program::BLOCK_OFFSET_STEP;
 use oadec_spatial::{LossLedger, Program, Timeline, declared_warp};
 use serde_json::{Value, json};
 
@@ -511,9 +512,20 @@ struct Pipeline {
     /// Samples of the core taken in, and rows given out.
     fed: u64,
     taken: u64,
-    /// The rows from which the channels (`true`) or the objects (`false`)
-    /// come in over [`CROSSFADE`] rows, in order.
-    turns: Vec<(u64, bool)>,
+    /// Where the channels or the objects come in, in the order they were made.
+    turns: Vec<Turn>,
+    /// Payloads come again, and nothing has said yet where the objects are:
+    /// the channels play on.
+    unplaced: bool,
+}
+
+/// The channels or the objects come in over the [`CROSSFADE`] rows from `at`
+/// on, from the part the channels have there.
+#[derive(Debug, Clone, Copy)]
+struct Turn {
+    at: u64,
+    from: f64,
+    to: f64,
 }
 
 /// `--joc-low-band`: how the lowest subband of a channel that carries the
@@ -983,6 +995,7 @@ impl Pipeline {
             fed: 0,
             taken: 0,
             turns: Vec::new(),
+            unplaced: false,
         })
     }
 
@@ -992,24 +1005,16 @@ impl Pipeline {
     /// nothing where the channels have been heard before.
     fn objects_end(&mut self, chans: &[ChannelLoc]) -> Vec<BedChannel> {
         self.flat = true;
-        self.turn(true);
+        self.unplaced = false;
+        self.turn(self.fed.saturating_sub(DECODER_DELAY as u64), 1.0);
         let heard = |s: &Source| matches!(s, Source::Channel(_));
         if self.sources.iter().any(heard) {
             return Vec::new();
         }
-        let core = |s: &Source| match s {
-            Source::Core(ch) => Some(*ch),
-            _ => None,
-        };
-        let lfe = self.sources.iter().find_map(core);
         let beds = bed_channels(chans).expect("the watch lets no other channels through");
         let given = self.fed.saturating_sub(DECODER_DELAY as u64);
         let mut added = Vec::new();
         for (ch, bed) in beds.into_iter().enumerate() {
-            // the LFE of the programme plays on
-            if lfe == Some(ch) {
-                continue;
-            }
             self.sources.push(Source::Channel(ch));
             self.queues
                 .push(std::iter::repeat_n(0.0, (given - self.taken) as usize).collect());
@@ -1020,30 +1025,36 @@ impl Pipeline {
         added
     }
 
-    /// Objects begin again with the next frame.
+    /// Objects begin again with the next frame. The channels play on until
+    /// [`Self::objects_placed`] says from where the objects have a place.
     fn objects_begin(&mut self) {
         if std::mem::take(&mut self.flat) {
             self.joined = true;
-            self.turn(false);
+            self.unplaced = true;
         }
     }
 
-    fn turn(&mut self, to_channels: bool) {
-        let at = self.fed.saturating_sub(DECODER_DELAY as u64);
-        self.turns.push((at, to_channels));
+    /// The objects that began again have their first place at row `at`: they
+    /// come in from there on.
+    fn objects_placed(&mut self, at: u64) {
+        self.unplaced = false;
+        self.turn(at, 0.0);
+    }
+
+    /// The channels go to the part `to` of the rows from row `at` on, whatever
+    /// was to come there: the turn made last holds.
+    fn turn(&mut self, at: u64, to: f64) {
+        let from = self.channels_at(at);
+        self.turns.push(Turn { at, from, to });
     }
 
     /// The part the channels have in row `row`; the objects have the rest.
     fn channels_at(&self, row: u64) -> f64 {
-        let Some(&(at, to_channels)) = self.turns.iter().rev().find(|(at, _)| *at <= row) else {
+        let Some(turn) = self.turns.iter().rev().find(|turn| turn.at <= row) else {
             return 0.0;
         };
-        let in_part = ((row - at) as f64 + 0.5) / CROSSFADE as f64;
-        if to_channels {
-            in_part.min(1.0)
-        } else {
-            (1.0 - in_part).max(0.0)
-        }
+        let way = ((row - turn.at) as f64 + 0.5) / CROSSFADE as f64;
+        turn.from + (turn.to - turn.from) * way.min(1.0)
     }
 
     /// Follows the three rules of `compat`: where the first frame starts
@@ -1380,8 +1391,9 @@ impl Pipeline {
                 .collect();
             for (source, queue) in self.sources.iter().zip(&mut self.queues) {
                 let weigh = |c: f64| match source {
-                    Source::Core(_) => 1.0,
-                    Source::Object(_) => 1.0 - c,
+                    // the LFE of the programme has the gain of its metadata,
+                    // that of the channels has none
+                    Source::Core(_) | Source::Object(_) => 1.0 - c,
                     Source::Channel(_) => c,
                 };
                 for (sample, &c) in queue.iter_mut().zip(&channels) {
@@ -1395,6 +1407,17 @@ impl Pipeline {
     }
 
     fn feed_group(&mut self, frame: &ProgramFrame, joc: Option<&Joc>) {
+        if self.flat && frame.layout_changed {
+            // the channels of the programme alone would be a part of these:
+            // the independent substream has the whole sound in the fewest
+            let core = &frame.parts[0];
+            let silence = vec![0.0; frame.samples()];
+            let of = |loc| core.locations.iter().position(|l| l == loc);
+            let channels: Vec<&[f32]> = (frame.layout.channels.iter())
+                .map(|loc| of(loc).map_or(&silence[..], |ch| &core.decoded.pcm[ch]))
+                .collect();
+            return self.frame(&channels, joc);
+        }
         let channels: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
         self.frame(&channels, joc);
     }
@@ -2559,6 +2582,17 @@ pub fn run_as(
     Ok(written.report_findings(&written.findings(), err)?)
 }
 
+/// The sample at which `oamd`, a payload at sample `at`, first says where the
+/// elements of `program` are; none where it does not.
+fn first_place(at: u64, oamd: &Oamd, program: Option<&Program>) -> Option<u64> {
+    let first = oamd.object_element()?.timing.blocks.first()?;
+    let own = program.is_some_and(|program| program.is_of(&oamd.program));
+    own.then(|| {
+        crate::damf::payload_start(at, 0, oamd)
+            + u64::from(first.block_offset_factor) * BLOCK_OFFSET_STEP
+    })
+}
+
 /// Decodes the objects of an E-AC-3 JOC stream into a DAMF set or an ADM BWF
 /// file at `base`, the output path without extension, and prints nothing.
 /// What the decode has to say while it runs goes to `remarks`, a line at a
@@ -2659,6 +2693,7 @@ pub fn write_as(
     let mut rows_written: u64 = 0;
     let mut metadata_frames = 0;
     let mut leading_frames = 0;
+    let mut told_of_others = false;
     let mut fade_start = None;
     // the rows of a frame, in a buffer every frame of the delivery uses
     let mut rows: Vec<i32> = Vec::new();
@@ -2799,6 +2834,22 @@ pub fn write_as(
                 }
             }
         }
+        let others = group == JocGroup::Channels && frame.layout_changed;
+        if others
+            && !told_of_others
+            && let Some(w) = sink.as_mut()
+        {
+            let names: Vec<&str> = (frame.parts[0].locations.iter())
+                .map(|channel| channel.name())
+                .collect();
+            writeln!(
+                w.remarks(),
+                "frame group {frame_index}: the channels are not those of the programme; \
+                 {} of the independent substream play",
+                names.join(" ")
+            )?;
+        }
+        told_of_others = others;
         if program.is_none() {
             if wait {
                 leading_frames += 1;
@@ -2920,6 +2971,14 @@ pub fn write_as(
                 )?;
             }
             let (base, offset) = (frame_start, u64::from(*smploffst));
+            if let Some(pl) = pipeline.as_mut().filter(|pl| pl.unplaced)
+                && let Some(from) = first_place(base + offset, o, program.as_ref())
+            {
+                // nothing the objects of the part before were given holds
+                timeline.current.clear();
+                w.begin_anew(from);
+                pl.objects_placed(from - (rows_written - pl.taken));
+            }
             let payload = TimedOamd {
                 payload: o,
                 sample: base + offset,
@@ -3858,10 +3917,9 @@ mod tests {
         groups
     }
 
-    /// A part without objects adds its channels to the rows once, and not the
-    /// LFE, which the programme has already.
+    /// A part without objects adds its channels to the rows once.
     #[test]
-    fn the_channels_of_a_part_without_objects_are_added_once_and_without_the_lfe() {
+    fn the_channels_of_a_part_without_objects_are_added_once() {
         let groups = fixture_groups(2);
         let fields = &groups[0].metadata_part().decoded.skip_fields;
         let first = frame_payloads(fields, SparseReading::Measured, true);
@@ -3878,13 +3936,42 @@ mod tests {
         )
         .expect("a pipeline");
         let elements = pipeline.sources.len();
-        let mut expected = bed_channels(channels).expect("a place for each");
-        expected.retain(|bed| *bed != BedChannel::LFE);
-        assert_eq!(expected.len(), 5);
+        let expected = bed_channels(channels).expect("a place for each");
+        assert_eq!(expected.len(), 6);
         assert_eq!(pipeline.objects_end(channels), expected);
         pipeline.objects_begin();
+        assert!(pipeline.unplaced);
+        // what ends before it had a place waits for none in the channels
         assert_eq!(pipeline.objects_end(channels), []);
-        assert_eq!(pipeline.sources.len(), elements + 5);
+        assert!(!pipeline.unplaced);
+        assert_eq!(pipeline.sources.len(), elements + 6);
+
+        // the part the channels have goes on from where it is, whatever is
+        // to come in there
+        let mut parts = |fed: u64, placed: Option<u64>, rows: &[u64]| -> Vec<f64> {
+            pipeline.fed = fed;
+            match placed {
+                Some(at) => pipeline.objects_placed(at),
+                None => assert_eq!(pipeline.objects_end(channels), []),
+            }
+            rows.iter().map(|&row| pipeline.channels_at(row)).collect()
+        };
+        let half = 0.5 / 256.0;
+        assert_eq!(parts(5120, None, &[4000, 4864, 6000]), [1.0; 3]);
+        let rows = [6143, 6144, 6272, 6399, 6400];
+        let expected = [1.0, 1.0 - half, 0.5 - half, half, 0.0];
+        assert_eq!(parts(0, Some(6144), &rows), expected);
+        // half way to the objects, and back
+        let rows = [6271, 6272, 6272 + 255, 6272 + 256];
+        let turned = 0.5 - half;
+        let step = (1.0 - turned) * half;
+        assert_eq!(
+            parts(6272 + 256, None, &rows),
+            [0.5 + half, turned + step, 1.0 - step, 1.0]
+        );
+        // the objects end before they came in
+        assert_eq!(parts(0, Some(9000), &[8999, 9256]), [1.0, 0.0]);
+        assert_eq!(parts(8800 + 256, None, &[8799, 8800, 9256]), [1.0; 3]);
     }
 
     /// A render goes on over channels that have a place among its beds, and
@@ -3906,12 +3993,16 @@ mod tests {
         let fields = &objects.metadata_part().decoded.skip_fields;
         let payloads = frame_payloads(fields, SparseReading::Measured, true);
         let none = frame_payloads(&[], SparseReading::Measured, true);
-        for (plays, last, ends) in [
-            (true, ChannelLoc::R, false),
-            (true, ChannelLoc::Cs, true),
-            (false, ChannelLoc::R, true),
+        for (plays, last, others, ends) in [
+            (true, ChannelLoc::R, false, false),
+            (true, ChannelLoc::Cs, false, true),
+            (false, ChannelLoc::R, false, true),
+            // channels the programme does not have, played as they are coded
+            (true, ChannelLoc::R, true, false),
+            (true, ChannelLoc::C, true, true),
         ] {
             flat.layout.channels[1] = last;
+            flat.layout_changed = others;
             let mut watch = JocWatch::new(plays);
             assert!(watch.take(&objects, &payloads).2.is_none());
             let (group, change, stop) = watch.take(&flat, &none);
@@ -3921,6 +4012,15 @@ mod tests {
                 ends,
                 "{plays} {last:?}"
             );
+            // and the one after it, where the channels are others only there
+            flat.layout_changed = false;
+            let goes_on = !ends;
+            if goes_on {
+                assert!(watch.take(&flat, &none).2.is_none());
+                flat.layout_changed = true;
+                flat.layout.channels[1] = ChannelLoc::C;
+                assert!(matches!(watch.take(&flat, &none).2, Some(Stop::Ends(_))));
+            }
         }
     }
 

@@ -13,14 +13,22 @@
 //! measure of it: over runs of 192 groups taken out of 13 streams, holding the
 //! matrices came closer to the whole stream than its channels did in 96 of 100
 //! groups at every distance. A count decides only where the stream never said
-//! it carries JOC ([`UNDECLARED_RUN`]). See `docs/joc.md`, *Where the objects
+//! it carries JOC ([`UNDECLARED_RUN`]).
+//!
+//! Where a dependent substream carries the payloads, the declaration is in it,
+//! and a group without that substream has nobody to say it. The independent
+//! substream speaks for itself then: what it states of its own coding
+//! ([`Stated`]) is one thing through a programme, in every frame of the 61
+//! streams of that kind measured, so another statement is another programme.
+//! With the same one the substream can be lost, and is given a few groups to
+//! come back ([`CARRIER_AWAY_RUN`]). See `docs/joc.md`, *Where the objects
 //! end*.
 
 use std::borrow::Cow;
 use std::fmt;
 
-use oadec_eac3::{ChannelLoc, ProgramFrame, StreamType};
-use oadec_emdf::joc::{Joc, JocHeader};
+use oadec_eac3::{ChannelLoc, Downmix, FrameHeader, Part, ProgramFrame, StreamType};
+use oadec_emdf::joc::JocHeader;
 use oadec_emdf::oamd::{BedChannel, Oamd};
 use oadec_emdf::{PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD, container};
 use oadec_spatial::Program;
@@ -28,11 +36,41 @@ use oadec_spatial::Program;
 use crate::eac3_objects::FramePayloads;
 
 /// The groups without a payload after which the objects have ended in a stream
-/// that never declared its JOC extension, or whose metadata moved to another
-/// substream: as many as the matrices are worth holding for. Past them the
-/// worst tenth of the groups held falls off, to the error of silence at about
-/// a hundred.
+/// that never declared its JOC extension: as many as the matrices are worth
+/// holding for. Past them the worst tenth of the groups held falls off, to the
+/// error of silence at about a hundred.
 pub(crate) const UNDECLARED_RUN: u32 = 48;
+
+/// The groups in a row without the substream that carried the payloads after
+/// which it has gone, where the rest of the programme states what it did. The
+/// matrices have lost a part of their input with it, so nothing is gained by
+/// holding them for long.
+pub(crate) const CARRIER_AWAY_RUN: u32 = 3;
+
+/// What a substream states of its own coding in the head of a frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stated {
+    header: FrameHeader,
+    bsmod: u8,
+    dialnorm: u8,
+    downmix: Option<Downmix>,
+    metadata: (bool, bool),
+    extension: Option<(bool, u8)>,
+}
+
+impl Stated {
+    fn of(part: &Part) -> Self {
+        let bsi = &part.decoded.bsi;
+        Self {
+            header: part.decoded.header.clone(),
+            bsmod: bsi.bsmod,
+            dialnorm: bsi.dialnorm,
+            downmix: bsi.downmix,
+            metadata: (bsi.mixing_metadata, bsi.info_metadata),
+            extension: bsi.joc_extension(),
+        }
+    }
+}
 
 /// What a decode of the objects is laid out for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,16 +101,21 @@ impl fmt::Display for JocShape {
 }
 
 /// What one frame group says of its JOC payload.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct JocSeen {
     /// It has a payload with the id of JOC, one that does not read included.
     pub(crate) payload: bool,
-    /// The layout of the payload that is used, if one is.
+    /// The layout its first payload states, if it reads as far.
     pub(crate) shape: Option<JocShape>,
-    /// The frame that carries the metadata declares the JOC extension.
+    /// The matrices of that payload are used.
+    pub(crate) used: bool,
+    /// A frame of the group declares the JOC extension.
     pub(crate) declares: bool,
-    /// That frame is one of a dependent substream.
-    pub(crate) dependent: bool,
+    /// The substream of the metadata, the last of the group: the number of a
+    /// dependent one, none for the independent one.
+    pub(crate) carrier: Option<u8>,
+    /// What the independent substream states.
+    pub(crate) independent: Option<Stated>,
     /// It decoded, and its checksum holds: what it does not carry is not
     /// there.
     pub(crate) sound: bool,
@@ -83,9 +126,11 @@ impl JocSeen {
     pub(crate) fn of(frame: &ProgramFrame) -> Self {
         let part = frame.metadata_part();
         let carrier = &part.decoded;
+        let declares = |part: &Part| matches!(part.decoded.bsi.joc_extension(), Some((true, _)));
         Self {
-            declares: matches!(carrier.bsi.joc_extension(), Some((true, _))),
-            dependent: part.key.0 == StreamType::Dependent as u8,
+            declares: frame.parts.iter().any(declares),
+            carrier: (part.key.0 == StreamType::Dependent as u8).then_some(part.key.1),
+            independent: Some(Stated::of(&frame.parts[0])),
             sound: carrier.crc_ok
                 && !carrier.concealed
                 && frame.undecoded_carrier_crc.is_none()
@@ -145,9 +190,8 @@ impl fmt::Display for JocChange {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct JocPart {
     shape: Option<JocShape>,
-    /// The last payload came in a frame that declared it, and whether that was
-    /// one of a dependent substream; none before the first payload.
-    last: Option<(bool, bool)>,
+    /// The last group with a payload; none before the first.
+    last: Option<Carried>,
     /// Sound groups without a payload since then.
     absent: u32,
     channels: bool,
@@ -155,29 +199,58 @@ pub(crate) struct JocPart {
     late: bool,
 }
 
+/// How a payload came.
+#[derive(Debug, Clone)]
+struct Carried {
+    /// Its frame declared it.
+    declared: bool,
+    carrier: Option<u8>,
+    /// What the independent substream stated beside it.
+    independent: Option<Stated>,
+}
+
 impl JocPart {
-    /// Whether a sound group without a payload that `declares` as it does
-    /// belongs to the channels alone.
-    pub(crate) fn ends_at(&self, declares: bool, dependent: bool) -> bool {
-        let Some((declared, carrier)) = self.last else {
+    /// Whether the sound group without a payload that `seen` is belongs to the
+    /// channels alone.
+    pub(crate) fn ends_at(&self, seen: &JocSeen) -> bool {
+        let Some(last) = &self.last else {
             return false;
         };
-        self.channels
-            || !declares && (declared && carrier == dependent || self.absent + 1 >= UNDECLARED_RUN)
+        if self.channels || seen.declares {
+            return self.channels;
+        }
+        let run = self.absent + 1;
+        // substreams come in the order of their numbers, the independent one
+        // first: behind the last one of this group there is none
+        if seen.carrier < last.carrier {
+            seen.independent != last.independent || run >= CARRIER_AWAY_RUN
+        } else {
+            last.declared || run >= UNDECLARED_RUN
+        }
+    }
+
+    /// Whether a payload has come.
+    pub(crate) fn began(&self) -> bool {
+        self.last.is_some()
     }
 
     /// Takes the next frame group.
     pub(crate) fn take(&mut self, seen: JocSeen) -> (JocGroup, Option<JocChange>) {
-        if seen.payload && (!self.channels || seen.shape.is_some()) {
+        if seen.payload && (!self.channels || seen.used) {
             let began = self.last.is_none();
             let starts = std::mem::take(&mut self.channels) || began && self.late;
             self.absent = 0;
             // a declaration is read where the checksum bears it out
-            let declared = self.last.is_some_and(|(declared, _)| declared);
-            let declares = if seen.sound { seen.declares } else { declared };
-            self.last = Some((declares, seen.dependent));
+            let declared = self.last.as_ref().is_some_and(|last| last.declared);
+            self.last = Some(Carried {
+                declared: if seen.sound { seen.declares } else { declared },
+                carrier: seen.carrier,
+                independent: seen.independent,
+            });
             let mut change = starts.then_some(JocChange::Starts);
-            if let Some(shape) = seen.shape.filter(|_| seen.sound || self.shape.is_none()) {
+            // one that is not used lays out nothing but the output it opens
+            let counts = seen.sound && seen.used || self.shape.is_none();
+            if let Some(shape) = seen.shape.filter(|_| counts) {
                 let before = self.shape.replace(shape);
                 if let Some(before) = before.filter(|before| *before != shape) {
                     change = Some(JocChange::Layout(before, shape));
@@ -195,7 +268,7 @@ impl JocPart {
         if !seen.sound {
             return (JocGroup::Held, None);
         }
-        if self.ends_at(seen.declares, seen.dependent) {
+        if self.ends_at(&seen) {
             self.channels = true;
             return (JocGroup::Channels, Some(JocChange::Ends));
         }
@@ -223,6 +296,16 @@ pub(crate) fn bed_channels(channels: &[ChannelLoc]) -> Option<Vec<BedChannel>> {
         })
     };
     channels.iter().map(bed).collect()
+}
+
+/// Whether every channel a group without objects is played as has a place: a
+/// group of other channels than the programme's is played as its independent
+/// substream has it, which carries the whole sound (`docs/eac3.md`).
+fn all_play(frame: &ProgramFrame) -> bool {
+    let own = &frame.layout.channels;
+    let played = &frame.parts[0].locations;
+    bed_channels(own).is_some()
+        && (!frame.layout_changed || played.iter().all(|channel| own.contains(channel)))
 }
 
 /// Follows the objects of a programme through its frame groups for a decode:
@@ -291,17 +374,20 @@ impl JocWatch {
     ) -> (JocGroup, Option<JocChange>, Option<Stop>) {
         let seen = JocSeen {
             payload: payloads.joc_seq.payloads > 0,
-            shape: payloads.joc.as_ref().map(|joc| Joc::header(joc).into()),
+            shape: payloads.joc_header().map(Into::into),
+            used: payloads.joc.is_some(),
             ..JocSeen::of(frame)
         };
+        let sound = seen.sound;
         let (group, change) = self.part.take(seen);
         let mut stop = match change {
             Some(change @ JocChange::Layout(..)) => Some(Stop::Layout(change.to_string())),
-            Some(change @ JocChange::Ends)
-                if !self.channels_play || bed_channels(&frame.layout.channels).is_none() =>
-            {
+            Some(change @ JocChange::Ends) if !self.channels_play || !all_play(frame) => {
                 Some(Stop::Ends(change.to_string()))
             }
+            None if group == JocGroup::Channels && !all_play(frame) => Some(Stop::Ends(
+                "a channel after the JOC objects has no loudspeaker".to_string(),
+            )),
             _ => None,
         };
         let whole = |oamd: &&Oamd| crate::damf::is_whole(oamd) && oamd.object_element().is_some();
@@ -313,7 +399,7 @@ impl JocWatch {
                     self.program = programs.next().map(Program::from_oamd);
                 }
             }
-            Some(program) if seen.sound && stop.is_none() => {
+            Some(program) if sound && stop.is_none() => {
                 let now = programs.find(whole);
                 if let Some(now) = now.filter(|now| !program.is_of(&now.program)) {
                     let now = Program::from_oamd(now);
@@ -378,13 +464,16 @@ mod tests {
     const JOC: JocSeen = JocSeen {
         payload: true,
         shape: Some(SHAPE),
+        used: true,
         declares: true,
-        dependent: false,
+        carrier: None,
+        independent: None,
         sound: true,
     };
     const LOST: JocSeen = JocSeen {
         payload: false,
         shape: None,
+        used: false,
         ..JOC
     };
     const FLAT: JocSeen = JocSeen {
@@ -394,13 +483,13 @@ mod tests {
 
     fn told(groups: &[JocSeen]) -> Vec<(JocGroup, Option<JocChange>)> {
         let mut part = JocPart::default();
-        groups.iter().map(|&seen| part.take(seen)).collect()
+        groups.iter().map(|seen| part.take(seen.clone())).collect()
     }
 
     #[test]
     fn a_lost_payload_is_held_for_as_long_as_the_stream_declares_it() {
         let mut groups = vec![JOC];
-        groups.extend([LOST; 200]);
+        groups.extend(vec![LOST; 200]);
         groups.push(JOC);
         let told = told(&groups);
         assert!(told[1..201].iter().all(|t| *t == (JocGroup::Lost, None)));
@@ -413,7 +502,7 @@ mod tests {
             sound: false,
             ..FLAT
         };
-        let told = told(&[JOC, damaged, FLAT, FLAT, damaged, JOC, LOST]);
+        let told = told(&[JOC, damaged.clone(), FLAT, FLAT, damaged, JOC, LOST]);
         assert_eq!(told[1], (JocGroup::Held, None), "damage says nothing");
         assert_eq!(told[2], (JocGroup::Channels, Some(JocChange::Ends)));
         assert_eq!(told[3], (JocGroup::Channels, None));
@@ -423,30 +512,73 @@ mod tests {
     }
 
     #[test]
-    fn a_count_decides_where_nothing_was_declared_or_the_carrier_is_another() {
+    fn a_count_decides_where_nothing_was_declared() {
         let undeclared = JocSeen {
             declares: false,
             ..JOC
         };
-        let carried_apart = JocSeen {
-            dependent: true,
-            ..JOC
-        };
-        for first in [undeclared, carried_apart] {
-            let mut groups = vec![first];
-            groups.extend([FLAT; 60]);
-            let told = told(&groups);
-            let end = told.iter().position(|t| t.1 == Some(JocChange::Ends));
-            assert_eq!(end, Some(UNDECLARED_RUN as usize));
-            assert!(told[1..48].iter().all(|t| *t == (JocGroup::Lost, None)));
-        }
+        let mut groups = vec![undeclared.clone()];
+        groups.extend(vec![FLAT; 60]);
+        let ended = told(&groups);
+        let end = ended.iter().position(|t| t.1 == Some(JocChange::Ends));
+        assert_eq!(end, Some(UNDECLARED_RUN as usize));
+        assert!(ended[1..48].iter().all(|t| *t == (JocGroup::Lost, None)));
         // and starts again at every payload
-        let mut groups = vec![undeclared];
+        let mut groups = vec![undeclared.clone()];
         for _ in 0..3 {
-            groups.extend([FLAT; 47]);
-            groups.push(undeclared);
+            groups.extend(vec![FLAT; 47]);
+            groups.push(undeclared.clone());
         }
         assert!(told(&groups).iter().all(|t| t.1.is_none()));
+    }
+
+    /// A group without the dependent substream that carried the payloads: the
+    /// independent one states another coding, or the substream is given a few
+    /// groups, or it is there and declares nothing.
+    #[test]
+    fn a_carrier_that_is_not_there_is_judged_by_what_the_independent_substream_states() {
+        let header = FrameHeader::parse(&[0x0B, 0x77, 0x04, 0xFF, 0x3F, 0x86, 0, 0]).unwrap();
+        let stated = |dialnorm| {
+            Some(Stated {
+                header: header.clone(),
+                bsmod: 0,
+                dialnorm,
+                downmix: None,
+                metadata: (false, false),
+                extension: None,
+            })
+        };
+        let joc = JocSeen {
+            carrier: Some(0),
+            independent: stated(27),
+            ..JOC
+        };
+        let away = |dialnorm| JocSeen {
+            carrier: None,
+            independent: stated(dialnorm),
+            ..FLAT
+        };
+        let ends = |groups: &[JocSeen]| {
+            let told = told(groups);
+            told.iter().position(|t| t.1 == Some(JocChange::Ends))
+        };
+        let undeclared = JocSeen {
+            declares: false,
+            ..joc.clone()
+        };
+        for joc in [joc.clone(), undeclared] {
+            assert_eq!(ends(&[joc.clone(), away(31)]), Some(1));
+            let lost = vec![away(27); 3];
+            assert_eq!(ends(&[&[joc.clone()][..], &lost].concat()), Some(3));
+            let once = [&[joc.clone()][..], &lost[..2]].concat();
+            let back = [&once[..], &once].concat();
+            assert_eq!(ends(&back), None);
+        }
+        let there = JocSeen {
+            carrier: Some(0),
+            ..away(27)
+        };
+        assert_eq!(ends(&[joc, there]), Some(1));
     }
 
     #[test]
@@ -461,9 +593,9 @@ mod tests {
         };
         let damaged = JocSeen {
             sound: false,
-            ..changed
+            ..changed.clone()
         };
-        let told = told(&[JOC, damaged, JOC, changed, changed, FLAT, JOC]);
+        let told = told(&[JOC, damaged, JOC, changed.clone(), changed, FLAT, JOC]);
         let changes: Vec<_> = told.iter().map(|t| t.1).collect();
         assert_eq!(changes[..3], [None; 3]);
         assert_eq!(changes[3], Some(JocChange::Layout(SHAPE, other)));
@@ -472,13 +604,53 @@ mod tests {
         assert_eq!(changes[6], Some(JocChange::Layout(other, SHAPE)));
     }
 
+    /// Channels joined behind objects can have a dependent substream where the
+    /// objects had none: the substream that declared them is there and no
+    /// longer does.
+    #[test]
+    fn a_dependent_substream_beside_the_one_that_declared_the_objects_is_no_other_carrier() {
+        let seven = JocSeen {
+            carrier: Some(0),
+            ..FLAT
+        };
+        assert_eq!(
+            told(&[JOC, seven])[1],
+            (JocGroup::Channels, Some(JocChange::Ends))
+        );
+    }
+
     #[test]
     fn a_payload_that_does_not_read_neither_ends_nor_begins_the_objects() {
-        let unread = JocSeen { shape: None, ..JOC };
-        let told = told(&[JOC, unread, FLAT, unread, JOC]);
+        let unread = JocSeen {
+            shape: None,
+            used: false,
+            ..JOC
+        };
+        let told = told(&[JOC, unread.clone(), FLAT, unread, JOC]);
         assert_eq!(told[1], (JocGroup::Carries, None));
         assert_eq!(told[3], (JocGroup::Channels, None));
         assert_eq!(told[4], (JocGroup::Carries, Some(JocChange::Starts)));
+    }
+
+    /// A payload whose extension is reserved is not used, and says what it is
+    /// laid out for.
+    #[test]
+    fn a_reserved_payload_has_a_layout_and_begins_no_objects() {
+        let other = JocShape {
+            dmx_config: 0,
+            ..SHAPE
+        };
+        let reserved = JocSeen {
+            shape: Some(other),
+            used: false,
+            ..JOC
+        };
+        let told = told(&[reserved.clone(), JOC, reserved.clone(), JOC, FLAT, reserved]);
+        assert_eq!(told[1].1, Some(JocChange::Layout(other, SHAPE)));
+        // the matrices of the group before hold in its place
+        assert_eq!(told[2], (JocGroup::Carries, None));
+        assert_eq!(told[3], (JocGroup::Carries, None));
+        assert_eq!(told[5], (JocGroup::Channels, None));
     }
 
     #[test]

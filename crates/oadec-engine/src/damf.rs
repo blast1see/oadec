@@ -1364,6 +1364,14 @@ impl Sink {
         }
     }
 
+    /// Tells a render that its objects are those of another programme from
+    /// sample `from` on. The object outputs end before one.
+    pub(crate) fn begin_anew(&mut self, from: u64) {
+        if let Writer::Render(w) = self.writer() {
+            w.begin_anew(from);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn push_event(&mut self, event: &Event) -> io::Result<()> {
         self.push_event_at(event, None)

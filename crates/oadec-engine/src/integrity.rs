@@ -197,6 +197,8 @@ fn keeps_the_length(what: &str) -> bool {
         "JOC payloads with a reserved joc_ext_config_idx",
         "JOC payloads with a reserved joc_ext_config_idx, not used",
         "JOC payloads whose declared size was wrong",
+        crate::eac3::JOC_MISSING,
+        crate::eac3::BROKEN_CONTAINERS,
         "frames whose skip fields held no EMDF container that opens",
         "frames whose EMDF container did not open, matrices held from the previous frame",
         "EMDF containers whose length ends inside their protection block",
@@ -835,6 +837,9 @@ mod tests {
             "frames of dependent substream 1 failed to decode",
             "CRC failures in dependent substream 1",
             crate::eac3::HEADERS_LOST,
+            // the matrices of the frame before play in the place of the lost
+            crate::eac3::JOC_MISSING,
+            crate::eac3::BROKEN_CONTAINERS,
         ] {
             assert_eq!(of(&[kept]), (Damaged, true, None), "{kept}");
         }

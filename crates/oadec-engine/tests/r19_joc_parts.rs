@@ -24,7 +24,8 @@ use oadec_engine::output::{Container, PcmForm};
 use oadec_engine::render::RenderTo;
 use oadec_render::layout as layout_named;
 use oadec_synth::oamd::{
-    BlockTiming, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload, Ramp, SampleOffset,
+    BasicInfo, Bed, BlockTiming, Coords, ElementBody, ElementMd, GainCode, InfoBlock, MixedProgram,
+    ObjectElement, Payload, Position, Program, Ramp, RawBits, RenderInfo, SampleOffset, SizedBlock,
     Timing,
 };
 use support::carrier;
@@ -65,6 +66,18 @@ enum Part {
     /// clip gains: [`Loud`] and [`Quiet`].
     Loud,
     Quiet,
+    /// The objects beside a bed are at the back on the left, or in front on
+    /// the right from 320 samples into the frame on, over a ramp of a frame;
+    /// or nothing says where they are. The matrices of all are the same.
+    Back,
+    Front,
+    Placeless,
+    /// As [`Back`], and its metadata has every element silent, the bed too.
+    Off,
+    /// Its payload is one of `Config` whose extension is reserved.
+    Reserved,
+    /// A payload that is not as long as it says, and the scene's own behind it.
+    Twice,
     /// It has no container, and no declaration: no skip field, or one of
     /// other bytes.
     Bare,
@@ -76,8 +89,8 @@ enum Part {
     Damaged,
 }
 use Part::{
-    Bare, Broken, Config, Damaged, Fewer, Flat, Gone, Loud, Missing, Quiet, Shut, Undeclared,
-    Unsaid, Whole, WrongSize,
+    Back, Bare, Broken, Config, Damaged, Fewer, Flat, Front, Gone, Loud, Missing, Off, Placeless,
+    Quiet, Reserved, Shut, Twice, Undeclared, Unsaid, Whole, WrongSize,
 };
 
 /// The matrices of `objects` objects, far louder than those of the scene.
@@ -107,6 +120,65 @@ fn metadata(objects: usize) -> Vec<u8> {
             },
             reserved: None,
             objects: vec![vec![InfoBlock::inactive()]; objects + 1],
+        })));
+    payload.write().unwrap()
+}
+
+/// The metadata of a 5.1 bed, turned down, and ten objects at one place:
+/// across, 0 to 62 from the left, and to the back, 0 to 62, after `offset`
+/// steps of 32 samples and over a ramp of a frame.
+fn placed(x: u8, y: u8, offset: u8) -> Vec<u8> {
+    programme(x, y, offset, true)
+}
+
+/// [`placed`], with every element silent where the programme is not `heard`.
+fn programme(x: u8, y: u8, offset: u8, heard: bool) -> Vec<u8> {
+    let mut payload = Payload::dynamic(16);
+    payload.program = Program::Mixed(MixedProgram {
+        content_description: 0b1010,
+        bed_chan_distribute: false,
+        beds: vec![Bed::Standard(0b11_1100_0000)],
+        isf_idx: 0,
+        dynamic_objects: 10,
+        reserved: SizedBlock {
+            data: RawBits::default(),
+            size: None,
+        },
+    });
+    let position = Position {
+        coords: Coords::Absolute {
+            x,
+            y,
+            z_positive: true,
+            z: 0,
+        },
+        distance: None,
+    };
+    let render = RenderInfo {
+        position: Some(position),
+        ..RenderInfo::CENTRE
+    };
+    let mut objects = vec![vec![InfoBlock::full(BasicInfo::UNITY, render)]; 16];
+    let bed = BasicInfo {
+        gain: Some(GainCode::Bits(20)),
+        ..BasicInfo::UNITY
+    };
+    objects[..6].fill(vec![InfoBlock::bed(bed)]);
+    if !heard {
+        objects.fill(vec![InfoBlock::inactive()]);
+    }
+    payload
+        .elements
+        .push(ElementMd::new(ElementBody::Object(ObjectElement {
+            timing: Timing {
+                sample_offset: SampleOffset::Zero,
+                blocks: vec![BlockTiming {
+                    offset_factor: offset,
+                    ramp: Ramp::Code(2),
+                }],
+            },
+            reserved: None,
+            objects,
         })));
     payload.write().unwrap()
 }
@@ -184,6 +256,28 @@ fn stream(parts: &[Part]) -> Vec<u8> {
                 made(&[whole[0], (PAYLOAD_ID_JOC, &joc)], &[])
             }
             Config => made(&[whole[0], (PAYLOAD_ID_JOC, &matrices(0, 15, seq))], &[]),
+            Reserved => {
+                let gains = vec![vec![0.5; 5]; 15];
+                let mut joc = PayloadSpec::dense_static(0, &gains, Quant::Coarse, 2, seq);
+                joc.ext_config = 1;
+                made(&[whole[0], (PAYLOAD_ID_JOC, &write_joc(&joc))], &[])
+            }
+            Twice => {
+                let mut joc = matrices(3, 15, 500);
+                joc.extend([0; 3]);
+                made(&[whole[0], (PAYLOAD_ID_JOC, &joc), whole[1]], &[])
+            }
+            Back | Front | Placeless | Off => {
+                let gains = vec![vec![0.5; 5]; 15];
+                let joc = write_joc(&PayloadSpec::dense_static(3, &gains, Quant::Coarse, 2, seq));
+                let joc = (PAYLOAD_ID_JOC, &joc[..]);
+                match part {
+                    Back => made(&[(PAYLOAD_ID_OAMD, &placed(0, 62, 0)), joc], &[]),
+                    Front => made(&[(PAYLOAD_ID_OAMD, &placed(62, 0, 10)), joc], &[]),
+                    Off => made(&[(PAYLOAD_ID_OAMD, &programme(0, 62, 0, false)), joc], &[]),
+                    _ => made(&[joc], &[]),
+                }
+            }
             Fewer => {
                 let (oamd, joc) = (metadata(11), matrices(3, 11, seq));
                 made(&[(PAYLOAD_ID_OAMD, &oamd), (PAYLOAD_ID_JOC, &joc)], &[])
@@ -638,7 +732,7 @@ fn a_render_plays_the_channels_of_a_part_without_objects() {
     set.says("frame group 16: JOC objects begin after channels alone");
     assert_eq!(set.rows.len(), sound.rows.len());
     let begin = 8 * FRAME - DECODER_DELAY;
-    let end = 16 * FRAME - DECODER_DELAY;
+    let end = 16 * FRAME;
     // the objects up to the frame, then the channels, and over the overlap of
     // the transform both
     // the filter banks reach a little over the frame
@@ -701,7 +795,7 @@ fn neither_part_of_a_render_has_the_gains_of_the_other() {
     parts.extend([Quiet; 8]);
     let bytes = stream(&parts);
     let coded = channels(&bytes);
-    let (begin, end) = (8 * FRAME - DECODER_DELAY, 16 * FRAME - DECODER_DELAY);
+    let (begin, end) = (8 * FRAME - DECODER_DELAY, 16 * FRAME);
     for compat in [JocCompat::Dolby, JocCompat::Standard] {
         let set = render_as("gains", &bytes, compat);
         let quiet = render_as("gains-quiet", &stream(&[Quiet; FRAMES]), compat);
@@ -715,6 +809,271 @@ fn neither_part_of_a_render_has_the_gains_of_the_other() {
     }
     // frames of channels owe no container
     tells(&parts, &[("joc.program_change", 2)]);
+}
+
+/// Objects that begin again are at the place their own metadata gives them,
+/// from the sample it is for: nothing of them is heard where the objects before
+/// the channels were, none of them is on the way from there, and the channels
+/// play up to that sample.
+#[test]
+fn objects_that_begin_again_are_where_their_own_metadata_has_them() {
+    // at another place, for as long as nothing has said it, at the one the
+    // objects had before, and after objects that were silent
+    for (before, part, unsaid, first) in [
+        (Back, Front, 0, 320),
+        (Back, Front, 1, 320),
+        (Back, Front, 3, 320),
+        (Back, Back, 0, 0),
+        (Off, Front, 0, 320),
+        (Off, Back, 0, 0),
+    ] {
+        // the same frames as a stream of their own, and behind channels
+        let mut own = [part; 8];
+        own[..unsaid].fill(Placeless);
+        let mut parts = vec![before; 8];
+        parts.extend([Flat; 8]);
+        parts.extend(own);
+        let bytes = stream(&parts);
+        let set = render(&format!("place-{unsaid}"), &bytes);
+        assert_eq!(set.verdict, Verdict::Clean, "{}", set.said);
+        let coded = channels(&bytes);
+        let begin = (16 + unsaid) * FRAME;
+        let ahead = stream(&parts[..16 + unsaid]).len();
+        let own = render(&format!("own-{unsaid}"), &bytes[ahead..]);
+        let before = 8 * FRAME..begin + first;
+        assert!(apart(&set.rows, &coded, before) < 1e-6, "{unsaid}");
+        // no row of silence: 961 of them would be a splice of the counter
+        let around = &set.rows[15 * FRAME..begin + 2 * FRAME];
+        assert!(around.iter().all(|row| row.iter().any(|&x| x != 0.0)));
+        for (row, own) in own.rows.iter().enumerate().skip(first) {
+            // a stream of its own comes in from silence, over the ramp
+            let ramp = ((row - first) as f64 / FRAME as f64).min(1.0);
+            if ramp == 0.0 {
+                continue;
+            }
+            let part = (1.0 - ((row - first) as f64 + 0.5) / 256.0).max(0.0);
+            let (set, coded) = (&set.rows[begin + row], &coded[begin + row]);
+            for (speaker, ((set, own), coded)) in set.iter().zip(own).zip(coded).enumerate() {
+                let expected = own / ramp * (1.0 - part) + coded * part;
+                let off = (set - expected).abs();
+                assert!(
+                    off < 1e-4,
+                    "{unsaid}, row {row}, {speaker}: {set}, {expected}"
+                );
+            }
+        }
+    }
+}
+
+/// A stream of 7.1, a tone in every channel.
+const TONES: &str = "../oadec-eac3/tests/fixtures/eac3-71-tones.ec3";
+
+/// The frames of the independent substream of `bytes`.
+fn independent(bytes: &[u8]) -> Vec<&[u8]> {
+    let mut frames = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let length = (usize::from(bytes[at + 2] & 7) << 8 | usize::from(bytes[at + 3])) * 2 + 2;
+        if bytes[at + 2] >> 6 != 1 {
+            frames.push(&bytes[at..at + length]);
+        }
+        at += length;
+    }
+    frames
+}
+
+/// The LFE of a part without objects is as loud as it is coded, whatever gain
+/// the metadata of the objects had for the LFE of their bed, and has the gain
+/// of the metadata again where objects are.
+#[test]
+fn the_gain_of_the_lfe_of_the_objects_is_not_that_of_the_channels() {
+    let tones = carrier::fixture(TONES);
+    let tones = independent(&tones);
+    let gains = vec![vec![0.5; 5]; 15];
+    let again: Vec<u8> = (8..16)
+        .flat_map(|g| {
+            let joc = write_joc(&PayloadSpec::dense_static(
+                3,
+                &gains,
+                Quant::Coarse,
+                2,
+                g as u16,
+            ));
+            let oamd = placed(0, 62, 0);
+            let payloads = [(PAYLOAD_ID_OAMD, &oamd[..]), (PAYLOAD_ID_JOC, &joc)];
+            let container = carrier::emdf_container(&payloads);
+            carrier::with_containers(tones[g], |_| Some(container.clone())).unwrap()
+        })
+        .collect();
+    let own = render("lfe-own", &again);
+    let lfe = |rows: &[Vec<f64>], at: std::ops::Range<usize>| {
+        let sum: f64 = rows[at.clone()].iter().map(|row| row[3] * row[3]).sum();
+        10.0 * (sum / at.len() as f64).log10()
+    };
+    let (flat, objects) = (10 * FRAME..15 * FRAME, 18 * FRAME..22 * FRAME);
+    let there = 2 * FRAME..6 * FRAME;
+    // turned down before the channels, and silent
+    for before in [Back, Off] {
+        let bytes = [&stream(&[before; 8])[..], &tones[..8].concat(), &again].concat();
+        let (set, coded) = (render("lfe", &bytes), channels(&bytes));
+        let coded_at = lfe(&coded, flat.clone());
+        assert!(coded_at > -40.0, "a tone: {coded_at} dB");
+        assert!((lfe(&set.rows, flat.clone()) - coded_at).abs() < 1e-3);
+        let turned = lfe(&own.rows, there.clone());
+        assert!(turned < coded_at - 5.0, "turned down: {turned} dB");
+        assert!((lfe(&set.rows, objects.clone()) - turned).abs() < 1e-3);
+        // and every other channel is as it is coded
+        assert!(apart(&set.rows, &coded, 8 * FRAME..15 * FRAME) < 1e-6);
+    }
+}
+
+/// A 5.1.2 programme whose dependent substream carries the objects, 24 groups.
+const DEPENDENT: &str = "../oadec-eac3/tests/fixtures/joc-512-tones.ec3";
+/// A 5.1 programme of another encoder, 12 frames.
+const FIVE: &str = "../oadec-eac3/tests/fixtures/eac3-51-hybrid-coupled.ec3";
+
+/// The frame groups of [`DEPENDENT`], each its independent and its dependent
+/// frame.
+fn dependent_groups(bytes: &[u8]) -> Vec<(&[u8], &[u8])> {
+    let whole = bytes.as_chunks::<4608>().0;
+    whole.iter().map(|group| group.split_at(2304)).collect()
+}
+
+/// Objects a dependent substream carries end where another programme follows
+/// that has none, at its first frame, and not after as many frames as a lost
+/// payload is held for.
+#[test]
+fn objects_of_a_dependent_substream_end_where_another_programme_follows() {
+    let (objects, five) = (carrier::fixture(DEPENDENT), carrier::fixture(FIVE));
+    let bytes = [&objects[..], &five, &objects].concat();
+    let (found, _) = told(&bytes);
+    let of = |id: &str| found.iter().find(|(rule, _)| rule == id).map(|f| f.1);
+    assert_eq!(of("joc.program_change"), Some(2), "{found:?}");
+    assert_eq!(of("joc.missing_payload"), None, "{found:?}");
+    assert_eq!(of("joc.sequence_gap"), None, "{found:?}");
+    let set = damf("dependent", &bytes);
+    assert!(set.partial);
+    assert_eq!(set.rows.len(), 24 * FRAME - DECODER_DELAY);
+    set.says("stopped at frame group 24: the JOC objects end");
+    // a render plays the channels of the other, all of them
+    let set = render("dependent-render", &bytes);
+    assert!(!set.partial);
+    set.says("frame group 24: the JOC objects end, and the channels go on alone");
+    set.says("frame group 36: JOC objects begin after channels alone");
+    set.is_silent_about("without the JOC payload");
+    let own = channels(&five);
+    let (begin, end) = (25 * FRAME, 36 * FRAME - DECODER_DELAY);
+    let part = &set.rows[begin..end];
+    assert!(apart(part, &own[FRAME..], 0..part.len()) < 1e-6);
+}
+
+/// The same substream can be lost beside the one it hangs on: that one states
+/// what it did, and the objects go on for as long as it may come back.
+#[test]
+fn a_dependent_substream_that_is_lost_does_not_end_its_objects() {
+    let objects = carrier::fixture(DEPENDENT);
+    let groups = dependent_groups(&objects);
+    let sound = damf("dependent-sound", &objects);
+    for (lost, damaged) in [(1, false), (2, false), (3, false), (3, true)] {
+        let mut bytes = Vec::new();
+        for (g, (independent, dependent)) in groups.iter().enumerate() {
+            bytes.extend(*independent);
+            let gone = (10..10 + lost).contains(&g);
+            if !gone || damaged {
+                bytes.extend(*dependent);
+            }
+            if gone && damaged {
+                let at = bytes.len() - 9;
+                bytes[at] ^= 1;
+            }
+        }
+        let set = damf("dependent-lost", &bytes);
+        assert_eq!(set.verdict, Verdict::Faulty);
+        let (found, _) = told(&bytes);
+        let ended = found.iter().any(|(rule, _)| rule == "joc.program_change");
+        let ends = lost == 3 && !damaged;
+        assert_eq!((set.partial, ended), (ends, ends), "{lost}: {}", set.said);
+        if ends {
+            set.says("stopped at frame group 12: the JOC objects end");
+            continue;
+        }
+        assert_eq!(set.rows.len(), sound.rows.len());
+        assert!(apart(&set.rows, &sound.rows, 0..9 * FRAME) == 0.0);
+        let after = 16 * FRAME..set.rows.len();
+        assert!(apart(&set.rows, &sound.rows, after) < 1e-6);
+        // a frame that lost its whole container is filed for that
+        let missing = found
+            .iter()
+            .find(|(rule, _)| rule == "emdf.missing_container");
+        let missing = missing.map_or(0, |f| f.1);
+        assert_eq!(missing, if damaged { 0 } else { lost as u64 }, "{found:?}");
+    }
+}
+
+/// Channels a render of the objects has no loudspeaker for are not left out
+/// unsaid: the output ends before them.
+#[test]
+fn a_part_with_a_channel_that_has_no_place_ends_the_render() {
+    let back = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-31.ec3");
+    let scene = stream(&[Whole; 8]);
+    let bytes = [&scene[..], &back, &scene].concat();
+    for set in [render("back", &bytes), damf("back-damf", &bytes)] {
+        assert!(set.partial, "{}", set.said);
+        assert_eq!(set.verdict, Verdict::Faulty);
+        assert_eq!(set.rows.len(), 8 * FRAME - DECODER_DELAY);
+        set.says("stopped at frame group 8: the JOC objects end");
+    }
+}
+
+/// A part of more channels than the objects' core has is played as its
+/// independent substream has it, which has the sound of all: none of it goes
+/// under unsaid, and it is no part that lost its payloads.
+#[test]
+fn a_part_of_more_channels_is_played_whole_in_those_there_are() {
+    let seven = carrier::fixture(TONES);
+    let five = independent(&seven).concat();
+    let (head, tail) = (stream(&[Back; 8]), stream(&[Front; 8]));
+    let joined = |part: &[u8]| [&head[..], part, &tail[..]].concat();
+    let (set, plain) = (
+        render("seven", &joined(&seven)),
+        render("five", &joined(&five)),
+    );
+    assert_eq!(set.rows.len(), plain.rows.len());
+    assert!(set.rows == plain.rows);
+    let end = set.rows.len() - 7 * FRAME - 1024;
+    let coded = channels(&joined(&five));
+    assert!(apart(&plain.rows, &coded, 8 * FRAME..end) < 1e-6);
+    set.says("frame group 8: the JOC objects end, and the channels go on alone");
+    set.says(
+        "frame group 8: the channels are not those of the programme; L C R Ls Rs LFE of the \
+         independent substream play",
+    );
+    assert_eq!(
+        set.said.matches("are not those of the programme").count(),
+        1
+    );
+    set.is_silent_about("without the JOC payload");
+    set.says("mid-stream channel layout changes");
+    assert_eq!(
+        (set.verdict, plain.verdict),
+        (Verdict::Faulty, Verdict::Clean)
+    );
+    plain.is_silent_about("are not those of the programme");
+}
+
+/// Where payloads end again before anything said where their objects are, the
+/// channels play all through.
+#[test]
+fn objects_that_never_had_a_place_are_not_heard() {
+    let mut parts = vec![Back; 6];
+    parts.extend([Flat; 4]);
+    parts.extend([Placeless; 2]);
+    parts.extend([Flat; 4]);
+    parts.extend([Front; 4]);
+    let bytes = stream(&parts);
+    let set = render("never", &bytes);
+    let through = 6 * FRAME..16 * FRAME + 320;
+    assert!(apart(&set.rows, &channels(&bytes), through) < 1e-6);
 }
 
 /// The count of the objects that begin again has nothing to do with that of
@@ -741,6 +1100,65 @@ fn a_render_ends_where_the_objects_are_others() {
         assert_eq!(set.verdict, Verdict::Faulty, "{tag}");
         assert!(set.partial, "{tag}");
         assert_eq!(set.rows.len(), 10 * FRAME - DECODER_DELAY, "{tag}");
+    }
+}
+
+/// A payload that is not used for its reserved extension says what it is laid
+/// out for all the same, and the output is laid out for it.
+#[test]
+fn the_layout_of_a_reserved_payload_is_the_first() {
+    let mut parts = with(Whole, []);
+    parts[0] = Reserved;
+    let rules = [("joc.program_change", 1), ("joc.reserved_ext_config", 1)];
+    tells(&parts, &rules);
+    let set = damf("reserved", &stream(&parts));
+    assert!(set.partial);
+    set.says("stopped at frame group 1: the JOC layout changed");
+    // and the same layout goes on
+    parts[1..].fill(Config);
+    tells(&parts, &rules[1..]);
+    assert!(!damf("reserved-same", &stream(&parts)).partial);
+    // one that comes later lays out nothing: the matrices before it hold
+    let parts = with(Reserved, [10]);
+    tells(&parts, &rules[1..]);
+    assert!(!damf("reserved-later", &stream(&parts)).partial);
+}
+
+/// The number of a payload that is read counts, whatever stands before it.
+#[test]
+fn a_payload_behind_one_that_is_not_used_counts() {
+    tells(
+        &with(Twice, [10]),
+        &[("joc.size_mismatch", 1), ("emdf.payload_frequency", 1)],
+    );
+}
+
+/// Frames of channels ahead of the first that declares JOC owe no container.
+#[test]
+fn channels_ahead_of_the_objects_owe_no_container() {
+    let parts = with(Bare, 0..8);
+    tells(&parts, &[("joc.program_change", 1)]);
+    let mut sink = PcmBytes::default();
+    let source = Source::memory("ahead", stream(&parts));
+    let decoded = decode_pcm(
+        &source,
+        &PcmOptions::default(),
+        &mut sink,
+        &mut std::io::sink(),
+    )
+    .unwrap();
+    assert_eq!(decoded.findings().unwrap().verdict(), Verdict::Clean);
+    // one that lost its own is told, and so is one among channels that carry
+    // other data in theirs
+    let mut lost = parts;
+    lost[12] = Shut;
+    let mut others = with(Flat, 0..8);
+    others[3] = Bare;
+    for parts in [lost, others] {
+        tells(
+            &parts,
+            &[("joc.program_change", 1), ("emdf.missing_container", 1)],
+        );
     }
 }
 
@@ -786,4 +1204,10 @@ fn the_complexity_index_is_of_its_frame_and_not_of_the_first() {
             ("oamd.unusable", FRAMES as u64 - 1),
         ],
     );
+    // a frame without metadata has nothing to be held to
+    let mut parts = with(Fewer, [0]);
+    parts[1] = Placeless;
+    let (found, _) = told(&stream(&parts));
+    let index = found.iter().find(|(id, _)| id == "bsi.complexity_index");
+    assert_eq!(index.map(|f| f.1), Some(1), "{found:?}");
 }

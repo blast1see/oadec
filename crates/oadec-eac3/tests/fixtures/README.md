@@ -1,10 +1,10 @@
 # AC-3 and E-AC-3 fixtures: a dependent substream, and coupling
 
-Eleven short streams of generated signals, for what the authored scene under
+Twelve short streams of generated signals, for what the authored scene under
 `crates/oadec-cli/tests/fixtures` does not carry: a programme of more than 5.1
 channels, with coupling and without, a stereo programme, AC-3, a 5.1.2 JOC stream with an AC-3 core
 and height channels, the carrier of the JOC downmix configuration 2 and 4
-tests, one signal at three sampling frequencies, and two cores of 5.0 and 3.0. Nothing here is taken from a title.
+tests, one signal at three sampling frequencies, two cores of 5.0 and 3.0, and one of 3/1. Nothing here is taken from a title.
 
 They stand in a folder of their own because the tests of the command line walk
 every stream under their fixtures and hold the list to what it was.
@@ -22,13 +22,15 @@ every stream under their fixtures and hold the list to what it was.
 | `eac3-20-32000.ec3` | 4 608 | `d398b3f0ea6fa746bcc5ac49d1c3f2bf2bc08f8b6b9405d8b440b8176c54ebe6` | the same at 32 kHz, sines of 1600 and 2100 Hz |
 | `eac3-50.ec3` | 6 144 | `a1a9756e3d049d079f0ca90c5f9229174a10b6ee1ef5949b6be7b688d452339e` | 8 frames of 5.0 (`acmod 7`) at 48 kHz and 192 kbit/s: L 400 Hz, R 700 Hz, C 1100 Hz, Ls 1700 Hz, Rs 2300 Hz |
 | `eac3-30.ec3` | 4 096 | `c1962f44a0dd0ac27b9acfcffc3c383606ad60731170d6af0ea6465780d47467` | 8 frames of 3.0 (`acmod 3`) at 48 kHz and 128 kbit/s: L, R and C of the stream above. In front of the dependent substream of `eac3-71-tones.ec3`, which carries Ls and Rs too, either core makes a programme of the same seven channels |
+| `eac3-31.ec3` | 4 096 | `6114fb1764b7c8aeb93b389b506f5a3470fcb412f760d949ed6f783d95a93db7` | 8 frames of 3/1 (`acmod 5`) at 48 kHz and 128 kbit/s: L 400 Hz, R 700 Hz, C 1100 Hz, S 1700 Hz. A part whose one surround has no place among the channels of a 5.1 object programme |
 
-Three of the five streams of round 19; the other two are the first at their own rate and tones:
+Four of the six streams of round 19; the other two are the first at their own rate and tones:
 
 ```
 ffmpeg -f lavfi -i "sine=frequency=1000:sample_rate=48000" -f lavfi -i "sine=frequency=1500:sample_rate=48000" -filter_complex "[0][1]join=inputs=2:channel_layout=stereo,atrim=end_sample=12032" -c:a eac3 -b:a 96k -bitexact -f eac3 eac3-20-48000.ec3
 ffmpeg -f lavfi -i "aevalsrc=0.1*sin(2*PI*400*t)|0.1*sin(2*PI*700*t)|0.1*sin(2*PI*1100*t):s=48000:c=3.0" -af atrim=end_sample=12032 -c:a eac3 -b:a 128k -bitexact -f eac3 eac3-30.ec3
 ffmpeg -f lavfi -i "aevalsrc=0.1*sin(2*PI*400*t)|0.1*sin(2*PI*700*t)|0.1*sin(2*PI*1100*t)|0.1*sin(2*PI*1700*t)|0.1*sin(2*PI*2300*t):s=48000:c=5.0(side)" -af atrim=end_sample=12032 -c:a eac3 -b:a 192k -bitexact -f eac3 eac3-50.ec3
+ffmpeg -f lavfi -i "aevalsrc=0.1*sin(2*PI*400*t)|0.1*sin(2*PI*700*t)|0.1*sin(2*PI*1100*t)|0.1*sin(2*PI*1700*t):s=48000:c=4.0" -af atrim=end_sample=12032 -c:a eac3 -b:a 128k -bitexact -f eac3 eac3-31.ec3
 ```
 
 The stereo signal of the two coupled streams is two seconds at 48 kHz, 24 bits: a band of noise the two

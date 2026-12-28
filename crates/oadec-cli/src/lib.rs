@@ -1492,13 +1492,13 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         ..api::PcmOptions::default()
                     },
                     fill_given,
+                    threads_given: threads,
                     every: oadec_engine::stream::Every::Programmes,
                     json,
                     report,
                     pipeline_stats,
                 };
                 break 'decode joc_compat_does_nothing(joc_compat_given, err, |err| {
-                    args::say_threads_do_nothing(err, threads)?;
                     every::decode(&asked, err)
                 });
             }
@@ -1555,6 +1555,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                             ..api::PcmOptions::default()
                         },
                         fill_given,
+                        threads_given: None,
                         every: oadec_engine::stream::Every::Presentations,
                         json,
                         report,

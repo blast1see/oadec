@@ -193,6 +193,24 @@ fn threads_are_refused_where_they_do_nothing() {
         assert!(said(&ran).contains(words), "{options:?}: {}", said(&ran));
         assert!(taken(&dir).is_empty(), "{options:?}: something was written");
     }
+    // a run that is refused does not say what changes nothing in it
+    for file in [&thd, "no-such-file.ec3"] {
+        let every = [
+            "decode",
+            file,
+            "--programme",
+            "all",
+            "--joc-compat",
+            "dolby",
+        ];
+        let ran = oadec(&[&every[..], &["-o", out, "--threads", "2"]].concat(), None);
+        assert_eq!(ran.status.code(), Some(2), "{file}: {}", said(&ran));
+        assert!(
+            !said(&ran).contains("changes nothing here"),
+            "{}",
+            said(&ran)
+        );
+    }
     for threads in ["0", "17", "-1", "two"] {
         let ran = oadec(&["decode", &thd, "-o", out, "--threads", threads], None);
         assert_eq!(ran.status.code(), Some(2), "{threads}");

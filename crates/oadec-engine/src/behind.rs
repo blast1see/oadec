@@ -50,6 +50,9 @@ pub(crate) trait Target: Send + 'static {
     fn add_channels(&mut self, _channels: &[BedChannel]) -> io::Result<()> {
         Ok(())
     }
+    /// The objects are those of another programme from sample `from` on; see
+    /// [`Sink::begin_anew`].
+    fn begin_anew(&mut self, _from: u64) {}
     /// Whether [`Target::note_payload`] does anything: the payloads are
     /// held for the writer only then.
     fn takes_payloads(&self) -> bool {
@@ -86,6 +89,10 @@ impl Target for Sink {
         Sink::add_channels(self, channels)
     }
 
+    fn begin_anew(&mut self, from: u64) {
+        Sink::begin_anew(self, from);
+    }
+
     fn takes_payloads(&self) -> bool {
         self.is_render()
     }
@@ -113,6 +120,8 @@ enum Op {
     Payload { oamd: Box<Oamd>, at: PayloadTime },
     /// The rows from here on have these channels behind the elements.
     Channels(Vec<BedChannel>),
+    /// The objects are those of another programme from this sample on.
+    Anew(u64),
     /// One write call of what the decode said, the text up to `end` in
     /// [`Batch::text`] from where the call before it ends.
     Said { end: usize },
@@ -282,6 +291,12 @@ impl<S: Target> Behind<S> {
         self.batch.ops.push(Op::Channels(channels));
     }
 
+    /// The events from here on are those of another programme, which begins at
+    /// sample `from`, as [`Sink::begin_anew`].
+    pub(crate) fn begin_anew(&mut self, from: u64) {
+        self.batch.ops.push(Op::Anew(from));
+    }
+
     /// Ends a unit: the batch is sent once it holds its units.
     ///
     /// # Errors
@@ -364,7 +379,11 @@ impl<S: Target> Behind<S> {
                         start = *end;
                     }
                     Op::Flushed => remarks.flush()?,
-                    Op::Frames { .. } | Op::Event(..) | Op::Payload { .. } | Op::Channels(..) => {}
+                    Op::Frames { .. }
+                    | Op::Event(..)
+                    | Op::Payload { .. }
+                    | Op::Channels(..)
+                    | Op::Anew(..) => {}
                 }
             }
         }
@@ -518,6 +537,10 @@ fn write_batch<S: Target>(sink: &mut S, batch: &Batch) -> Option<(usize, io::Err
                 Ok(())
             }
             Op::Channels(channels) => sink.add_channels(channels),
+            &Op::Anew(from) => {
+                sink.begin_anew(from);
+                Ok(())
+            }
             Op::Said { .. } | Op::Flushed => Ok(()),
         };
         if let Err(e) = result {

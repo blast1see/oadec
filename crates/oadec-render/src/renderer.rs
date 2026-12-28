@@ -314,6 +314,11 @@ struct Slot {
     to_target: Option<([f64; 3], f64)>,
     /// The state of the last change that took effect.
     state: Option<ElementState>,
+    /// The sample from which nothing before it counts
+    /// ([`Renderer::begin_anew`]).
+    anew: Option<u64>,
+    /// It has begun anew: its next target holds from its own sample on.
+    joined: bool,
     /// The state the gains were last worked out for, and those gains
     /// ([`Renderer::gains`]). Emptied where the trims or `distributed`
     /// change, which they depend on too; the rest of what they depend on
@@ -340,8 +345,19 @@ impl Slot {
             from_target: None,
             to_target: None,
             state: None,
+            anew: None,
+            joined: false,
             known: None,
         }
+    }
+
+    /// Leaves where the element was and how loud: it is silent until its next
+    /// target.
+    fn forget(&mut self) {
+        self.anew = None;
+        self.joined = true;
+        self.started = false;
+        self.state = None;
     }
 
     fn gain_at(&self, c: usize, sample: u64) -> f32 {
@@ -720,6 +736,21 @@ impl Renderer {
             slot.start = self.position;
             slot.started = true;
             self.slots.push(slot);
+        }
+    }
+
+    /// Another programme of the same elements begins at sample `from`: from
+    /// there on no element is where it was or as loud, and the first target it
+    /// is given holds at once. There is no way to it from the place of an
+    /// object of the programme before, and no ramp from silence either: what
+    /// plays up to there is for the caller to cross over from. Events queued
+    /// for `from` or later are dropped, so this comes before those of the new
+    /// programme. Channels of [`Self::add_channels`] play on.
+    pub fn begin_anew(&mut self, from: u64) {
+        for &index in self.ids.values() {
+            let slot = &mut self.slots[index];
+            slot.pending.retain(|change| change.at < from);
+            slot.anew = Some(from);
         }
     }
 
@@ -1210,14 +1241,19 @@ impl Renderer {
             let mut s = 0usize;
             while s < frames {
                 let now = pos + s as u64;
+                if slot.anew.is_some_and(|at| at <= now) {
+                    slot.forget();
+                }
                 while slot.pending.front().is_some_and(|c| c.at <= now) {
                     let change = slot.pending.pop_front().expect("front exists");
-                    slot.apply(change, now, self.initial_ramp);
+                    slot.apply(change, now, self.initial_ramp && !slot.joined);
                 }
-                let next = slot
-                    .pending
-                    .front()
-                    .map_or(frames, |c| (c.at - pos).min(frames as u64) as usize);
+                let coming = slot.pending.front().map(|c| c.at);
+                let next = coming
+                    .into_iter()
+                    .chain(slot.anew)
+                    .min()
+                    .map_or(frames, |at| (at - pos).min(frames as u64) as usize);
                 if !slot.started || slot.kind == Element::Silent {
                     s = next;
                     continue;
@@ -2315,6 +2351,51 @@ mod tests {
         r.set_bed_distribution(true, &[distributed], r.position);
         assert!(before.iter().any(|s| *s != 0.0));
         assert_eq!(run(&mut r, &input), before);
+    }
+
+    /// Elements that begin anew have nothing of where they were: not the
+    /// place, not what was still to come, not the way from there. The channels
+    /// added play on.
+    #[test]
+    fn elements_that_begin_anew_are_where_their_next_event_has_them() {
+        let elements = [
+            (Element::Object, 10),
+            (Element::Bed(BedChannel::C), 2),
+            (Element::Bed(BedChannel::LFE), 3),
+        ]
+        .map(|(kind, id)| ElementSpec { id: Some(id), kind });
+        let (left, right) = ([-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]);
+        for ramp in [RampMode::Gain, RampMode::Position] {
+            let options = RenderOptions {
+                ramp,
+                ..RenderOptions::default()
+            };
+            let layout = layout("5.1").unwrap();
+            let mut r = Renderer::with_options(layout, &elements, options)
+                .unwrap()
+                .with_initial_ramp();
+            r.push(0, 0, &object(left, 0)).unwrap();
+            r.push(1, 0, &bed(Gain::Db(0), 0)).unwrap();
+            r.push(2, 0, &bed(Gain::Db(0), 0)).unwrap();
+            // the metadata of before reaches past the place
+            r.push(0, 14, &object(left, 0)).unwrap();
+            r.add_channels(&[BedChannel::Ls]);
+            r.begin_anew(8);
+            r.push(0, 12, &object(right, 4)).unwrap();
+            r.push(0, 20, &object(left, 4)).unwrap();
+            let out = run(&mut r, &[1.0; 4 * 32]);
+            let rows: Vec<&[f32]> = out.as_chunks::<6>().0.iter().map(|row| &row[..]).collect();
+            let is = |rows: &[&[f32]], l: f32, r: f32, beds: f32| {
+                let expected = [l, r, beds, beds, 1.0, 0.0];
+                rows.iter().all(|row| near(row, &expected.map(f64::from)))
+            };
+            assert!(is(&rows[..8], 1.0, 0.0, 1.0), "{:?}", &rows[..8]);
+            assert!(is(&rows[8..12], 0.0, 0.0, 0.0), "{:?}", &rows[8..12]);
+            assert!(is(&rows[12..=20], 0.0, 1.0, 0.0), "{:?}", &rows[12..=20]);
+            // from there on it is on its way as ever
+            assert!(rows[22][0] < 0.9 && rows[22][1] < 0.9, "{:?}", rows[22]);
+            assert!(is(&rows[24..], 1.0, 0.0, 0.0), "{:?}", &rows[24..]);
+        }
     }
 
     /// Under the table 6 reading, beds go by table 6 of the 5.1, unwarped,

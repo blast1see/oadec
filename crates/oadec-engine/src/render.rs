@@ -730,6 +730,12 @@ impl RenderWriter {
         Ok(())
     }
 
+    /// The objects are those of another programme from sample `from` on
+    /// ([`Renderer::begin_anew`]).
+    pub(crate) fn begin_anew(&mut self, from: u64) {
+        self.renderer.begin_anew(from);
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         let n = self.renderer.elements();
         let frames = self.input.len().checked_div(n).unwrap_or(0);
