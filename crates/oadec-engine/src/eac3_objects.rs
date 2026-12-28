@@ -37,7 +37,7 @@ use crate::damf::{Options, TimedOamd, Warp, note_no_warp_mode_for, open_sink_for
 use crate::decode::format_duration;
 use crate::eac3::{Cut, Rate, RateStop, for_each_cut, for_each_cut_read};
 use crate::fill::{self, Fill, Filler};
-use crate::integrity::{Findings, Missing, MissingBasis, Verdict};
+use crate::integrity::{Findings, JOC_TAIL, Missing, MissingBasis, Verdict};
 use crate::joc_part::{JocChange, JocGroup, JocWatch, Stop, bed_channels, stands_after};
 use crate::missing::{JocCounter, JocSeq, MissingList};
 use crate::object_stream::{
@@ -1055,6 +1055,20 @@ impl Pipeline {
         };
         let way = ((row - turn.at) as f64 + 0.5) / CROSSFADE as f64;
         turn.from + (turn.to - turn.from) * way.min(1.0)
+    }
+
+    /// How many of the rows given out, counted from the last, were made with
+    /// silence after the end of the stream: those the filter banks held back
+    /// ([`JOC_TAIL`]), from the first on that has objects in it. The channels
+    /// are decoded to their end.
+    fn flushed_tail(&self) -> u64 {
+        if self.turns.is_empty() {
+            return JOC_TAIL;
+        }
+        (1..=JOC_TAIL.min(self.taken))
+            .rev()
+            .find(|back| self.channels_at(self.taken - back) < 1.0)
+            .unwrap_or(0)
     }
 
     /// Follows the three rules of `compat`: where the first frame starts
@@ -3124,10 +3138,11 @@ pub fn write_as(
         }
         rows_written += remaining as u64;
     }
-    if !opts.metadata_only && opts.joc.low_fir.is_none() {
+    let tail = pipeline.as_ref().map_or(0, Pipeline::flushed_tail);
+    if tail > 0 && opts.joc.low_fir.is_none() {
         // before the files take their names: an output that cannot have its
         // name has the samples too
-        source.record().flushed_tail(crate::integrity::JOC_TAIL);
+        source.record().flushed_tail(tail);
     }
     let (summary, frames, splices, seq_gaps) = if let Some(pl) = pipeline {
         (
