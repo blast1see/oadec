@@ -1313,6 +1313,28 @@ fn a_damaged_frame_does_not_end_the_objects() {
     assert_eq!(set.missing, 0);
 }
 
+/// A frame that does not decode though its checksum holds is told as that: it
+/// is silence, which owes no container and no payload.
+#[test]
+fn a_frame_that_does_not_decode_lost_no_container() {
+    let mut bytes = stream(&[Whole; 12]);
+    let frames = independent(&bytes);
+    let from: usize = frames[..6].iter().map(|frame| frame.len()).sum();
+    let length = frames[6].len();
+    let frame = &mut bytes[from..from + length];
+    frame[length / 4..length - 2].fill(0xFF);
+    oadec_eac3::repair::fix_crcs(frame).expect("a frame");
+    let (found, clean) = told(&bytes);
+    assert!(!clean);
+    assert!(
+        found.contains(&("frame.decode".to_string(), 1)),
+        "{found:?}"
+    );
+    for rule in ["emdf.missing_container", "joc.missing_payload"] {
+        assert!(!found.iter().any(|(id, _)| id == rule), "{found:?}");
+    }
+}
+
 /// A payload no frame declares is used and told of; where payloads end in
 /// such a stream only their number says so.
 #[test]
