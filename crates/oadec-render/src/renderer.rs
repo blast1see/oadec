@@ -2400,47 +2400,66 @@ mod tests {
                 r.push(object_index, at, &back).unwrap();
                 r.push(index, at + 8, &bed(Gain::Db(-6), 0)).unwrap();
             };
-            let input = |frames: usize| {
-                let mut row = vec![0.0; object_index + 1];
-                (row[index], row[object_index]) = (1.0, 0.5);
-                row.repeat(frames)
-            };
             let set = |r: &mut Renderer, at: u64| {
                 r.set_bed_distribution(true, std::slice::from_ref(&spread), at);
                 if trims {
                     r.set_trims(Trims::Off, at);
                 }
             };
+            // the programme of before, its settings and an event close to its end
+            let play_before = |r: &mut Renderer, had: Option<u64>| {
+                play(r, 0);
+                if let Some(at) = had {
+                    set(r, at);
+                }
+                r.push(index, 36, &bed(Gain::Db(0), 0)).unwrap();
+            };
+            let input = |frames: usize| {
+                let mut row = vec![0.0; object_index + 1];
+                (row[index], row[object_index]) = (1.0, 0.5);
+                row.repeat(frames)
+            };
             let outs = layout.channels();
-            // the programme of before alone, and the new one alone, with the
-            // settings of its own or without
-            let mut before = new();
-            play(&mut before, 0);
-            set(&mut before, 0);
-            let before = run(&mut before, &input(40));
-            for own in [false, true] {
-                let mut alone = new();
-                play(&mut alone, 0);
-                if own {
-                    set(&mut alone, 0);
-                }
-                let alone = run(&mut alone, &input(100));
-                assert_eq!(before[..outs] == alone[..outs], own, "{name}");
-                let mut r = new();
-                play(&mut r, 0);
-                set(&mut r, 0);
-                let mut out = run(&mut r, &input(20));
-                r.push(index, 60, &bed(Gain::Db(0), 0)).unwrap();
-                r.begin_anew(40);
-                assert_eq!(*r.trims(), Trims::default());
-                play(&mut r, 40);
-                if own {
+            // the programme of before alone, and the new one alone, each with
+            // the settings of its own or without; a switch at 4 is still on
+            // its way where the new one begins
+            for (had, own) in [None, Some(0), Some(4)]
+                .into_iter()
+                .flat_map(|had| [(had, false), (had, true)])
+            {
+                let mut before = new();
+                play_before(&mut before, had);
+                let before = run(&mut before, &input(40));
+                // the settings after the first events, or ahead of them
+                for first in [0, 4] {
+                    let begin = |r: &mut Renderer, at: u64, settings: u64| {
+                        if own && first > 0 {
+                            set(r, settings);
+                        }
+                        play(r, at + first);
+                        if own && first == 0 {
+                            set(r, settings);
+                        }
+                    };
+                    let mut alone = new();
+                    begin(&mut alone, 0, 0);
+                    let alone = run(&mut alone, &input(100));
+                    if first == 0 {
+                        let same = own == (had == Some(0));
+                        assert_eq!(before[..outs] == alone[..outs], same, "{name} {had:?}");
+                    }
+                    let mut r = new();
+                    play_before(&mut r, had);
+                    let mut out = run(&mut r, &input(20));
+                    r.push(index, 60, &bed(Gain::Db(0), 0)).unwrap();
+                    r.begin_anew(40);
+                    assert_eq!(*r.trims(), Trims::default());
                     // from ahead of the first place, as a payload has them
-                    set(&mut r, 30);
+                    begin(&mut r, 40, 30);
+                    out.extend(run(&mut r, &input(120)));
+                    assert_eq!(out[..40 * outs], before, "{name} {had:?} {own} {first}");
+                    assert_eq!(out[40 * outs..], alone, "{name} {had:?} {own} {first}");
                 }
-                out.extend(run(&mut r, &input(120)));
-                assert_eq!(out[..40 * outs], before, "{name} {own}");
-                assert_eq!(out[40 * outs..], alone, "{name} {own}");
             }
         }
     }
