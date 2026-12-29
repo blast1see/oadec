@@ -12,13 +12,17 @@
 //! - **Order.** [`ObjectEvent::Opened`] comes once, before any metadata and
 //!   PCM. What a unit brings comes in the order of the units, and for each its
 //!   findings, then its metadata, then the PCM it releases.
-//! - **Time.** Every `first_sample` counts the samples delivered for a column
-//!   since the start of the call. A gap adds none. The container offset of a
-//!   payload is already in [`OamdRef::first_sample`].
-//! - **Damage.** The samples are those that were decoded, and none is muted: a
-//!   burst after missing access units of a TrueHD stream is delivered, where
-//!   a decode to files mutes it ([`crate::burst`]). Damage is told as an
-//!   [`ObjectFinding`], and what is done about it is the receiver's.
+//! - **Time.** Every `first_sample` is on one axis, the samples delivered for
+//!   a column since the start of the call. A gap adds none. The container
+//!   offset of a payload is already in [`OamdRef::first_sample`]. That of a
+//!   finding is how much was delivered when it was told, which for JOC is
+//!   behind the place it is about ([`ObjectFinding::Gap`]).
+//! - **Damage.** It is told as an [`ObjectFinding`] and not muted: a burst
+//!   after missing access units of a TrueHD stream is delivered, where a
+//!   decode to files mutes it ([`crate::burst`]). What is done about it is the
+//!   receiver's. The objects that [`ObjectStreamOptions::joc_compat`] has
+//!   silent where the JOC sequence counter starts again are silent here too:
+//!   that is how they are made, and no damage.
 //! - **One section.** Where the configuration changes, the audio of the old
 //!   one is delivered to its end and the call returns
 //!   [`ObjectEnd::Stopped`]. Reading on into a new section will be an option
@@ -210,8 +214,8 @@ pub struct OamdRef<'a> {
 }
 
 /// PCM rows in stream column order, with signed 24-bit values stored in i32:
-/// full scale is 8 388 608, and a decoded value beyond it is clipped. How many
-/// rows a block has is not promised.
+/// full scale is 8 388 608, and decoded values are clipped to -8 388 608 to
+/// 8 388 607. How many rows a block has is not promised.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct ObjectBlock<'a> {
@@ -265,10 +269,10 @@ pub enum ObjectStopReason {
 
 /// Timing, integrity and configuration reports.
 ///
-/// In every one, `unit` is the zero-based access unit or frame group it is
-/// about, one past the last for what follows the last, and `first_sample` is
-/// the place on the delivered PCM axis: the samples delivered before it. A
-/// variant with fields can gain some, so another crate matches it with `..`.
+/// A `unit` is the zero-based access unit or frame group the finding is about,
+/// one past the last for what follows the last. A `first_sample` is the
+/// samples delivered when it is told. A variant with fields can gain some, so
+/// another crate matches it with `..`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ObjectFinding<'a> {
@@ -292,7 +296,9 @@ pub enum ObjectFinding<'a> {
         /// Where it would have been on the delivered PCM axis.
         first_sample: u64,
     },
-    /// A late access unit in the interval closed by a restart, stop or EOF.
+    /// A late access unit in the interval closed by a restart, stop or EOF. One
+    /// that is told as the [`Branch::delivery_shortfall`] of the jump at that
+    /// restart is not told here as well.
     #[non_exhaustive]
     MissedOutput {
         /// The samples delivered when this is told, which is not where the
@@ -308,8 +314,12 @@ pub enum ObjectFinding<'a> {
     Gap {
         /// The unit after the gap.
         unit: u64,
-        /// The place of the gap on the delivered PCM axis, which goes on
-        /// without it.
+        /// The samples delivered when this is told; the axis goes on without
+        /// the gap. For TrueHD that is the place of the gap. For JOC it is
+        /// behind the place, as the synthesis still holds samples of the
+        /// groups before it and the silence a stream begins with may not be
+        /// delivered yet: the place is the [`OamdRef::base_sample`] of the
+        /// metadata of `unit`, where that unit brings any.
         first_sample: u64,
         /// The first byte skipped, or of the unit after the gap where no
         /// bytes were.

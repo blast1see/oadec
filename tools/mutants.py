@@ -12593,6 +12593,26 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3_objects.rs',
      '            if let Some(reason) = change {\n                self.flush(out)?;\n',
      '            if let Some(reason) = change {\n'),
+    ('r20-p6-a-joc-gap-is-told-at-its-group',
+     'crates/oadec-engine/src/object_stream.rs',
+     '            first_sample: self.samples(),\n            offset,\n',
+     '            first_sample: match &self.config {\n'
+     '                Some(c) if c.codec == ObjectCodec::Eac3Joc => unit * 1536,\n'
+     '                _ => self.samples(),\n            },\n            offset,\n'),
+    ('r20-p6-a-gap-is-no-error',
+     'crates/oadec-engine/src/object_stream.rs',
+     '            ObjectFinding::Gap { .. } => 1,\n',
+     '            ObjectFinding::Gap { .. } => 0,\n'),
+    ('r20-p6-an-error-of-the-reader-is-an-end',
+     'crates/oadec-engine/src/object_stream.rs',
+     '                Ok(e) => Err(ObjectError::Io(e)),\n',
+     '                Ok(_) => Ok(ObjectEnd::Complete(stage.delivery.stats)),\n'),
+    ('r20-p6-an-error-of-the-reader-gives-the-held-samples',
+     'crates/oadec-engine/src/object_stream.rs',
+     '        Err(e) => match e.downcast::<ObjectError>() {\n',
+     '        Err(e) => match {\n            if let ObjectDecoder::Joc(stream) = &mut stage.decoder {\n'
+     '                let _ = stream.finish(&mut stage.delivery);\n            }\n'
+     '            e.downcast::<ObjectError>()\n        } {\n'),
 ]
 
 

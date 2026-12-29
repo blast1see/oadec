@@ -730,9 +730,10 @@ begin  = first_sample + 32 * block.block_offset_factor * f
 length = block.ramp_duration * f
 ```
 
-PCM blocks use interleaved signed 24-bit values stored in `i32`. The first
-sample of each block counts samples delivered since the start of the call, as
-every `first_sample` does, and `ObjectStats::samples` is what they come to.
+PCM blocks use interleaved signed 24-bit values stored in `i32`, clipped to
+-8,388,608 to 8,388,607. The first sample of each block counts samples
+delivered since the start of the call, the axis of every `first_sample`, and
+`ObjectStats::samples` is what they come to.
 The section number is always zero in this version. TrueHD timing events
 report branches, duplicates and gaps on this axis, and gaps add no samples.
 A gap of zero bytes is one that the clocks of a TrueHD stream or the JOC
@@ -742,13 +743,23 @@ Other E-AC-3 byte gaps are delivered with the first frame group starting after t
 or after the final PCM if no group follows. JOC rows can arrive after the
 group that describes them.
 
-Damage is told and not muted. `oadec decode` mutes a burst after missing access units of
-a TrueHD stream ([After a loss](truehd.md#after-a-loss)) unless it is given
+The `first_sample` of a finding is how many samples were delivered when it was
+told. For a TrueHD `Gap` that is its place. For a JOC `Gap` it is behind the
+place, because the synthesis still holds samples of the groups before it, and
+before `Opened` the silence the stream begins with is not delivered yet. The
+place of a gap is the `base_sample` of the metadata of the unit it names, where
+that unit brings any.
+
+Damage is told and not muted. `oadec decode` mutes a burst after missing access
+units of a TrueHD stream ([After a loss](truehd.md#after-a-loss)) unless it is given
 `--on-burst keep`; this reader delivers what was decoded there, which can be
 noise at full scale, and tells the loss as a `Gap`. A receiver that plays what
 it is given has to decide for itself what it does behind a `Gap`, a
-`MissedOutput` or a `Damaged`. Where a unit cannot be decoded the decoder gives
-silence in its place, which is told as `Damaged` or as a concealed carrier.
+`MissedOutput` or a `Damaged`. A TrueHD unit that cannot be decoded is silence,
+and is told as `Damaged`. A concealed E-AC-3 frame is silence in the channels
+only it has, and is told as `Damaged` or as a concealed carrier. The objects go
+on from the channels that were decoded, with the matrices of the group before:
+a group whose core is sound is not silent because its carrier is concealed.
 What a restart of the JOC sequence counter does to the objects is no damage but
 part of making them, under the rules of `joc_compat`, as in a decode to files.
 
@@ -762,8 +773,9 @@ EOF are synthesised with silence after them and match a file decode cut at that
 point. An input or sink error stops delivery at the point of failure.
 
 TrueHD reports `MissedOutput` when a restart closes an interval with a late
-unit. If a late unit is still pending, it is reported before `ConfigChange`
-or the final result. Its `first_sample` marks delivery when the report was
+unit, unless the restart is a jump that is told with the late unit in it, as
+the `delivery_shortfall` of its `Branch`. If a late unit is still pending, it is
+reported before `ConfigChange` or the final result. Its `first_sample` marks delivery when the report was
 made, and the shortfall identifies the late unit.
 
 `Complete` with `errors: 0` is not a conformance verdict. Use `oadec verify`
@@ -876,8 +888,8 @@ carry. The object stream starts at sample zero. The auditor
 checks that origin against the output timestamps and against FFOA or the
 BWF time reference when present. A TrueHD stream whose decode fills a timing
 gap with silence always differs, since the reader adds no samples for the gap.
-The reader mutes nothing either: decode a TrueHD stream that lost access units
-with `--on-burst keep` to compare it.
+The reader does not mute a burst either: decode a TrueHD stream that lost
+access units with `--on-burst keep` to compare it.
 A gap the decode [leaves as it is](truehd.md#damaged-access-units)
 makes no such difference.
 

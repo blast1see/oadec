@@ -45,6 +45,10 @@ struct Capture {
     /// The unit told of last, and what of it: 0 a finding, 1 metadata, 2 PCM.
     place: (u64, u8),
     change: Option<ObjectStop>,
+    /// The unit and the first sample of each gap.
+    gaps: Vec<(u64, u64)>,
+    /// What the findings come to in `ObjectStats::errors`.
+    errors: u64,
 }
 
 impl Capture {
@@ -81,6 +85,35 @@ impl Capture {
         self.place = place;
     }
 
+    /// Holds the numbers of a finding: its first sample is what was delivered
+    /// before it, and a damage is counted.
+    fn counted(&mut self, finding: &ObjectFinding<'_>) {
+        let columns = self.configuration.as_ref().map_or(1, |c| c.columns.len());
+        let delivered = (self.pcm.len() / columns) as u64;
+        match *finding {
+            ObjectFinding::Gap {
+                unit, first_sample, ..
+            } => {
+                assert_eq!(first_sample, delivered, "{finding:?}");
+                self.gaps.push((unit, first_sample));
+                self.errors += 1;
+            }
+            ObjectFinding::Branch { first_sample, .. }
+            | ObjectFinding::Duplicate { first_sample, .. }
+            | ObjectFinding::MissedOutput { first_sample, .. } => {
+                assert_eq!(first_sample, delivered, "{finding:?}");
+            }
+            ObjectFinding::Damaged { count, .. } => {
+                assert!(count > 0, "{finding:?}");
+                self.errors += count;
+            }
+            ObjectFinding::CarrierCrc { status, .. } => {
+                self.errors += u64::from(status != CarrierCrc::Valid);
+            }
+            _ => {}
+        }
+    }
+
     /// Holds what the call returned to what it told.
     fn ended_as_told(&self, end: &ObjectEnd) {
         let stats = match end {
@@ -94,15 +127,31 @@ impl Capture {
             }
             _ => unreachable!("unexpected end: {end:?}"),
         };
-        let columns = self.configuration.as_ref().unwrap().columns.len();
-        assert_eq!(stats.samples as usize * columns, self.pcm.len());
+        let config = self.configuration.as_ref().unwrap();
+        assert_eq!(
+            stats.samples as usize * config.columns.len(),
+            self.pcm.len()
+        );
         assert_eq!(stats.payloads as usize, self.payloads.len());
+        assert_eq!(stats.errors, self.errors);
+        // the place of a gap, where the unit after it brings metadata
+        for &(unit, first_sample) in &self.gaps {
+            for payload in self.payloads.iter().filter(|p| p.0 == unit) {
+                match config.codec {
+                    ObjectCodec::TrueHd => assert_eq!(payload.2, first_sample),
+                    _ => assert!(payload.2 >= first_sample),
+                }
+            }
+        }
     }
 }
 
 impl ObjectSink for Capture {
     fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
         self.in_order(&event);
+        if let ObjectEvent::Finding(finding) = &event {
+            self.counted(finding);
+        }
         match event {
             ObjectEvent::Opened(config) => {
                 assert!(self.configuration.replace(config.clone()).is_none());
@@ -129,6 +178,7 @@ impl ObjectSink for Capture {
                 let config = self.configuration.as_ref().unwrap();
                 assert_eq!(block.first_sample as usize * block.columns, self.pcm.len());
                 assert_eq!(block.columns, config.columns.len());
+                assert!(block.frames > 0);
                 assert_eq!(block.frames * block.columns, block.pcm.len());
                 self.blocks.push(block.frames);
                 self.pcm.extend_from_slice(block.pcm);
@@ -472,6 +522,12 @@ fn joc_carriers_whose_header_does_not_read_keep_their_place() {
     assert_eq!(stats.samples, groups.len() as u64 * 1536 - 256);
     assert!(out.pcm == expected.pcm);
     assert!(out.pcm == damf_pcm(&damaged, "joc-lost-headers"));
+    // the objects go on from the sound core
+    let group = 1536 * out.configuration.as_ref().unwrap().columns.len();
+    for lost in lost {
+        let rows = &out.pcm[lost * group..][..group];
+        assert!(rows.iter().any(|&sample| sample != 0), "group {lost}");
+    }
     assert_eq!(out.payloads, expected.payloads);
     let (gaps, rest): (Vec<_>, Vec<_>) = out
         .events
@@ -1636,9 +1692,11 @@ fn the_fields_of_a_payload_place_its_blocks_and_ramps() {
     struct Places {
         rate: u32,
         factor: u32,
-        timeline: Timeline,
-        payloads: usize,
         raw: Vec<u32>,
+        /// The updates behind the first payload, and those of them whose
+        /// payload or block has an offset.
+        later: usize,
+        offset: usize,
     }
     impl ObjectSink for Places {
         fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
@@ -1646,7 +1704,6 @@ fn the_fields_of_a_payload_place_its_blocks_and_ramps() {
                 ObjectEvent::Opened(config) => {
                     self.rate = config.sample_rate;
                     self.factor = config.block_offset_factor;
-                    self.timeline.set_truehd_rate(config.sample_rate);
                 }
                 ObjectEvent::Metadata(m) => {
                     let timing = &m.payload.object_element().unwrap().timing;
@@ -1659,31 +1716,36 @@ fn the_fields_of_a_payload_place_its_blocks_and_ramps() {
                             + u64::from(timing.sample_offset) * u64::from(self.factor)
                     );
                     let factor = u64::from(self.factor);
-                    let block = timing.blocks[0];
-                    let begins =
-                        m.first_sample + 32 * u64::from(block.block_offset_factor) * factor;
-                    let ramp = u32::from(block.ramp_duration) * self.factor;
-                    assert!(block.block_offset_factor > 0 && ramp > 0);
-                    let mut events = Vec::new();
-                    self.timeline.push(
+                    // a timeline of its own for each payload: what a payload
+                    // repeats is an event of it too
+                    let mut timeline = Timeline::default();
+                    if self.factor == 2 {
+                        timeline.set_truehd_rate(self.rate);
+                    }
+                    let mut updates = 0;
+                    timeline.push_with_block(
                         m.payload,
                         m.base_sample,
                         u64::from(m.container_offset),
-                        |e| {
-                            let ramp = match &e.state {
+                        true,
+                        |event, block, _| {
+                            let block = timing.blocks[block];
+                            let begins =
+                                m.first_sample + 32 * u64::from(block.block_offset_factor) * factor;
+                            let ramp = match &event.state {
                                 ElementState::Bed(bed) => bed.ramp,
                                 ElementState::Object(object) => object.ramp,
                             };
-                            events.push((e.sample_pos, ramp));
+                            assert_eq!(event.sample_pos, begins);
+                            assert_eq!(ramp, u32::from(block.ramp_duration) * self.factor);
+                            updates += 1;
+                            self.later += usize::from(m.base_sample > 0);
+                            self.offset += usize::from(
+                                timing.sample_offset > 0 && block.block_offset_factor > 0,
+                            );
                         },
                     )?;
-                    if self.payloads == 0 {
-                        assert!(!events.is_empty());
-                    }
-                    for event in events {
-                        assert_eq!(event, (begins, ramp));
-                    }
-                    self.payloads += 1;
+                    assert!(updates > 0);
                     self.raw.push(m.container_offset);
                 }
                 _ => {}
@@ -1691,14 +1753,83 @@ fn the_fields_of_a_payload_place_its_blocks_and_ramps() {
             Ok(())
         }
     }
-    for rate in [48_000, 96_000] {
+    let of = |bytes: &[u8]| {
         let mut places = Places::default();
-        let bytes = truehd(rate, 21);
-        decode_object_reader(&bytes[..], &ObjectStreamOptions::default(), &mut places).unwrap();
+        decode_object_reader(bytes, &ObjectStreamOptions::default(), &mut places).unwrap();
+        assert!(places.later > 0);
+        places
+    };
+    for rate in [48_000, 96_000] {
+        let places = of(&truehd(rate, 21));
         assert_eq!((places.rate, places.factor), (rate, rate / 48_000));
         // the offset is told as the container has it
         assert_eq!(places.raw, [5; 21]);
+        assert!(places.offset > 0);
     }
+    // the same of JOC, the block of each group at another step
+    let bytes = carrier::fixture(FIXTURE_512);
+    let joc = carrier::joc_payloads(&bytes);
+    let header = oadec_emdf::joc::JocHeader::parse(joc[0].as_ref().unwrap()).unwrap();
+    let bytes = carrier::with_containers(&bytes, |group| {
+        let mut spec = payload_spec(header.num_objects);
+        let ElementBody::Object(object) = &mut spec.elements[0].body else {
+            unreachable!("the payload is one of objects")
+        };
+        object.timing.blocks[0].offset_factor = group as u8 % 5 + 1;
+        Some(carrier::emdf_container(&[
+            (PAYLOAD_ID_OAMD, &spec.write().unwrap()),
+            (PAYLOAD_ID_JOC, joc[group].as_ref().unwrap()),
+        ]))
+    })
+    .unwrap();
+    let places = of(&bytes);
+    assert_eq!((places.factor, places.raw.len()), (1, joc.len()));
+    assert!(places.offset > places.later / 2);
+    // payloads that differ from one another, of both codings
+    for scene in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let bytes = carrier::fixture(&format!("../oadec-cli/tests/fixtures/{scene}"));
+        assert_eq!(of(&bytes).factor, 1, "{scene}");
+    }
+}
+
+/// A gap of a JOC stream is told with what was delivered until then, which is
+/// behind its place: the synthesis holds samples back, and before the
+/// programme opens the silence it begins with is not delivered yet. The place
+/// is the base of the metadata of the group it names.
+#[test]
+fn a_joc_gap_is_told_behind_its_place() {
+    let base_of = |out: &Capture, unit: u64| {
+        let payload = out.payloads.iter().find(|p| p.0 == unit);
+        payload.expect("metadata of the group behind the gap").2
+    };
+    let clean = carrier::fixture(FIXTURE_512);
+    let groups = carrier::groups(&clean).unwrap();
+    let (at, next) = (groups[9][0].0, groups[10][0].0);
+    let junk = [&clean[..at], &[0x55; 333], &clean[at..]].concat();
+    let cut = [&clean[..at], &clean[next..]].concat();
+    for bytes in [junk, cut] {
+        let (_, out) = read(&bytes, &[4096]);
+        // the number is that of this decoder and no promise
+        assert_eq!(out.gaps, [(9, 12_351)]);
+        assert_eq!(base_of(&out, 9), 9 * 1536);
+    }
+
+    // cores that are concealed, and skipped bytes before the first group of a
+    // programme: the last core has no frame behind it and is among the bytes
+    let scene = fixture_of_other_objects();
+    let mut core = scene[..carrier::groups(&scene).unwrap()[0][0].1.frame_bytes].to_vec();
+    *core.last_mut().unwrap() ^= 1;
+    let bytes = [&core.repeat(5)[..], &[0x55; 123], &scene].concat();
+    let (_, out) = read(&bytes, &[4096]);
+    let [(unit, 0)] = out.gaps[..] else {
+        panic!("{:?}", out.gaps)
+    };
+    let told = |start: &str| out.events.iter().position(|e| e.starts_with(start));
+    assert!(told("Finding(Gap") < told("Opened"));
+    assert!(
+        out.events[told("Finding(Gap").unwrap()].contains(&format!("bytes: {},", core.len() + 123))
+    );
+    assert_eq!((unit, base_of(&out, unit)), (4, 4 * 1536));
 }
 
 /// Behind missing access units the samples are what was decoded, a burst with
