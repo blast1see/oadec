@@ -1058,7 +1058,7 @@ impl EverySink for FailsAt {
 
 /// A programme whose output fails has spent what it filled, and those that
 /// are ended behind it have the rest: also where the place is filled only at
-/// the end of the stream, with the group that waited there.
+/// the end of the stream, whether its silence or what is behind it fails.
 #[test]
 fn r20_p8_a_programme_that_fails_at_the_end_has_spent_its_silence() {
     for counters in [&[1, 2, 514, 515][..], &[1, 2, 514, 515, 516]] {
@@ -1079,18 +1079,22 @@ fn r20_p8_a_programme_that_fails_at_the_end_has_spent_its_silence() {
         let (end, sink) = run(usize::MAX);
         assert_eq!(end.members.len(), 2);
         assert!(matches!(end.members[0], (0, MemberEnd::Ended(_))));
-        // the last call is for the group that waited for the end
-        let (end, sink) = run(sink.calls);
-        let whole = (counters.len() - 1 + 511) * GROUP * 6 * 4;
-        assert_eq!(sink.lengths.0[&0], whole as u64);
-        let [(0, MemberEnd::Failed { .. }), (1, MemberEnd::Ended(other))] = &end.members[..] else {
-            panic!("{:?}", end.members);
-        };
-        let [place] = other.findings.missing() else {
-            panic!("{:?}", other.findings.missing());
-        };
-        let too_much = "there would be more silence than sound";
-        assert_eq!(place.unfilled, Some(too_much), "{place}");
-        assert_eq!(other.samples, 4 * GROUP as u64);
+        // in the middle of the silence, and at the group behind it
+        let calls = sink.calls;
+        for at in [calls / 2, calls] {
+            let (end, sink) = run(at);
+            let whole = (counters.len() - 1 + 511) * GROUP * 6 * 4;
+            assert_eq!(sink.lengths.0[&0] == whole as u64, at == calls);
+            let [(0, MemberEnd::Failed { .. }), (1, MemberEnd::Ended(other))] = &end.members[..]
+            else {
+                panic!("{:?}", end.members);
+            };
+            let [place] = other.findings.missing() else {
+                panic!("{:?}", other.findings.missing());
+            };
+            let too_much = "there would be more silence than sound";
+            assert_eq!(place.unfilled, Some(too_much), "{at}: {place}");
+            assert_eq!(other.samples, 4 * GROUP as u64);
+        }
     }
 }

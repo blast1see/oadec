@@ -205,6 +205,8 @@ fn five_seven_five() -> Vec<Group> {
 struct Run {
     groups: Vec<ProgramFrame>,
     stats: ProgramStats,
+    /// Frames withheld or concealed for their checksum.
+    crc_failures: u64,
     end: Result<(), Eac3Error>,
 }
 
@@ -229,6 +231,7 @@ fn run_with(opts: Options, frames: &[Vec<u8>], config: Option<ProgramConfig>) ->
     Run {
         groups: out,
         stats: dec.stats().clone(),
+        crc_failures: dec.crc_concealment().0,
         end,
     }
 }
@@ -1553,6 +1556,7 @@ fn r20_p8_the_beginning_goes_by_what_the_sound_frames_say() {
         let r = run(&frames, None);
         assert_eq!(with_the_lead(&r), (128 + 3 * 1536, 128), "{strmtyp}");
         assert_eq!(r.stats.leading_silence_dropped, 1408, "{strmtyp}");
+        assert_eq!(r.crc_failures, 2, "{strmtyp}");
     }
 }
 
