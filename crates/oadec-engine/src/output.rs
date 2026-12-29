@@ -3183,7 +3183,7 @@ mod tests {
     /// that is finished stays when it is given up or dropped.
     #[test]
     fn r19_a_new_file_given_up_is_gone_and_a_finished_one_stays() {
-        let dir = temp("given-up");
+        let dir = temp("new-given-up");
         let path = dir.join("r.json");
         let make = || {
             let mut file = NewFile::create(&path, OutputGuard::default()).unwrap();
