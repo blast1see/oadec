@@ -12710,6 +12710,41 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-eac3/src/frame.rs',
      'let abs = bnd + self.cplbegf as usize;',
      'let abs = bnd;'),
+    ('r20-p3-rematrixing-rounds-up',
+     'crates/oadec-eac3/src/fixed.rs',
+     '        let down = v - half + whole - whole;',
+     '        let down = v + half + whole - whole;'),
+    ('r20-p3-a-coefficient-15-bits-under-the-other-is-nought',
+     'crates/oadec-eac3/src/fixed.rs',
+     '        if own - e < 16 { down } else { 0.0 }',
+     '        if own - e < 15 { down } else { 0.0 }'),
+    ('r20-p3-a-product-is-rounded-up-to-15-bits',
+     'crates/oadec-eac3/src/fixed.rs',
+     '    let up = ((bits as i64 >> 63) as u64) & BELOW;',
+     '    let up = (!(bits as i64 >> 63) as u64) & BELOW;'),
+    ('r20-p3-a-phase-flag-turns-a-product-before-it-is-rounded',
+     'crates/oadec-eac3/src/frame.rs',
+     '                        *v = floor15(*v * co) * sign;',
+     '                        *v = floor15(*v * co * sign);'),
+    ('r20-p3-the-side-that-does-not-overflow-is-a-bit-off',
+     'crates/oadec-eac3/src/fixed.rs',
+     '    (floor15(a + b), floor15(a - b))\n',
+     '    let (l, r, last) = (a + b, a - b, pow2(-15 - e));\n'
+     '    let over = |x: f64| x.abs() >= 32768.0 * last;\n'
+     '    let off = |x: f64, other: f64| {\n'
+     '        if first.1 == second.1 && over(other) && !over(x) { last } else { 0.0 }\n'
+     '    };\n'
+     '    (floor15(l) + off(l, r), floor15(r) + off(r, l))\n'),
+    ('r20-p3-an-extension-coordinate-with-exponent-15-is-a-normal-one',
+     'crates/oadec-eac3/src/frame.rs',
+     '                                let temp = if exp == 15 {\n'
+     '                                    mant / 4.0',
+     '                                let temp = if exp == 16 {\n'
+     '                                    mant / 4.0'),
+    ('r20-p3-the-overlap-is-off-by-a-part-in-10-to-the-10',
+     'crates/oadec-eac3/src/imdct.rs',
+     '            out[n] = 2.0 * (x[n] + delay[n]);',
+     '            out[n] = 2.0 * (x[n] + delay[n]) + 5e-11;'),
 ]
 
 

@@ -4,9 +4,13 @@
 
 Every number of the file comes out of `reference.py`. The inputs are cases of
 `make_vectors.py`, chosen until every value of every field, every channel range
-and every address of the tables the allocation visits has been taken, and
-syncframes that `frames.py` writes around random fields. `--check` compares
-with the file that is there and writes nothing.
+and every address of the allocation's tables that those cases visit has been
+taken, and syncframes that `frames.py` writes around random fields. `--check`
+compares with the file that is there and writes nothing. The outputs of the
+transform come from the cosines of the C library, whose last bit is its own:
+they may differ by 4 ulp of the sum of the coefficients, or of 1 where that is
+less. An ulp of the output would not do: it can be next to nothing beside what
+it is a sum of.
 
 Where the text can be read in more than one way (DOUBTS.md) the file has one
 reading: the default, but for two that streams have settled. The offset of
@@ -24,19 +28,27 @@ A line is a record of words with a blank between them:
     frame NAME size bytes
     block end-bit
     channel exponents pointers coefficients
-    spx channel first sizes noise-scale values
+    spx channel first sizes input noise-scale values
 
 Exponents are the letters a to y, pointers hexadecimal digits, and pointers
 are compared from bin FROM on: a coupling channel that begins at band 13 has
 the low-frequency compensation in the decoder and not in the clause. WINDOW is
 in units of 10^-5, as printed. `output` is step 5 of clause 6.9.4 without the
 window. A real number is the bits of an f64, 16 digits, but for the
-coefficients of a frame: each is `.` for nought, `?` for one that is not
-judged, or a letter, a mark for how far off it may be and the bits of an f32.
-The letter is `v` for a value, `d` and `c` for a factor of the next dither of
-the channel's own and of the coupled bins. The mark is `~` for not at all, or
-the character 33+n for 2^-n. Under `spx` a value is that without noise, and the
-scale is what the noise of the band is times.
+coefficients of a frame, where each is one of
+
+    .          nought
+    ?          not judged
+    v          and the bits of an f32: this value
+    d, c       and the bits of an f32: a factor of the next dither of the
+               channel's own and of the coupled bins, the second rounded down
+    r          and two f64s: the lowest and the highest it may be
+
+The lowest and the highest are what the decoder is allowed by the precision it
+documents (docs/eac3.md, "The precision of a coefficient"), see `product` and
+`turned_back`. Under `spx`, `input` is the sum of what the extension is made
+from, a value is that without noise, and the scale is what the noise of the
+band is times.
 """
 import math
 import random
@@ -198,20 +210,100 @@ def grouped(rng, bins, strategy, coupled, top):
     return dict(strategy=strategy, absexp=absexp, gexp=words)
 
 
-def binade(x):
-    return math.floor(math.log2(x)) if x else -2000
+class Span:
+    """What the decoder may hold: from `lo` to `hi`, an open end left out."""
+
+    def __init__(self, lo, hi=None, lo_open=False, hi_open=False):
+        self.lo, self.hi = lo, lo if hi is None else hi
+        self.lo_open, self.hi_open = lo_open, hi_open
+
+    def exact(self):
+        return self.lo == self.hi
+
+    def turned(self):
+        return Span(-self.hi, -self.lo, self.hi_open, self.lo_open)
+
+    def ends(self):
+        """The first and the last f64 inside."""
+        a, b = float(self.lo), float(self.hi)
+        if F(a) < self.lo or self.lo_open and F(a) == self.lo:
+            a = math.nextafter(a, math.inf)
+        if F(b) > self.hi or self.hi_open and F(b) == self.hi:
+            b = math.nextafter(b, -math.inf)
+        return a, b
 
 
-def token(kind, value, bound):
-    if value == 0 and kind != "c":      # a coordinate of nought still draws
-        return "."
+def around(spans):
+    """The least span that has all of these in it."""
+    lo, lo_open = min((s.lo, s.lo_open) for s in spans)
+    hi, closed = max((s.hi, not s.hi_open) for s in spans)
+    return Span(lo, hi, lo_open, not closed)
+
+
+def pieces(span, marks):
+    """The span cut at the marks inside it."""
+    at = [span.lo, *sorted(m for m in marks if span.lo < m < span.hi), span.hi]
+    return [Span(span.lo)] if span.exact() else [Span(a, b) for a, b in zip(at, at[1:])]
+
+
+def last_bit(p):
+    """The last of the first 15 bits of p."""
+    p = abs(p)
+    k = p.numerator.bit_length()-p.denominator.bit_length()
+    return F(2)**(k-(p < F(2)**k)-14)
+
+
+def mantissa(value, bap, exp):
+    """A level of a symmetric quantizer is held to 15 bits, and nought is nought."""
+    half = F(1, 1 << 16+exp) if 1 <= bap <= 5 and value else 0
+    return Span(value-half, value+half)
+
+
+def product(coefficient, scale):
+    """A coupled coefficient: the product rounded down to 15 bits, and turned
+    after that where a phase flag says so."""
+    lo, hi = coefficient.lo*abs(scale), coefficient.hi*abs(scale)
+    if lo == hi and (lo == 0 or (lo/last_bit(lo)).denominator == 1):
+        span = Span(lo)
+    else:
+        ends = [lo, hi]
+        if last_bit(lo) != last_bit(hi):
+            ends.append(max(last_bit(lo), last_bit(hi))*(1 << 14)*(1 if lo > 0 else -1))
+        span = Span(min(p-last_bit(p) for p in ends), hi, True)
+    return span.turned() if scale < 0 else span
+
+
+def turned_back(total, right, a, b):
+    """Left, or right, from a sum, or a difference, of coefficients with the
+    exponents a and b. Both are taken down to the smaller exponent, where q is
+    the last bit. One 16 bits or more under the other is nought there (D2): it
+    is less than q/2, or -q/2, and the other, a mantissa of 15 bits, is the
+    result as it is. Else a result of 2^15 q and more has a bit too many, and
+    loses it (D1)."""
+    q = F(2)**(-15-min(a, b))
+    full = q*(1 << 15)
+    out = []
+    for p in pieces(total, (-full, full)):
+        lost = q if p.lo >= full or p.hi <= -full else 0
+        if a == b:
+            out.append(Span(p.lo-lost, p.hi))
+        elif abs(a-b) >= 16:
+            small_right = right and b > a       # it was taken away, not added
+            out.append(Span(p.lo-q/2, p.hi+q/2, not small_right, small_right))
+        else:
+            out.append(Span(p.lo-q-lost, p.hi+(q if right else 0), True, right))
+    return around(out)
+
+
+def token(kind, value, span):
+    if kind == "?" or kind == "v" and span.exact() and not value:
+        return "?" if kind == "?" else "."
+    if kind == "v" and not span.exact():
+        assert span.lo <= value <= span.hi
+        return "r"+"".join(map(f64, span.ends()))
     text, whole = f32(value)
-    assert whole or bound
-    if not bound:
-        return f"{kind}~{text}"
-    n = -math.ceil(math.log2(bound))
-    assert 0 <= n < 90, bound
-    return f"{kind}{chr(33+n)}{text}"
+    assert whole
+    return kind+text
 
 
 def frame_lines(name, rng, words, acmod, ends, lfe=None, joint=None, spx=None, remat=(), csnr=30, top=24,
@@ -223,7 +315,7 @@ def frame_lines(name, rng, words, acmod, ends, lfe=None, joint=None, spx=None, r
     channels = []
     for ch, end in enumerate(ends):
         c = dict(channels[0]) if ch and alike else grouped(rng, end, 1+rng.randrange(3), False, top)
-        c.update(fsnr=rng.randrange(16), fgain=rng.randrange(8), dithflag=int(not (remat or spx) and rng.random() < 0.7))
+        c.update(fsnr=rng.randrange(16), fgain=rng.randrange(8), dithflag=int(not (any(remat) or spx) and rng.random() < 0.7))
         if end >= 73:
             c["chbwcod"] = (end-73)//3
         if dba and ch % 2 == 0:
@@ -269,14 +361,14 @@ def frame_lines(name, rng, words, acmod, ends, lfe=None, joint=None, spx=None, r
         got = r.mantissas(data, start, [coded])["blocks"][0]
         yield f"block {got['end_bit']}"
         value = {k[0]: [b["coefficient"] for b in c["bins"]] for k, c in zip(order, got["channels"])}
-        half = {key: [F(1, 1 << 16+e) if 1 <= b <= 5 else F(0) for b, e in zip(baps[key], exps[key])] for key, *_ in order}
+        held = {key: [mantissa(v, b, e) for v, b, e in zip(value[key], baps[key], exps[key])] for key, *_ in order}
         dith = {ch: c["dithflag"] for ch, c in enumerate(channels)}
-        full, slack, mark = {}, {}, {}
+        full, span, mark = {}, {}, {}
         for key, _, lo, hi, _ in order:
             if key == "cpl":
                 continue
             full[key] = value[key]+[F(0)]*(256-hi)
-            slack[key] = half[key]+[F(0)]*(256-hi)
+            span[key] = held[key]+[Span(F(0))]*(256-hi)
             mark[key] = ["v"]*256
             if dith.get(key):
                 for k, b in enumerate(baps[key]):
@@ -292,16 +384,11 @@ def frame_lines(name, rng, words, acmod, ends, lfe=None, joint=None, spx=None, r
             y, unit = ask(value["cpl"]), ask([F(1)]*(end-first))
             for n, ch in enumerate(joint["channels"]):
                 for k in range(end-first):
-                    scale = unit["channels"][n]["chmant"][k]
-                    p = y["channels"][n]["chmant"][k]
-                    at, near = first+k, half["cpl"][k]*abs(scale)
+                    scale, at = unit["channels"][n]["chmant"][k], first+k
                     if baps["cpl"][k] == 0 and dith[ch]:
-                        p, mark[ch][at] = scale/(1 << exps["cpl"][k]), "c"
-                        near = F(2)**(binade(abs(p)*F(7072, 10000))-14) if p else F(0)
-                    elif p:
-                        # clause by clause exact; the decoder keeps 15 bits and rounds down
-                        near += F(2)**(binade(abs(p))-14) if (p/F(2)**(binade(abs(p))-14)).denominator > 1 or near else 0
-                    full[ch][at], slack[ch][at] = p, near
+                        full[ch][at], mark[ch][at] = scale/(1 << exps["cpl"][k]), "c"
+                    else:
+                        full[ch][at], span[ch][at] = y["channels"][n]["chmant"][k], product(held["cpl"][k], scale)
         if acmod == 2:
             where = {}
             if joint:
@@ -311,11 +398,9 @@ def frame_lines(name, rng, words, acmod, ends, lfe=None, joint=None, spx=None, r
             z = r.rematrix(full[0], full[1], ends[0]-1, ends[1]-1, 1, remat, **where)
             for f, band in zip(z["rematflg"], z["bands"]):
                 for k in range(band[0], band[1]+1) if f and band else ():
-                    a, b = exps[0][k], exps[1][k]
-                    q = F(2)**(-15-min(a, b))
-                    top_bit = max(abs(z["left"][k]), abs(z["right"][k])) >= q*32767
-                    off = slack[0][k]+slack[1][k]
-                    slack[0][k] = slack[1][k] = off+(2*q if top_bit else q if a != b else 0)
+                    a, b, l, m = exps[0][k], exps[1][k], span[0][k], span[1][k]
+                    span[0][k] = turned_back(Span(l.lo+m.lo, l.hi+m.hi), False, a, b)
+                    span[1][k] = turned_back(Span(l.lo-m.hi, l.hi-m.lo), True, a, b)
             full[0], full[1] = z["left"], z["right"]
         extended = []
         if spx:
@@ -323,21 +408,21 @@ def frame_lines(name, rng, words, acmod, ends, lfe=None, joint=None, spx=None, r
             lo = r.spx_begin(f["spxbegf"])
             for ch, c in spx["of"].items():
                 blend, master, ex, ma = c["spxco"]
-                assert not any(slack[ch][25+12*f["spxstrtf"]:lo]), name
+                assert all(x.exact() for x in span[ch][:lo]), name
                 hi = r.spx_end(f["spxendf"])
                 y = r.spectral_extension(list(map(float, full[ch][:lo])), f["spxstrtf"], f["spxbegf"], f["spxendf"], blend, master,
                                          ex, ma, [0.0]*(hi-lo), f["spxbndstrc"], c.get("spxattencod"))
                 scale = [32*float(co)*e*nb for co, e, nb in zip(y["spxco"], y["rmsenergy"], y["nblendfact"])]
                 mark[ch][lo-2:hi] = "?"*(hi-lo+2)
-                extended.append(f"spx {ch} {lo-2} {numbers(y['sizes'])} {''.join(map(f64, scale))} {''.join(map(f64, y['tc'][lo-2:hi]))}")
+                extended.append(f"spx {ch} {lo-2} {numbers(y['sizes'])} {f64(math.fsum(abs(float(v)) for v in full[ch][:lo]))} {''.join(map(f64, scale))} {''.join(map(f64, y['tc'][lo-2:hi]))}")
         for key, _, _, hi, _ in order:
             if key != "cpl":
-                cells = ["?" if m == "?" else token(m, v, s) for m, v, s in zip(mark[key], full[key], slack[key])]
+                cells = map(token, mark[key], full[key], span[key])
                 yield f"channel {letters(exps[key])} {digits(baps[key])} {''.join(cells).rstrip('.')}"
         yield from extended
 
 
-def coupled(rng, begin, end_code, channels, joins=(), phase=False, few=None):
+def coupled(rng, begin, end_code, channels, joins=(), phase=False):
     """Standard coupling with random coordinates; no `joins` is the default."""
     count = end_code+3-begin
     shape = [int(rng.random() < 0.4) for _ in range(count-1)] if joins == "random" else None
@@ -357,11 +442,11 @@ def enhanced(code, end):
                 fields=dict(ecplbegf=code, ecplendf=hi-7, ecplbndstrc=[1]*max(0, hi-max(lo, 8)-1)))
 
 
-def extension(rng, start, begin, end, channels, joins=None, atten=None):
+def extension(rng, start, begin, end, channels, master, joins=None, atten=None):
     count = (r.spx_end(end)-r.spx_begin(begin))//12
     lo = (r.spx_begin(begin)-25)//12
     n = count-sum(t.SPX_DEFAULT[lo+1:lo+count] if joins is None else joins)
-    of = {ch: dict(spxco=(rng.randrange(32), rng.randrange(3), [rng.randrange(8) for _ in range(n)], [rng.randrange(4) for _ in range(n)]),
+    of = {ch: dict(spxco=(rng.randrange(32), master, [rng.choice((0, 1, 2, 4, 7, 15)) for _ in range(n)], [rng.randrange(4) for _ in range(n)]),
                    spxattencod=atten) for ch in channels}
     return dict(fields=dict(spxstrtf=start, spxbegf=begin, spxendf=end, spxbndstrc=joins), of=of)
 
@@ -385,15 +470,32 @@ def all_frames():
     yield from make("coupled-default", 7, [109, 73, 109, 73, 109], lfe=True, joint=j, csnr=25)
     j = coupled(rng, 10, 15, [1, 2], joins="random")
     yield from make("coupled-high", 3, [73, 157, 157], joint=j, csnr=27)
-    yield from make("extended-default", 1, [85], spx=extension(rng, 0, 3, 7, [0], atten=9), csnr=52, top=5)
-    yield from make("extended-wrap", 1, [49], spx=extension(rng, 1, 0, 3, [0], joins=[0, 1, 0, 0, 1, 0], atten=30), csnr=52, top=5)
-    yield from make("extended-high", 1, [133], spx=extension(rng, 3, 6, 5, [0], joins=[1, 0, 1]), csnr=52, top=5)
+    yield from make("extended-default", 1, [85], spx=extension(rng, 0, 3, 7, [0], 0, atten=9), csnr=52, top=5)
+    yield from make("extended-wrap", 1, [49], spx=extension(rng, 1, 0, 3, [0], 1, joins=[0, 1, 0, 0, 1, 0], atten=30), csnr=52, top=5)
+    yield from make("extended-high", 1, [133], spx=extension(rng, 3, 6, 5, [0], 3, joins=[1, 0, 1]), csnr=52, top=5)
     # the sum and the difference go back to left and right before they are extended
-    s = extension(rng, 0, 1, 1, [0, 1], joins=[1, 0])
+    s = extension(rng, 0, 1, 1, [0, 1], 2, joins=[1, 0])
     yield from make("extended-rematrix", 2, [61, 61], spx=s, remat=[0, 1, 1], csnr=60, top=3, small=True, alike=True)
     j = coupled(rng, 0, 0, [0, 1])
-    s = extension(rng, 0, 2, 2, [], joins=[0, 1])
+    s = extension(rng, 0, 2, 2, [], 0, joins=[0, 1])
     yield from make("coupled-below-extension", 2, [37, 37], joint=j, spx=s, remat=[1, 1], csnr=40, top=8)
+    # a flag turns a product after it is rounded: long mantissas, then dither
+    for name, csnr in (("turned", 48), ("turned-dither", 21)):
+        j = coupled(rng, 3, 6, [0, 1], joins=(), phase=True)
+        yield from make(name, 2, [j["first"]]*2, joint=j, remat=[0]*4, csnr=csnr, top=10 if csnr > 40 else 24)
+
+
+def reals(text):
+    return struct.unpack(f">{len(text)//16}d", bytes.fromhex(text))
+
+
+def same(old, new):
+    """Whether two lines say the same, but for the C library's last bits."""
+    a, b = old.split(" "), new.split(" ")
+    if a[0] != "transform" or a[:-1] != b[:-1] or len(a[-1]) != len(b[-1]):
+        return old == new
+    near = 4*math.ulp(max(1.0, math.fsum(map(abs, reals(a[3])))))
+    return all(abs(x-y) <= near for x, y in zip(reals(a[-1]), reals(b[-1])))
 
 
 def main():
@@ -401,9 +503,13 @@ def main():
     text = "\n".join(lines)+"\n"
     out = HERE/"selection.txt"
     if "--check" in sys.argv[1:]:
-        same = out.read_text(encoding="ascii") == text
-        print("selection.txt is what the reference gives" if same else "selection.txt differs")
-        return int(not same)
+        there = out.read_text(encoding="ascii").splitlines()
+        other = [new for old, new in zip(there, lines) if not same(old, new)]
+        for line in other[:5]:
+            print("differs:", line[:60])
+        good = not other and len(there) == len(lines)
+        print("selection.txt is what the reference gives" if good else "selection.txt differs")
+        return int(not good)
     out.write_text(text, encoding="ascii", newline="\n")
     size = {}
     for line in lines:

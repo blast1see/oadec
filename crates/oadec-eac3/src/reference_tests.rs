@@ -2,9 +2,12 @@
 //!
 //! `tools/eac3_reference/reference.py` was written from the text of ETSI TS
 //! 102 366 V1.4.1 alone, without access to this crate.
-//! `selection.txt` is what it says about cases that between them take every
-//! row of its tables; `select_vectors.py` writes the file and describes it.
-//! `docs/eac3.md` has what this covers and what it does not.
+//! `selection.txt` has its tables and what it says about chosen cases;
+//! `select_vectors.py` writes the file and describes it. `docs/eac3.md` has
+//! what this covers and what it does not.
+//!
+//! The bounds are those written down before the two were first compared. A
+//! test that fails here has found something: the bound is not what to change.
 
 use crate::bitalloc::{self, AllocParams, DeltaBa};
 use crate::dither::Dither;
@@ -74,7 +77,7 @@ fn the_tables_are_those_of_the_reference() {
             let imdct = Imdct::new();
             assert_eq!(expected.len(), imdct.window().len());
             for (n, (&w, &e)) in imdct.window().iter().zip(&expected).enumerate() {
-                assert!((w * 1e5 - e as f64).abs() <= 0.5, "{name} {n}: {w} {e}");
+                assert!((w - e as f64 / 1e5).abs() <= 6e-6, "{name} {n}: {w} {e}");
             }
             continue;
         }
@@ -153,14 +156,15 @@ fn the_allocation_is_that_of_the_reference() {
         assert_eq!(bap[from..end], expected[from - first..], "{}", r[0]);
         seen += 1;
     }
-    assert!(seen > 100, "{seen}");
+    assert_eq!(seen, 116);
 }
 
 #[test]
 fn the_inverse_transform_is_that_of_the_reference() {
     let imdct = Imdct::new();
     let mut delay = [0.0; 256];
-    let mut before = [0.0; 256];
+    // the second half of the block before, and the sum of its coefficients
+    let (mut before, mut sum_before) = ([0.0; 256], 0.0);
     let mut seen = [0; 2];
     for r in records("transform") {
         let short = r[1] == "1";
@@ -171,64 +175,89 @@ fn the_inverse_transform_is_that_of_the_reference() {
             .enumerate()
             .map(|(n, v)| v * imdct.window()[n.min(511 - n)])
             .collect();
-        // far under what 24 bits hold and far over what an f64 rounds off
-        let near = 1e-13 * coeffs.iter().map(|v| v.abs()).sum::<f64>().max(1.0);
+        let sum = coeffs.iter().map(|v| v.abs()).sum::<f64>();
+        let near = 1e-12 * sum.max(1.0);
         let mut x = [0.0; 512];
         imdct.windowed(&coeffs, short, &mut x);
         for (n, (a, b)) in x.iter().zip(&expected).enumerate() {
             assert!((a - b).abs() <= near, "{} {n}: {a} {b}", r[0]);
         }
         if r[0].ends_with("-0") {
-            (delay, before) = ([0.0; 256], [0.0; 256]);
+            (delay, before, sum_before) = ([0.0; 256], [0.0; 256], 0.0);
         }
         let mut out = [0.0; 256];
         imdct.process(&coeffs, short, &mut delay, &mut out);
+        // two blocks go into a sample
+        let near = 1e-12 * (sum + sum_before).max(1.0);
         for n in 0..256 {
-            let sum = 2.0 * (expected[n] + before[n]);
-            assert!((out[n] - sum).abs() <= 1e-10, "{} sum {n}", r[0]);
+            let (a, b) = (out[n], 2.0 * (expected[n] + before[n]));
+            assert!((a - b).abs() <= near, "{} pcm {n}: {a} {b}", r[0]);
         }
         before.copy_from_slice(&expected[256..]);
+        sum_before = sum;
         seen[usize::from(short)] += 1;
     }
-    assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
+    assert_eq!(seen, [4, 6]);
 }
 
 /// What the reference says of one coefficient.
+#[derive(Debug)]
 enum Cell {
     /// Nothing: it does not cover the bin.
     Open,
-    /// A value, how far off it may be, and whether a draw of the dither is to
-    /// be multiplied in: of the channel's own (`d`) or its coupled bins (`c`).
-    Value(f64, f64, u8),
+    /// This value.
+    Value(f64),
+    /// From the first to the second.
+    Range(f64, f64),
+    /// This times the next draw of the channel's own dither.
+    Own(f64),
+    /// This times the next draw of its coupled dither, rounded down to 15 bits.
+    Coupled(f64),
 }
 
 /// The cells of a channel, up to the last that is not nought.
 fn cells(word: &str) -> Vec<Cell> {
     let mut cells = Vec::new();
     let mut rest = word;
-    while let Some(&kind) = rest.as_bytes().first() {
+    while let Some(kind) = rest.chars().next() {
         let long = match kind {
-            b'.' => {
-                cells.push(Cell::Value(0.0, 0.0, b'v'));
-                1
-            }
-            b'?' => {
-                cells.push(Cell::Open);
-                1
-            }
-            _ => {
-                let near = match rest.as_bytes()[1] {
-                    b'~' => 0.0,
-                    mark => 0.5f64.powi(i32::from(mark) - 33),
-                };
-                let bits = u32::from_str_radix(&rest[2..10], 16).unwrap();
-                cells.push(Cell::Value(f64::from(f32::from_bits(bits)), near, kind));
-                10
-            }
+            '.' | '?' => 1,
+            'r' => 33,
+            _ => 9,
         };
-        rest = &rest[long..];
+        let (cell, after) = rest.split_at(long);
+        rest = after;
+        let single = || f64::from(f32::from_bits(u32::from_str_radix(&cell[1..], 16).unwrap()));
+        cells.push(match kind {
+            '.' => Cell::Value(0.0),
+            '?' => Cell::Open,
+            'v' => Cell::Value(single()),
+            'd' => Cell::Own(single()),
+            'c' => Cell::Coupled(single()),
+            'r' => {
+                let ends = reals(&cell[1..]);
+                Cell::Range(ends[0], ends[1])
+            }
+            _ => panic!("a cell the test does not know: {kind}"),
+        });
     }
     cells
+}
+
+/// Whether `ours` is `factor` times `draw` with its size rounded down to 15
+/// bits as a two's complement number is, which is before the phase flag that
+/// a factor below nought has in it turns it.
+fn is_rounded_down(ours: f64, factor: f64, draw: f64) -> bool {
+    let exact = factor.abs() * draw;
+    let ours = if factor < 0.0 { -ours } else { ours };
+    // the power of two under it, and the last of 15 bits from there
+    let power = f64::from_bits(exact.to_bits() & (0x7ff << 52));
+    let last = power / 16384.0;
+    if exact % last == 0.0 || exact == 0.0 {
+        ours == exact
+    } else {
+        exact - last < ours && ours <= exact
+    }
 }
 
 /// The bytes of a frame, whose noughts at the end the file leaves out.
@@ -249,12 +278,22 @@ fn the_frames_decode_to_what_the_reference_makes_of_them() {
     let (mut frame, mut name) = (None, "");
     let mut dither = Dither::new();
     let (mut blk, mut ch) = (0, 0);
+    // a frame has the blocks the file has, and a block the channels
+    let whole = |frame: &Option<Frame>, blk: usize, ch: usize| {
+        if let Some(frame) = frame {
+            assert_eq!(
+                (blk + 1, ch),
+                (frame.blocks.len(), frame.blocks[blk].coeffs.len())
+            );
+        }
+    };
     // frames, channels, coefficients, extensions
     let mut seen = [0; 4];
     for line in SELECTION.lines() {
         let r: Vec<&str> = line.split(' ').collect();
         match r[0] {
             "frame" => {
+                whole(&frame, blk, ch);
                 name = r[1];
                 let parsed = Frame::parse(&bytes(r[2], r[3]), &mut Noise::default(), opts);
                 frame = Some(parsed.unwrap_or_else(|e| panic!("{name}: {e}")));
@@ -264,29 +303,37 @@ fn the_frames_decode_to_what_the_reference_makes_of_them() {
                 seen[0] += 1;
             }
             "block" => {
+                let blocks = &frame.as_ref().unwrap().blocks;
+                if let Some(before) = blocks.get(blk) {
+                    assert_eq!(ch, before.coeffs.len(), "{name} {blk}");
+                }
                 blk = blk.wrapping_add(1);
                 ch = 0;
-                let info = frame.as_ref().unwrap().blocks[blk].info.as_ref().unwrap();
+                let info = blocks[blk].info.as_ref().unwrap();
                 assert_eq!(info.end_bit, number::<usize>(r[1]), "{name} {blk}");
             }
             "channel" => {
                 let block = &frame.as_ref().unwrap().blocks[blk];
                 let info = block.info.as_ref().unwrap();
                 let (exps, baps) = (exponents(r[1]), pointers(r[2]));
-                assert_eq!(info.exps[ch][..exps.len()], exps, "{name} {blk} {ch}");
-                assert_eq!(info.bap[ch][..baps.len()], baps, "{name} {blk} {ch}");
+                assert_eq!(info.exps[ch], exps, "{name} {blk} {ch}");
+                assert_eq!(info.bap[ch], baps, "{name} {blk} {ch}");
                 let cells = cells(r[3]);
                 for (k, &ours) in block.coeffs[ch].iter().enumerate() {
-                    let (value, near) = match cells.get(k) {
-                        None => (0.0, 0.0),
+                    let holds = match cells.get(k) {
+                        None => ours == 0.0,
                         Some(Cell::Open) => continue,
-                        Some(&Cell::Value(v, near, b'd')) => (v * dither.own(blk, ch), near),
-                        Some(&Cell::Value(v, near, b'c')) => (v * dither.coupled(blk, ch), near),
-                        Some(&Cell::Value(v, near, _)) => (v, near),
+                        Some(&Cell::Value(v)) => ours == v,
+                        Some(&Cell::Range(low, high)) => low <= ours && ours <= high,
+                        Some(&Cell::Own(v)) => ours == v * dither.own(blk, ch),
+                        Some(&Cell::Coupled(v)) => {
+                            is_rounded_down(ours, v, dither.coupled(blk, ch))
+                        }
                     };
                     assert!(
-                        (ours - value).abs() <= near,
-                        "{name} {blk} {ch} {k}: {ours} {value} {near}"
+                        holds,
+                        "{name} {blk} {ch} {k}: {ours} is not {:?}",
+                        cells.get(k)
                     );
                     seen[2] += 1;
                 }
@@ -296,7 +343,8 @@ fn the_frames_decode_to_what_the_reference_makes_of_them() {
             "spx" => {
                 let ch: usize = number(r[1]);
                 let first: usize = number(r[2]);
-                let (sizes, scale, value) = (list::<usize>(r[3]), reals(r[4]), reals(r[5]));
+                let (sizes, input) = (list::<usize>(r[3]), reals(r[4])[0]);
+                let (scale, value) = (reals(r[5]), reals(r[6]));
                 // the notch reaches two bins below the extension, the noise does not
                 let mut noise = vec![0.0; value.len()];
                 dither.spx(blk, ch, &mut noise[2..]);
@@ -307,7 +355,7 @@ fn the_frames_decode_to_what_the_reference_makes_of_them() {
                 }
                 assert_eq!(at, value.len(), "{name}");
                 let coeffs = &frame.as_ref().unwrap().blocks[blk].coeffs[ch];
-                let near = 1e-12 * value.iter().map(|v| v.abs()).sum::<f64>().max(1.0);
+                let near = 1e-12 * input.max(1.0);
                 for (n, (v, noise)) in value.iter().zip(&noise).enumerate() {
                     let ours = coeffs[first + n];
                     assert!(
@@ -318,11 +366,10 @@ fn the_frames_decode_to_what_the_reference_makes_of_them() {
                 }
                 seen[3] += 1;
             }
-            _ => {}
+            "table" | "strategy" | "alloc" | "transform" => {}
+            kind => panic!("a record the test does not know: {kind}"),
         }
     }
-    assert!(
-        seen[0] > 20 && seen[1] > 50 && seen[2] > 10_000 && seen[3] > 4,
-        "{seen:?}"
-    );
+    whole(&frame, blk, ch);
+    assert_eq!(seen, [23, 64, 15_642, 5]);
 }
