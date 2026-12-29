@@ -1234,13 +1234,16 @@ pub(crate) fn partial_said(delivered: &[Delivered]) -> Option<String> {
 /// One file written beside its name and moved onto it once it is whole: a
 /// report, or the stream a command writes. Dropped before
 /// [`NewFile::finish`] it leaves nothing, and the file that was at its name
-/// as it was.
+/// as it was; where the new one cannot be removed, that is said on standard
+/// error, unless [`NewFile::given_up`] was asked for it.
 #[derive(Debug)]
 pub struct NewFile {
-    // closed before `staged` removes the file
-    out: BufWriter<File>,
-    staged: Staged,
+    /// `None` once the file is finished or given up, as `staged` is.
+    out: Option<BufWriter<File>>,
+    staged: Option<Staged>,
     input: OutputGuard,
+    /// What a failure could not take back.
+    not_taken_back: Vec<String>,
 }
 
 impl NewFile {
@@ -1251,9 +1254,10 @@ impl NewFile {
     pub fn create(path: &Path, input: OutputGuard) -> io::Result<Self> {
         let (staged, file) = input.stage(path)?;
         Ok(Self {
-            staged,
-            out: BufWriter::with_capacity(1 << 20, file),
+            staged: Some(staged),
+            out: Some(BufWriter::with_capacity(1 << 20, file)),
             input,
+            not_taken_back: Vec::new(),
         })
     }
 
@@ -1265,13 +1269,16 @@ impl NewFile {
     /// # Errors
     /// When its bytes cannot be written, or do not get to the disk.
     pub fn ready(&mut self, cut: Option<Cut>) -> io::Result<()> {
-        let mut ready = self.out.flush();
+        let mut ready = self.flush();
+        let Some(staged) = &mut self.staged else {
+            return ready;
+        };
         if ready.is_ok() && cut.is_none() {
-            ready = put_on_disk(std::slice::from_mut(&mut self.staged))
+            ready = put_on_disk(std::slice::from_mut(staged))
                 .map(|_| ())
                 .map_err(|(_, e)| e);
         }
-        ready.map_err(|e| writing(self.staged.asked(), e))
+        ready.map_err(|e| writing(staged.asked(), e))
     }
 
     /// Ends the file: at its name, or beside it where it is `cut`.
@@ -1279,27 +1286,58 @@ impl NewFile {
     /// # Errors
     /// When its last bytes cannot be written, or its name cannot be had; the
     /// error of the second says where the file is.
-    pub fn finish(self, cut: Option<Cut>) -> io::Result<Delivered> {
-        let Self { staged, out, input } = self;
-        let file = out
-            .into_inner()
-            .map_err(|e| writing(staged.asked(), e.into_error()))?;
-        drop(file);
-        let mut settled = input.settle(vec![Closed::file(staged, false)], cut);
+    pub fn finish(&mut self, cut: Option<Cut>) -> io::Result<Delivered> {
+        let flushed = self.flush();
+        let staged = self.staged.as_ref().ok_or_else(ended)?;
+        flushed.map_err(|e| writing(staged.asked(), e))?;
+        self.out = None;
+        let closed = self.staged.take().map(|staged| Closed::file(staged, false));
+        let mut settled = self.input.settle(closed.into_iter().collect(), cut);
         match settled.error {
-            Some(e) => Err(e),
+            Some(e) => {
+                self.not_taken_back.extend(settled.lines);
+                Err(e)
+            }
             None => Ok(settled.delivered.remove(0)),
         }
     }
+
+    /// Removes the file, unless it is finished. Hands over a line for what
+    /// could not be taken back, for the error of the failure to carry
+    /// ([`carrying`]), and keeps none.
+    pub fn given_up(&mut self) -> Vec<String> {
+        // closed first, which Windows needs
+        self.out = None;
+        let left = self.staged.take().and_then(Staged::discard);
+        self.not_taken_back.extend(left);
+        std::mem::take(&mut self.not_taken_back)
+    }
+}
+
+/// The error of a [`NewFile`] used after its end.
+fn ended() -> io::Error {
+    io::Error::other("the file has ended")
 }
 
 impl Write for NewFile {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.out.write(bytes)
+        self.out.as_mut().ok_or_else(ended)?.write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.out.flush()
+        self.out.as_mut().ok_or_else(ended)?.flush()
+    }
+}
+
+impl Drop for NewFile {
+    #[allow(
+        clippy::print_stderr,
+        reason = "a file left behind is said, and a drop has no caller to tell"
+    )]
+    fn drop(&mut self) {
+        for line in self.given_up() {
+            eprintln!("{line}");
+        }
     }
 }
 
@@ -3068,6 +3106,126 @@ mod tests {
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with(&not_taken_back_line(&new.path())));
         assert!(file.given_up().is_empty());
+        drop(hold);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A `PcmFile` or a `NewFile` dropped says on standard error what nobody
+    /// took from it: where the samples it held are, and a new file that could
+    /// not be removed, which only Windows refuses for being open. The test
+    /// runs itself in a process of its own to read what it says there.
+    #[test]
+    fn r19_a_file_dropped_says_what_nobody_was_told() {
+        const CHILD: &str = "OADEC_R19_DROPPED";
+        let open = |path: &Path| {
+            let mut file = PcmFile::create_as(path, PcmForm::of(Container::Wav)).unwrap();
+            file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
+            file.write(&[1, 2, 3]).unwrap();
+            file
+        };
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            drop(open(&dir.join("open.wav")));
+            #[cfg(windows)]
+            {
+                let mut file = open(&dir.join("stays").join("o.wav"));
+                let new = std::fs::read_dir(dir.join("stays")).unwrap().next();
+                let _hold = held(&new.unwrap().unwrap().path());
+                file.nothing();
+                drop(file);
+                let stays = dir.join("report");
+                let report = NewFile::create(&stays.join("r.json"), OutputGuard::default());
+                let new = std::fs::read_dir(stays).unwrap().next();
+                let _hold = held(&new.unwrap().unwrap().path());
+                drop(report.unwrap());
+            }
+            return;
+        }
+        let dir = temp("dropped");
+        for folder in ["stays", "report"] {
+            std::fs::create_dir(dir.join(folder)).unwrap();
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "output::tests::r19_a_file_dropped_says_what_nobody_was_told",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        let partial = dir.join("open.partial.wav");
+        assert!(partial.exists());
+        let kept = format!(
+            "warning: the output is partial (the decode could not go on): {}",
+            partial.display()
+        );
+        let stays: Vec<PathBuf> = ["stays", "report"]
+            .into_iter()
+            .flat_map(|folder| std::fs::read_dir(dir.join(folder)).unwrap())
+            .map(|new| new.unwrap().path())
+            .collect();
+        assert_eq!(stays.len(), if cfg!(windows) { 2 } else { 0 });
+        #[cfg(windows)]
+        let stays = stays.iter().map(|new| not_taken_back_line(new));
+        #[cfg(not(windows))]
+        let stays = std::iter::empty();
+        for line in stays.chain([kept]) {
+            assert_eq!(said.matches(&line).count(), 1, "{line}\n{said}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file written whole that is given up is gone, and used no more; one
+    /// that is finished stays when it is given up or dropped.
+    #[test]
+    fn r19_a_new_file_given_up_is_gone_and_a_finished_one_stays() {
+        let dir = temp("new-given-up");
+        let path = dir.join("r.json");
+        let make = || {
+            let mut file = NewFile::create(&path, OutputGuard::default()).unwrap();
+            file.write_all(b"new").unwrap();
+            file
+        };
+        let mut file = make();
+        assert_eq!(file.given_up(), Vec::<String>::new());
+        assert!(file.write_all(b"more").is_err() && file.ready(None).is_err());
+        assert!(file.finish(None).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let mut file = make();
+        assert_eq!(file.finish(None).unwrap().path, path);
+        assert_eq!(file.given_up(), Vec::<String>::new());
+        drop(file);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file that cannot be ended is taken back as it is ended: one that
+    /// stays then is said once, to who asks. Only Windows keeps a file that is
+    /// open.
+    #[cfg(windows)]
+    #[test]
+    fn r19_a_new_file_that_cannot_be_ended_says_that_it_stays() {
+        let dir = temp("not-ended");
+        // to replace a file, its bytes have to get to the disk
+        let path = dir.join("fails-to-sync");
+        let mut file = NewFile::create(&path, OutputGuard::default()).unwrap();
+        let new = std::fs::read_dir(&dir).unwrap().next().unwrap();
+        let new = new.unwrap().path();
+        std::fs::write(&path, b"old").unwrap();
+        let hold = held(&new);
+        assert!(file.finish(None).is_err());
+        let lines = file.given_up();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(&not_taken_back_line(&new)),
+            "{lines:?}"
+        );
+        assert_eq!(file.given_up(), Vec::<String>::new());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
         drop(hold);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -495,7 +495,7 @@ fn demux(
     // the two are streams of their own: one that cannot have its name does
     // not keep the other from its own
     let thd = thd.finish(cut);
-    let ac3 = ac3.map(|w| w.finish(cut)).transpose();
+    let ac3 = ac3.map(|mut w| w.finish(cut)).transpose();
     for file in [
         thd.as_ref().ok(),
         ac3.as_ref().ok().and_then(Option::as_ref),

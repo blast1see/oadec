@@ -440,12 +440,14 @@ impl RenderWriter {
             )
         };
         out.channel_names(&names, &masks);
+        // the files made before one that cannot be go with the error
         out.begin(WavSpec {
             channels,
             rate,
             mask,
             sample: WavSample::Float32,
-        })?;
+        })
+        .map_err(|e| crate::output::carrying(e.into(), out.given_up()))?;
         let unnamed: Vec<&str> = to
             .layout
             .speakers

@@ -51,7 +51,7 @@ pub(crate) fn begin_rewrite(path: &Path, out: &Path) -> Result<NewFile> {
 /// Every frame of the stream at `path`, `frames` of them, is in `sink`. The
 /// rewrite of a stream that ends inside a frame lacks that frame, and is kept
 /// as partial; that of a file without a frame is refused.
-pub(crate) fn end_rewrite(sink: NewFile, path: &Path, frames: u64) -> Result<()> {
+pub(crate) fn end_rewrite(mut sink: NewFile, path: &Path, frames: u64) -> Result<()> {
     if frames == 0 {
         bail!("no whole syncframe in {}", path.display());
     }

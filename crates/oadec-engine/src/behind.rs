@@ -66,6 +66,14 @@ pub(crate) trait Target: Send + 'static {
     {
         Vec::new()
     }
+    /// Gives the output up, which keeps what it holds as partial: the decode
+    /// cannot go on. Returns the lines that say so ([`Sink::given_up`]).
+    fn given_up(self) -> Vec<String>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
 }
 
 impl Target for Sink {
@@ -99,6 +107,10 @@ impl Target for Sink {
 
     fn discard(self) -> Vec<String> {
         Sink::discard(self)
+    }
+
+    fn given_up(mut self) -> Vec<String> {
+        Sink::given_up(&mut self)
     }
 }
 
@@ -412,7 +424,8 @@ impl<S: Target> Behind<S> {
     /// ([`Target::discard`], docs/output.md), and what it could not remove
     /// goes with the error ([`crate::output::carrying`]), or with
     /// [`Joined::Discarded`] for the error handed out before; one that is
-    /// given up for another error is dropped, which closes its files.
+    /// given up for another error keeps what it holds as partial
+    /// ([`Target::given_up`]), and the error says where.
     pub(crate) fn join(mut self, remarks: &mut dyn Write) -> Result<Joined<S>> {
         let mut error = None;
         if !self.failed && (self.batch.units > 0 || !self.batch.ops.is_empty()) {
@@ -439,7 +452,7 @@ impl<S: Target> Behind<S> {
             };
         }
         match error {
-            Some(e) => Err(e),
+            Some(e) => Err(crate::output::carrying(e, sink.given_up())),
             None => Ok(Joined::Sink(sink)),
         }
     }
@@ -602,6 +615,10 @@ mod tests {
             *self.discarded.lock().unwrap() = true;
             vec![HELD.to_string()]
         }
+
+        fn given_up(self) -> Vec<String> {
+            vec![KEPT.to_string()]
+        }
     }
 
     /// Keeps every write call and flush as a line of its own.
@@ -647,6 +664,8 @@ mod tests {
 
     /// What a discarded [`Kept`] could not remove.
     const HELD: &str = "warning: held could not be taken back";
+    /// Where the output of one given up is.
+    const KEPT: &str = "warning: kept as partial";
 
     /// What a run ends on: the error, written as the command line writes
     /// it, and the lines that go before it.
@@ -809,7 +828,8 @@ mod tests {
 
     /// Where what the decode says cannot be said, no write has failed: the
     /// run ends on that error, on a thread or on this one, and the sink is
-    /// not discarded.
+    /// not discarded. What became of it goes with the error of the join, or
+    /// the sink is handed back.
     #[test]
     fn r19_a_line_that_cannot_be_said_discards_no_sink() {
         struct Deaf;
@@ -821,6 +841,22 @@ mod tests {
             fn flush(&mut self) -> io::Result<()> {
                 Ok(())
             }
+        }
+        // a unit left for the join to send, which then finds nobody hears
+        for builder in [Builder::new(), no_thread()] {
+            let sink = Kept {
+                log: Arc::default(),
+                calls: 0,
+                fail_at: usize::MAX,
+                discarded: Arc::default(),
+            };
+            let discarded = Arc::clone(&sink.discarded);
+            let mut w = Behind::start_on(builder, sink, 2);
+            write!(w.remarks(), "a line").unwrap();
+            w.end_unit(&mut Deaf).unwrap();
+            let e = w.join(&mut Deaf).err().expect("nobody hears");
+            assert_eq!(ended(&Err(e)), ("nobody hears".into(), vec![KEPT.into()]));
+            assert!(!*discarded.lock().unwrap());
         }
         for (builder, here) in [(Builder::new(), false), (no_thread(), true)] {
             let sink = Kept {

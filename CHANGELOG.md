@@ -143,6 +143,10 @@ Semantic Versioning.
   text beside the document or in its place, is refused with exit 2.
 - The report of an object output or a render takes its name only once it is
   whole.
+- Reports, `repair`, `thd-demux`, the `eac3-*` commands and `atmos-author` say
+  when a new file of theirs could not be removed after a failed write. A decode
+  that fails gives its error every line about such a file, or about the partial
+  output it kept.
 - A `--metadata-only` decode that fails leaves no file. It could take away an
   earlier set.
 - An output whose name another output of the command could take for its partial

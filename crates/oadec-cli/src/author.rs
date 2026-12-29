@@ -330,7 +330,37 @@ pub fn run(scene_path: &Path, base: &Path) -> Result<()> {
         },
     )
     .map_err(taken_back)?;
+    if let Err(e) = write_scene(&mut writer, &scene, &program, &bed_signals) {
+        return Err(carrying(e, writer.discard()));
+    }
+    let (summary, closed) = writer.seal().map_err(taken_back)?;
+    let settled = input.settle(vec![closed], None);
+    if let Some(e) = settled.error {
+        return Err(carrying(e.into(), settled.lines));
+    }
+    for line in settled.lines {
+        eprintln!("{line}");
+    }
+    eprintln!(
+        "authored {} elements ({} bed + {} objects), {} frames, {} events -> {}.atmos",
+        program.elements(),
+        scene.bed.len(),
+        scene.objects.len(),
+        summary.frames,
+        summary.events,
+        base.display()
+    );
+    Ok(())
+}
 
+/// Writes the events and the samples of `scene`; `bed_signals` are those of
+/// the channels of the bed, in their order.
+fn write_scene(
+    writer: &mut DamfWriter,
+    scene: &Scene,
+    program: &Program,
+    bed_signals: &[Option<&Signal>],
+) -> Result<()> {
     // metadata first: every element states itself at sample 0, then changes
     let bed_count = program.bed_channels().len();
     for i in 0..bed_count {
@@ -386,22 +416,5 @@ pub fn run(scene_path: &Path, base: &Path) -> Result<()> {
         }
         writer.write_frame(&row)?;
     }
-    let (summary, closed) = writer.seal().map_err(taken_back)?;
-    let settled = input.settle(vec![closed], None);
-    if let Some(e) = settled.error {
-        return Err(carrying(e.into(), settled.lines));
-    }
-    for line in settled.lines {
-        eprintln!("{line}");
-    }
-    eprintln!(
-        "authored {} elements ({} bed + {} objects), {} frames, {} events -> {}.atmos",
-        elements,
-        bed_count,
-        scene.objects.len(),
-        summary.frames,
-        summary.events,
-        base.display()
-    );
     Ok(())
 }

@@ -7624,9 +7624,9 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # end of round 12, package 4
     # round 12, package 5, item 1: a file a failed write could not take back
     # is handed over with the error and said by the command before its line
-    # (decision K8). Killers: the r12_p5 tests of the engine, the CLI's
-    # cli_taken_back, behind::tests (which run on Windows, where a file held
-    # open cannot be removed).
+    # (decision K8). Killers: the r12_p5 and r19 tests of the engine, the CLI's
+    # cli_taken_back, behind::tests (those of a file that cannot be removed run
+    # on Windows alone).
     ('r12-p5-uyari-no-line-carried',
      'crates/oadec-engine/src/output.rs',
      '    if lines.is_empty() {\n        return error;\n    }\n    // only a carrier on top',
@@ -7653,16 +7653,16 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '        if false {\n            self.cut.get_or_insert(Cut::Decode);\n'),
     ('r12-p5-uyari-a-file-dropped-says-nothing',
      'crates/oadec-engine/src/output.rs',
-     '        for line in self.given_up() {\n            eprintln!("{line}");\n        }\n',
-     '        for line in self.given_up() {\n            let _ = line;\n        }\n'),
+     '        for line in self.given_up() {\n            eprintln!("{line}");\n        }\n    }\n}\n\nimpl PcmFile {\n    /// Writes the samples of a frame',
+     '        for line in self.given_up() {\n            let _ = line;\n        }\n    }\n}\n\nimpl PcmFile {\n    /// Writes the samples of a frame'),
     ('r12-p5-uyari-a-sink-dropped-says-nothing',
      'crates/oadec-engine/src/damf.rs',
      '                Err(e) => crate::output::not_taken_back(&e),\n            },\n            None',
      '                Err(_) => Vec::new(),\n            },\n            None'),
     ('r12-p5-uyari-a-discarded-render-keeps-its-lines',
      'crates/oadec-engine/src/damf.rs',
-     '            Err(e) => crate::output::not_taken_back(&e),\n',
-     '            Err(_) => Vec::new(),\n'),
+     'Some(Writer::Render(w)) => w.discard(),',
+     'Some(Writer::Render(w)) => {\n                let _ = w.discard();\n                Vec::new()\n            }'),
     ('r12-p5-uyari-a-sink-closed-hands-over-nothing',
      'crates/oadec-engine/src/damf.rs',
      'DamfError::NotTakenBack { error, lines } => {\n                        crate::output::carrying(error.into(), lines)\n                    }\n                    e => e.into(),\n                })?;\n                Ok(SinkSummary {',
@@ -10589,8 +10589,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '        if ready.is_ok() {'),
     ('r19-p2-a-loss-report-takes-its-name-before-the-next-is-on-the-disk',
      'crates/oadec-engine/src/damf.rs',
-     '        report.ready(None)?;',
-     '        let _ = &report;'),
+     'held.and_then(|()| Ok(report.ready(None)?));',
+     'held.and_then(|()| Ok(()));'),
     # Round 19, P5: what the counter or the clock shows is missing.
     # Killer: the tests of missing.rs.
     ('r19-p5-counter-restart-is-a-loss',
@@ -12493,6 +12493,48 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-synth/src/write.rs',
      'Some(second) if second.channels == 3 => 0b100,',
      'Some(second) if second.channels == 3 => 0,'),
+    # Round 19: what a run that fails could not take back, or kept as partial,
+    # goes with its error, and is not left to a drop, which tells no caller.
+    ('r19-lines-a-render-that-cannot-begin-leaves-them-to-the-drop',
+     'crates/oadec-engine/src/render.rs',
+     '        .map_err(|e| crate::output::carrying(e.into(), out.given_up()))?;',
+     '        ?;'),
+    ('r19-lines-a-joc-output-that-breaks-off-leaves-them-to-the-drop',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '        } else {\n            sink.given_up()\n        });',
+     '        } else {\n            Vec::new()\n        });'),
+    ('r19-lines-a-truehd-render-that-breaks-off-leaves-them-to-the-drop',
+     'crates/oadec-engine/src/damf.rs',
+     '                lines.extend(sink.into_iter().flat_map(|mut s| s.given_up()));\n',
+     '                drop(sink);\n'),
+    ('r19-lines-a-truehd-render-that-breaks-off-is-ended-as-a-set',
+     'crates/oadec-engine/src/damf.rs',
+     '            } else if opts.render.is_some() {\n                // a render takes',
+     '            } else if false {\n                // a render takes'),
+    ('r19-lines-a-join-nobody-hears-leaves-them-to-the-drop',
+     'crates/oadec-engine/src/behind.rs',
+     'Some(e) => Err(crate::output::carrying(e, sink.given_up())),',
+     'Some(e) => Err(e),'),
+    ('r19-lines-a-new-file-dropped-says-nothing',
+     'crates/oadec-engine/src/output.rs',
+     'impl Drop for NewFile {',
+     '#[cfg(any())]\nimpl Drop for NewFile {'),
+    ('r19-lines-a-new-file-forgets-what-ending-it-left',
+     'crates/oadec-engine/src/output.rs',
+     '            Some(e) => {\n                self.not_taken_back.extend(settled.lines);\n',
+     '            Some(e) => {\n'),
+    ('r19-lines-loss-reports-leave-them-to-the-drop',
+     'crates/oadec-engine/src/damf.rs',
+     '        crate::output::carrying(e, left.collect())\n',
+     '        drop(left);\n        e\n'),
+    ('r19-lines-a-loss-report-is-named-though-another-was-not-made',
+     'crates/oadec-engine/src/damf.rs',
+     '    let mut held = made;\n',
+     '    let mut held = made.or(Ok(()));\n'),
+    ('r19-lines-an-authored-master-that-fails-says-nothing',
+     'crates/oadec-cli/src/author.rs',
+     '        return Err(carrying(e, writer.discard()));\n',
+     '        return Err(e);\n'),
 ]
 
 
@@ -12728,11 +12770,6 @@ EXPECTED_SURVIVORS: dict[str, str] = {
         'the file opens with the first frame of the programme (round 14), and a '
         'programme that is not there has none, so there is no file to take '
         'back: the call is defensive',
-    'r12-p5-uyari-a-discarded-render-keeps-its-lines':
-        'a render takes itself back (round 14) and returns before this close; '
-        'the DAMF and ADM writers it still closes never take a file back as '
-        'they finish, so their error carries no line, and every file of the '
-        'set is said by the removal after it',
     'r19-p1-a-programme-not-decoded-further-is-whole':
         'what a member cannot decode is concealed, and no stream is known that '
         'fails one member alone once it has samples: the call is defensive. '
