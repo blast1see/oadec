@@ -1316,6 +1316,21 @@ fn r20_p8_the_beginning_of_a_programme_is_its_own() {
         let r = run(&frames, choose(Some(1)));
         assert_eq!(r.stats.leading_silence_dropped, 0, "{count}");
     }
+    // nor where the sound frames show the other programme too, whether its
+    // frames before them are damaged or sound
+    let sound = renumbered(&scene[0], 1);
+    for before in [&other, &sound] {
+        let mut frames = vec![before.clone()];
+        for _ in 0..40 {
+            frames.extend([shortest.clone(), before.clone()]);
+        }
+        for frame in &scene[..3] {
+            frames.extend([frame.clone(), sound.clone()]);
+        }
+        let r = run(&frames, None);
+        assert_eq!(with_the_lead(&r), (40 * 128 + 3 * 1536, 40 * 128));
+        assert_eq!(r.stats.leading_silence_dropped, 40 * 1408);
+    }
     let mut frames = vec![scene[0].clone()];
     frames.extend(vec![shortest; 10]);
     frames.extend_from_slice(&scene[1..3]);
@@ -1515,6 +1530,17 @@ fn r20_p8_the_beginning_goes_by_what_the_sound_frames_say() {
         assert_eq!(with_the_lead(&r), (lead + 3 * 1536, lead), "{count}");
         assert!(r.stats.is_clean(), "{count}: {:?}", r.stats);
     }
+    // The first frame that is over twice the lookahead has its bytes counted
+    // once: here it is the longest, and behind frames that take all the room.
+    let of_one_block = |bytes| saying(&short(&sound[0], 0, bytes), 0, 0b0000);
+    let mut frames = vec![of_one_block(96); 125];
+    frames.push(of_one_block(1000));
+    frames.extend(vec![of_one_block(32); 20]);
+    frames.extend_from_slice(sound);
+    let (asked, room) = (146 * 1536, 16 * (125 * 96 + 1000 + 20 * 32));
+    let r = run(&frames, None);
+    assert_eq!(with_the_lead(&r), (room + 3 * 1536, room));
+    assert_eq!(r.stats.leading_silence_dropped, asked - room);
     // a dependent frame gives the core neither its time nor its bytes,
     // whether it says that it is one or not
     let tones = tones();
@@ -1640,6 +1666,7 @@ fn r20_p8_any_damaged_stream_keeps_the_rule_of_its_beginning() {
             assert_eq!(r.end, Ok(()), "{what}");
             assert_eq!(with_the_lead(&r), (lead + behind * 1536, lead), "{what}");
             assert_eq!(r.stats.leading_silence_dropped, asked - lead, "{what}");
+            assert_eq!(r.stats.orphan_dependents, 0, "{what}");
             let got: Vec<_> = r
                 .groups
                 .iter()
