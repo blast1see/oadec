@@ -62,6 +62,7 @@ use crate::api::{
 use crate::calls::{Format, refusal};
 use crate::decode::{self, ConfigStop, Delivery, Taken, WavSample, WavSpec};
 use crate::eac3::{self, RateStop, Split, Splitter, Walk};
+use crate::fill::Budget;
 use crate::input::PassSummary;
 use crate::integrity::{Findings, Verdict};
 use crate::scan::Scan;
@@ -1894,6 +1895,8 @@ struct Ac3 {
     lanes: Vec<Ac3Lane>,
     /// Every programme is a member, and not the one the options name.
     every: bool,
+    /// The silence `--fill-missing` may put into all of the programmes.
+    budget: Budget,
     input_crc_failures: u64,
     /// The last independent substream, and where its syncframe began.
     core: (u8, u64),
@@ -1967,6 +1970,20 @@ impl Ac3Lane {
             opened,
             waiting: Vec::new(),
             failed: None,
+        }
+    }
+
+    /// The programmes have one budget of silence between them, which the one
+    /// that is decoding has.
+    fn take_budget(&mut self, budget: &Budget) {
+        if let Some(own) = self.walk.budget() {
+            *own = *budget;
+        }
+    }
+
+    fn give_budget(&mut self, budget: &mut Budget) {
+        if let Some(own) = self.walk.budget() {
+            *budget = *own;
         }
     }
 
@@ -2056,16 +2073,21 @@ impl Ac3Lane {
     fn finish(
         mut self,
         options: &StreamOptions,
+        budget: &mut Budget,
         splitter: &Splitter,
         pushed: u64,
         sink: &mut dyn EverySink,
         elapsed: f64,
     ) -> Result<StreamEnd> {
+        self.take_budget(budget);
         let groups = &mut self.groups;
         if let Some(at) = self.walk.settle(None, &mut |frame| groups.group(frame))? {
             let found = self.listed.new_in(self.walk.diag(), self.groups.groups, at);
             self.tell(found, sink)?;
         }
+        let groups = &mut self.groups;
+        self.walk.run_out(&mut |frame| groups.group(frame))?;
+        self.give_budget(budget);
         let Self {
             walk,
             mut groups,
@@ -2074,9 +2096,7 @@ impl Ac3Lane {
             ..
         } = self;
         let named = walk.config().programme;
-        let pass = walk.end(splitter.sync_errors, splitter.skipped, &mut |frame| {
-            groups.group(frame)
-        })?;
+        let pass = walk.draw_up(splitter.sync_errors, splitter.skipped);
         eac3::programme_carried(&pass.0, named)?;
         let found = listed.new_in(pass.0.diag(), groups.groups, pushed);
         for f in found {
@@ -2134,6 +2154,7 @@ impl Ac3 {
             ),
             lanes,
             every,
+            budget: Budget::default(),
             input_crc_failures: 0,
             core: (0, 0),
         }
@@ -2189,11 +2210,15 @@ impl Ac3 {
     fn frame(
         every: bool,
         lanes: &mut [Ac3Lane],
+        budget: &mut Budget,
         input: &FrameInput<'_>,
         sink: &mut dyn EverySink,
     ) -> Result<()> {
         for lane in lanes.iter_mut().filter(|lane| lane.failed.is_none()) {
-            if let Err(e) = lane.frame(input.offset(), input, sink) {
+            lane.take_budget(budget);
+            let taken = lane.frame(input.offset(), input, sink);
+            lane.give_budget(budget);
+            if let Err(e) = taken {
                 Self::fail(every, lane, e)?;
             }
         }
@@ -2232,13 +2257,15 @@ impl Ac3 {
                     if self.every && self.lanes[0].walk.conceals_crc(&input) {
                         self.input_crc_failures += 1;
                     }
-                    Self::frame(self.every, &mut self.lanes, &input, sink)?;
+                    let (lanes, budget) = (&mut self.lanes, &mut self.budget);
+                    Self::frame(self.every, lanes, budget, &input, sink)?;
                 }
                 Split::Lost(lost) => {
                     walking.at(lost.offset);
                     let header = &lost.header;
                     Self::group_of(&mut self.core, &mut self.lanes, lost.offset, header, true);
-                    Self::frame(self.every, &mut self.lanes, &lost.input(), sink)?;
+                    let (lanes, budget) = (&mut self.lanes, &mut self.budget);
+                    Self::frame(self.every, lanes, budget, &lost.input(), sink)?;
                 }
             }
         }
@@ -2258,6 +2285,7 @@ impl Ac3 {
             splitter,
             lanes,
             every,
+            mut budget,
             input_crc_failures: input_crc,
             ..
         } = self;
@@ -2274,7 +2302,7 @@ impl Ac3 {
                 members.push((id, MemberEnd::Failed { error, samples }));
                 continue;
             }
-            match lane.finish(options, &splitter, pushed, sink, elapsed) {
+            match lane.finish(options, &mut budget, &splitter, pushed, sink, elapsed) {
                 Ok(end) => members.push((id, MemberEnd::Ended(Box::new(end)))),
                 Err(e) if every => members.push((id, MemberEnd::Failed { error: e, samples })),
                 Err(e) => return Err(e),

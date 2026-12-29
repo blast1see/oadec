@@ -38,9 +38,10 @@ const TOO_MUCH: &str = "there would be more silence than sound";
 ///
 /// What says how much is missing is a number in the stream, so that a few
 /// bytes could ask for hours. All the silence together is never longer than
-/// what was read before it and the longest place there can be.
+/// what was read before it and the longest place there can be. The programmes
+/// of one decode have one between them.
 #[derive(Debug, Default, Clone, Copy)]
-struct Budget {
+pub(crate) struct Budget {
     read: u64,
     silence: u64,
 }
@@ -204,7 +205,7 @@ pub(crate) struct Filler {
     /// The group behind a place, and the samples missing there.
     held: Option<(ProgramFrame, u64)>,
     /// In samples.
-    budget: Budget,
+    pub(crate) budget: Budget,
 }
 
 /// A frame group on its way out.

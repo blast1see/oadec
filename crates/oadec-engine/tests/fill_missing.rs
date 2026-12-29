@@ -17,7 +17,10 @@ use oadec_eac3::{FrameHeader, OnCrcError};
 use oadec_emdf::{PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_engine::api::{ObjectOptions, PcmBytes, PcmOptions, Source, decode_objects, decode_pcm};
 use oadec_engine::integrity::{Missing, Verdict};
-use oadec_engine::stream::{PcmFrame, StreamEvent, StreamOptions, StreamSink, decode_reader};
+use oadec_engine::stream::{
+    Every, EverySink, MemberEnd, PcmFrame, StreamEvent, StreamOptions, StreamSink, decode_reader,
+    decode_reader_every,
+};
 use oadec_synth::oamd::{
     BlockTiming, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload, Ramp, SampleOffset,
     Timing,
@@ -933,4 +936,90 @@ fn a_place_at_the_end_of_a_sampling_frequency_is_left() {
     assert_eq!(left.missing[0].sample, Some(2 * GROUP as u64));
     assert!(left.missing.iter().all(|m| !m.filled));
     assert!(left.missing.iter().all(|m| m.unfilled.is_some()));
+}
+
+/// Keeps the bytes of each programme.
+#[derive(Default)]
+struct Lengths(std::collections::BTreeMap<u8, u64>);
+
+impl EverySink for Lengths {
+    fn open(&mut self, id: u8) -> anyhow::Result<()> {
+        self.0.insert(id, 0);
+        Ok(())
+    }
+
+    fn event(&mut self, _: u8, _: &StreamEvent) -> anyhow::Result<()> {
+        Ok(())
+    }
+
+    fn pcm(&mut self, id: u8, frame: PcmFrame<'_>) -> anyhow::Result<()> {
+        *self.0.get_mut(&id).unwrap() += frame.bytes.len() as u64;
+        Ok(())
+    }
+}
+
+/// The silence of all the programmes of one decode is held to what was read
+/// of them all and one longest place, however many there are: a place that
+/// would be filled in a programme alone is left behind that of another. It
+/// makes no difference whether a place is come to in the stream or at its end.
+#[test]
+fn r20_p8_every_programme_draws_on_one_budget_of_silence() {
+    let fixture = carrier::fixture(SCENE);
+    let at = bounds(&fixture);
+    let programme = |id: u8, counters: &[u16]| -> Vec<u8> {
+        let one = |(n, &seq): (usize, &u16)| {
+            let joc = write_joc(&PayloadSpec::selection(4, Quant::Coarse, 0, seq));
+            let container = carrier::emdf_container(&[(PAYLOAD_ID_JOC, &joc)]);
+            let group = &fixture[at[n]..at[n + 1]];
+            let mut group = carrier::with_containers(group, |_| Some(container.clone())).unwrap();
+            group[2] = group[2] & !0x38 | id << 3;
+            fix_crcs(&mut group).unwrap();
+            group
+        };
+        counters.iter().enumerate().flat_map(one).collect()
+    };
+    let too_much = "there would be more silence than sound";
+    let ends: &[u16] = &[1, 2, 514, 515];
+    let goes_on: &[u16] = &[1, 2, 514, 515, 516, 517, 518, 519];
+    let short: &[u16] = &[1, 2, 9, 10];
+    // the counters of each programme, one programme after the other, and the
+    // groups filled in it
+    type Case<'a> = (&'a [&'a [u16]], &'a [Option<u64>]);
+    let cases: &[Case<'_>] = &[
+        (&[ends], &[Some(511)]),
+        (&[ends, ends, ends], &[Some(511), None, None]),
+        (&[goes_on, goes_on, goes_on], &[Some(511), None, None]),
+        (&[goes_on, short, ends], &[Some(511), Some(6), None]),
+    ];
+    for (n, (programmes, filled)) in cases.iter().enumerate() {
+        let stream: Vec<u8> = programmes
+            .iter()
+            .enumerate()
+            .flat_map(|(id, counters)| programme(id as u8, counters))
+            .collect();
+        let mut options = StreamOptions::new("programmes");
+        options.pcm.fill_missing = true;
+        let mut lengths = Lengths::default();
+        let from = Box::new(io::Cursor::new(stream));
+        let end = decode_reader_every(from, options, Every::Programmes, &mut lengths).unwrap();
+        assert_eq!(end.members.len(), programmes.len(), "case {n}");
+        for ((id, member), filled) in end.members.iter().zip(*filled) {
+            let MemberEnd::Ended(member) = member else {
+                panic!("case {n}: {member:?}");
+            };
+            let [place] = member.findings.missing() else {
+                panic!("case {n}, {id}: {:?}", member.findings.missing());
+            };
+            let read = programmes[usize::from(*id)].len() as u64;
+            assert_eq!(place.filled, filled.is_some(), "case {n}, {id}: {place}");
+            let why = filled.is_none().then_some(too_much);
+            assert_eq!(place.unfilled, why, "case {n}, {id}");
+            let length = (read + filled.unwrap_or(0)) * GROUP as u64;
+            assert_eq!(
+                (member.samples, lengths.0[id]),
+                (length, length * 6 * 4),
+                "case {n}, {id}"
+            );
+        }
+    }
 }

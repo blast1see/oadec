@@ -3356,6 +3356,11 @@ impl Walk {
         self
     }
 
+    /// What bounds the silence a decode that fills puts in.
+    pub(crate) fn budget(&mut self) -> Option<&mut fill::Budget> {
+        self.filler.as_mut().map(|filler| &mut filler.budget)
+    }
+
     /// Whether the concealment policy withholds this syncframe's body.
     pub(crate) fn conceals_crc(&self, input: &oadec_eac3::FrameInput<'_>) -> bool {
         self.dec.conceals_crc(input)
@@ -3611,9 +3616,22 @@ impl Walk {
         skipped: u64,
         on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
     ) -> Result<(Pass, u64, u64)> {
+        self.run_out(on_pcm)?;
+        Ok(self.draw_up(sync_errors, skipped))
+    }
+
+    /// The first half of [`Self::end`]: the frame groups still held.
+    pub(crate) fn run_out(
+        &mut self,
+        on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
+    ) -> Result<()> {
         // the end of the stream lets the last waiting frame go
         self.settle(None, on_pcm)?;
-        self.close(Location::default(), on_pcm)?;
+        self.close(Location::default(), on_pcm)
+    }
+
+    /// The second half of [`Self::end`]: the pass.
+    pub(crate) fn draw_up(self, sync_errors: u64, skipped: u64) -> (Pass, u64, u64) {
         let Self {
             mut p,
             mut diag,
@@ -3665,7 +3683,7 @@ impl Walk {
         p.diag = diag;
         // a rule and its counter are one fact told twice
         debug_assert_eq!(disagreement(&p, sync_errors, skipped), None);
-        Ok((p, sync_errors, skipped))
+        (p, sync_errors, skipped)
     }
 }
 

@@ -1282,7 +1282,10 @@ groups of one lie those of the others, so that they do not touch.
 
 **All the silence together** is never longer than what was read of the stream
 before it and the longest place there can be, 128 units or 511 groups. Both
-lengths are numbers in the stream, and a few bytes could ask for hours. A place
+lengths are numbers in the stream, and a few bytes could ask for hours. The
+programmes of `--programme all` have one such limit between them: what was read
+is that of all of them, and so is the silence, so that a place which a decode of
+one programme alone fills can be left there, or the other way round. A place
 that would go over that is left (`there would be more silence than sound`), and
 a shorter one after it is filled again where there is room.
 
