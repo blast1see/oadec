@@ -26,7 +26,7 @@ pub mod targets;
 pub type Target = (&'static str, fn(&[u8]));
 
 /// Every target, by the name its libFuzzer wrapper and its seeds go by.
-pub const TARGETS: [Target; 18] = [
+pub const TARGETS: [Target; 19] = [
     ("truehd_extract", targets::truehd_extract),
     ("truehd_unit", targets::truehd_unit),
     ("truehd_unit_repaired", targets::truehd_unit_repaired),
@@ -45,4 +45,5 @@ pub const TARGETS: [Target; 18] = [
     ("spool_merge", targets::spool_merge),
     ("truehd_threads", targets::truehd_threads),
     ("truehd_threads_repaired", targets::truehd_threads_repaired),
+    ("mkv_demux", targets::mkv_demux),
 ];
