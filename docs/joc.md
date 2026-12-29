@@ -754,8 +754,7 @@ place of its bed channel, at the level it is coded at and without a clip gain,
 trims or bed distribution, the LFE among them: what the metadata of the objects
 had made of the beds does not hold for it. A part of other channels than the
 objects' core has, 7.1 for one, plays as its independent substream has it,
-which carries the whole sound in 5.1; a run says so and exits 7, as at every
-change of the channels. The channels take the place of the objects over the 256
+which carries the whole sound in 5.1; a run says so and exits 7. The channels take the place of the objects over the 256
 samples in which the core itself goes from one programme to the other, the
 overlap of its transform, so there is neither a hole nor a step, and nothing
 moves in time: past those samples the part is the decode of the channels,
@@ -763,8 +762,12 @@ sample for sample. A run says where each part begins, and exits 0 where nothing
 else is wrong. A part whose independent substream has a channel the core of the
 objects does not (one back surround, say) ends the render as it ends a file of
 objects: partial, exit 7, with nothing left out unsaid. Behind objects with a
-5.1.2 or 7.1 core a part of 5.1 plays whole, and the run still exits 7 for the
-change of the channels, as a decode of the channels does.
+5.1.2 or 7.1 core a part of 5.1 or 2.0 plays whole, and that its channels are
+others than those of the core is no fault (from round 20; up to 0.22.0 the run
+exited 7 for it). A decode of the channels has one layout and still exits 7
+there. So does a render where the channels change inside such a part: a
+programme with fewer channels and one that lost a substream look the same
+there.
 
 Where the objects begin again, they take the place of the channels over the 256
 samples from the first one their own metadata places them at, which is mostly
@@ -779,6 +782,34 @@ point, whatever `--joc-compat` says. Its counter is mostly 0, a splice. Where
 objects follow objects Dolby's decoder is silent for 961 samples at one, and so
 are they here by default; where objects follow channels it is not. In the one
 stream this was compared on, its channels sound to the end, with no sample of
-silence, and its objects follow at once from their own first data point. A
-stream that begins with channels alone and has its first payload later is
-refused by the object outputs as before (exit 2), and `verify` tells of it.
+silence, and its objects follow at once from their own first data point.
+
+**A stream that begins with channels alone** (round 20; the object outputs
+refused it up to 0.22.0) has the outputs of one whose objects begin again:
+
+| | The channels ahead of the first objects |
+|---|---|
+| `--render` | play, each at its own loudspeaker and from the first sample on; exit 0 where nothing else is wrong |
+| `--format damf`, with `--metadata-only` too, and `adm` | are not written: their time is silent, the objects follow at their place in the stream, and the run says so and exits 7 |
+| a decode to samples | the channels, as ever |
+| `verify` | `joc.program_change`, exit 7 |
+
+The rule is that of the parts behind objects: a render has a place for channels
+and plays them, a file of objects has none and does not pass one off for the
+other. What is said above of the parts of a render holds for this one, the
+channels that have no loudspeaker included; where those are the first of the
+stream, there is no output and the exit code is 2. The core is decoded through
+from one part to the next and never begins anew. So the first 1,215 samples of
+the objects can hold what the filter banks had of the channels before them, and
+from there on a set has those of their own frames alone, sample for sample. A
+render has them once the objects have come in and reached their first place,
+which takes a stream that begins with them a ramp from silence.
+
+A render has to know the objects before it writes its first sample. A file is
+read twice for that, the first time for its metadata alone and up to the first
+objects. Of a stream read as it arrives, at most 64 MiB are held for it, 14
+minutes at 640 kbit/s; a render of one with more channels ahead than that is
+refused (exit 2). A set needs none of it and holds nothing.
+A stream in which no objects come is refused (exit 2) as before: a file before
+anything is decoded, and for a set a stream read as it arrives once it has
+ended.

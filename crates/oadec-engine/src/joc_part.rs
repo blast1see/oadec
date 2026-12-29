@@ -144,6 +144,22 @@ impl JocSeen {
             ..Self::default()
         }
     }
+
+    /// What `frame` says with its `payloads`.
+    pub(crate) fn with(frame: &ProgramFrame, payloads: &FramePayloads) -> Self {
+        Self {
+            payload: payloads.joc_seq.payloads > 0,
+            shape: payloads.joc_header().map(Into::into),
+            used: payloads.joc.is_some(),
+            ..Self::of(frame)
+        }
+    }
+
+    /// The group is channels alone, and whole: it has no payload, and nothing
+    /// says that one was lost.
+    pub(crate) fn is_channels(&self) -> bool {
+        self.sound && !self.payload && !self.declares
+    }
 }
 
 /// What a frame group is to the objects.
@@ -311,14 +327,36 @@ pub(crate) fn bed_channels(channels: &[ChannelLoc]) -> Option<Vec<BedChannel>> {
     channels.iter().map(bed).collect()
 }
 
-/// Whether every channel a group without objects is played as has a place: a
-/// group of other channels than the programme's is played as its independent
-/// substream has it, which carries the whole sound (`docs/eac3.md`).
-fn all_play(frame: &ProgramFrame) -> bool {
-    let own = &frame.layout.channels;
+/// Whether every channel a group without objects is played as has a place
+/// beside objects made of `own`: a group of other channels is played as its
+/// independent substream has it, which carries the whole sound
+/// (`docs/eac3.md`).
+fn all_play(frame: &ProgramFrame, own: &[ChannelLoc]) -> bool {
+    let same = !frame.layout_changed && frame.layout.channels == own;
     let played = &frame.parts[0].locations;
-    bed_channels(own).is_some()
-        && (!frame.layout_changed || played.iter().all(|channel| own.contains(channel)))
+    bed_channels(own).is_some() && (same || played.iter().all(|channel| own.contains(channel)))
+}
+
+/// Whether the substreams of `frame` carry the channels `own`, all of them and
+/// no others, whatever the decoder laid the programme out for.
+pub(crate) fn is_made_of(frame: &ProgramFrame, own: &[ChannelLoc]) -> bool {
+    let coded = |loc: &ChannelLoc| frame.parts.iter().any(|part| part.locations.contains(loc));
+    let mut all = frame.parts.iter().flat_map(|part| &part.locations);
+    all.all(|loc| own.contains(loc)) && own.iter().all(coded)
+}
+
+/// Channel `loc` of `frame` as the programme has it, or else as the substreams
+/// have it: the last one that carries it, unless that one is concealed.
+pub(crate) fn channel_of(frame: &ProgramFrame, loc: ChannelLoc) -> Option<&[f32]> {
+    if let Some(i) = frame.layout.channels.iter().position(|own| *own == loc) {
+        return Some(frame.channel(i));
+    }
+    let carrying = |part: &&Part| part.locations.contains(&loc);
+    let part = (frame.parts.iter().rev())
+        .find(|part| carrying(part) && !part.decoded.crc_concealed)
+        .or_else(|| frame.parts.iter().find(carrying))?;
+    let coded = part.locations.iter().position(|own| *own == loc)?;
+    Some(&part.decoded.pcm[coded])
 }
 
 /// Follows the objects of a programme through its frame groups for a decode:
@@ -329,6 +367,12 @@ pub(crate) struct JocWatch {
     program: Option<Program>,
     /// The channels go on where the objects end.
     channels_play: bool,
+    /// Every part has an output of its own: after a stop the next part is
+    /// followed.
+    follows: bool,
+    /// Where the stream begins with channels alone, what the objects that
+    /// come are made of. Else that is what the programme has.
+    channels: Option<Vec<ChannelLoc>>,
 }
 
 impl JocWatch {
@@ -339,6 +383,20 @@ impl JocWatch {
             channels_play,
             ..Self::default()
         }
+    }
+
+    /// One that goes on with the next part where an output of one layout
+    /// ends.
+    pub(crate) fn following(mut self, on: bool) -> Self {
+        self.follows = on;
+        self
+    }
+
+    /// One of a stream that begins with channels alone, before objects made
+    /// of `channels`.
+    pub(crate) fn behind_channels(mut self, channels: Option<Vec<ChannelLoc>>) -> Self {
+        self.channels = channels;
+        self
     }
 
     /// Takes the next frame group if its payloads, by their first fields, are
@@ -385,22 +443,22 @@ impl JocWatch {
         frame: &ProgramFrame,
         payloads: &FramePayloads,
     ) -> (JocGroup, Option<JocChange>, Option<Stop>) {
-        let seen = JocSeen {
-            payload: payloads.joc_seq.payloads > 0,
-            shape: payloads.joc_header().map(Into::into),
-            used: payloads.joc.is_some(),
-            ..JocSeen::of(frame)
-        };
+        let seen = JocSeen::with(frame, payloads);
         let sound = seen.sound;
         let (group, change) = self.part.take(seen);
+        let own = self.channels.as_deref().unwrap_or(&frame.layout.channels);
+        let ahead = self.channels_play && self.channels.is_some();
         let mut stop = match change {
             Some(change @ JocChange::Layout(..)) => Some(Stop::Layout(change.to_string())),
-            Some(change @ JocChange::Ends) if !self.channels_play || !all_play(frame) => {
+            Some(change @ JocChange::Ends) if !self.channels_play || !all_play(frame, own) => {
                 Some(Stop::Ends(change.to_string()))
             }
-            None if group == JocGroup::Channels && !all_play(frame) => Some(Stop::Ends(
+            None if group == JocGroup::Channels && !all_play(frame, own) => Some(Stop::Ends(
                 "a channel after the JOC objects has no loudspeaker".to_string(),
             )),
+            None if group == JocGroup::Before && ahead && !all_play(frame, own) => Some(
+                Stop::Channels("a channel before the JOC objects has no loudspeaker".to_string()),
+            ),
             _ => None,
         };
         let whole = |oamd: &&Oamd| crate::damf::is_whole(oamd) && oamd.object_element().is_some();
@@ -426,6 +484,12 @@ impl JocWatch {
             }
             Some(_) => {}
         }
+        if self.follows && stop.is_some() {
+            // the next output opens with the programme of this group, or of
+            // the first that has one
+            let own = payloads.joc_header().and(payloads.oamd.first());
+            self.program = own.map(|p| Program::from_oamd(&p.oamd));
+        }
         (group, change, stop)
     }
 }
@@ -439,11 +503,14 @@ pub(crate) enum Stop {
     Programme(String),
     /// The objects end.
     Ends(String),
+    /// The channels before the first objects cannot be played.
+    Channels(String),
 }
 
 impl fmt::Display for Stop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (Self::Layout(what) | Self::Programme(what) | Self::Ends(what)) = self;
+        let (Self::Layout(what) | Self::Programme(what) | Self::Ends(what) | Self::Channels(what)) =
+            self;
         f.write_str(what)
     }
 }
@@ -747,5 +814,40 @@ mod tests {
         assert!(stands_after(&data, 4, 4));
         assert!(!stands_after(&data, 1, 4));
         assert!(!stands_after(&data, 5, 4), "inside the container");
+    }
+
+    /// A channel the programme was not laid out for is the one the last
+    /// substream has, as the programme takes it, but for a concealed one.
+    #[test]
+    fn r20_p7_a_channel_beside_the_layout_is_that_of_its_substreams() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/eac3-71-tones.ec3"
+        );
+        let mut decoder = oadec_eac3::ProgramDecoder::new(oadec_eac3::Options::default());
+        let source = crate::source::Source::file(std::path::Path::new(path));
+        crate::eac3::for_each_frame(&source, |_, bytes, header| {
+            Ok(decoder.push(bytes, header).map(drop)?)
+        })
+        .unwrap();
+        let mut frame = decoder.pop().unwrap();
+        let all = frame.layout.channels.clone();
+        assert!(is_made_of(&frame, &all));
+        assert!(!is_made_of(&frame, &all[..7]));
+        let loc = ChannelLoc::Ls;
+        let coded = |frame: &ProgramFrame, part: usize| {
+            let part = &frame.parts[part];
+            let at = part.locations.iter().position(|own| *own == loc).unwrap();
+            part.decoded.pcm[at].clone()
+        };
+        let own = channel_of(&frame, loc).unwrap().to_vec();
+        assert!(own == coded(&frame, 1) && own != coded(&frame, 0));
+        frame.layout.channels = vec![ChannelLoc::L, ChannelLoc::R];
+        assert!(channel_of(&frame, loc).unwrap() == own);
+        frame.parts[1].decoded.crc_concealed = true;
+        assert!(channel_of(&frame, loc).unwrap() == coded(&frame, 0));
+        // one no other substream has is what it is
+        assert!(channel_of(&frame, ChannelLoc::Lrs).is_some());
+        assert!(channel_of(&frame, ChannelLoc::Cs).is_none());
     }
 }

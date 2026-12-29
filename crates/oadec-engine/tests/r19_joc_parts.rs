@@ -11,8 +11,8 @@ use std::path::PathBuf;
 
 use oadec_emdf::{PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_engine::api::{
-    ObjectOptions, OnCrcError, PcmBytes, PcmOptions, Source, VerifyOptions, Warp, decode_objects,
-    decode_objects_with, decode_pcm, is_ac3_family, verify, verify_from,
+    ObjectOptions, Objects, OnCrcError, PcmBytes, PcmOptions, Source, VerifyOptions, Warp,
+    decode_objects, decode_objects_with, decode_pcm, is_ac3_family, verify, verify_from,
 };
 use oadec_engine::eac3_objects::{DECODER_DELAY, JocCompat, joc_pcm};
 use oadec_engine::integrity::Verdict;
@@ -64,6 +64,9 @@ enum Part {
     Config,
     /// Its payloads are of eleven objects.
     Fewer,
+    /// Its metadata is of eleven objects without a bed, and its matrices are
+    /// those of the scene.
+    Bedless,
     /// The payloads are as many objects as the scene has, at other gains and
     /// clip gains: [`Loud`] and [`Quiet`].
     Loud,
@@ -96,9 +99,9 @@ enum Part {
     Damaged,
 }
 use Part::{
-    Back, Bare, Broken, Config, Damaged, Fewer, Flat, Front, Gone, Loud, Missing, Off, Placeless,
-    Quiet, Reserved, Shut, Spread, Twice, Undeclared, Unsaid, Untrimmed, Unwarped, Whole,
-    WrongConfig, WrongSize,
+    Back, Bare, Bedless, Broken, Config, Damaged, Fewer, Flat, Front, Gone, Loud, Missing, Off,
+    Placeless, Quiet, Reserved, Shut, Spread, Twice, Undeclared, Unsaid, Untrimmed, Unwarped,
+    Whole, WrongConfig, WrongSize,
 };
 
 /// The matrices of `objects` objects, far louder than those of the scene.
@@ -305,6 +308,7 @@ fn stream(parts: &[Part]) -> Vec<u8> {
                     _ => made(&[(PAYLOAD_ID_OAMD, &programme(0, 62, 0, part)), joc], &[]),
                 }
             }
+            Bedless => made(&[(PAYLOAD_ID_OAMD, &metadata(10)), whole[1]], &[]),
             Fewer => {
                 let (oamd, joc) = (metadata(11), matrices(3, 11, seq));
                 made(&[(PAYLOAD_ID_OAMD, &oamd), (PAYLOAD_ID_JOC, &joc)], &[])
@@ -362,34 +366,71 @@ fn written(tag: &str, bytes: &[u8], options: &ObjectOptions) -> Set {
 }
 
 fn written_as(tag: &str, bytes: &[u8], options: &ObjectOptions, compat: JocCompat) -> Set {
+    let source = Source::memory(tag, bytes.to_vec());
+    written_from(tag, &source, options, compat).unwrap_or_else(|e| panic!("{tag}: {e:#}"))
+}
+
+/// What the only output of `source` has, or why there is none.
+fn written_from(
+    tag: &str,
+    source: &Source,
+    options: &ObjectOptions,
+    compat: JocCompat,
+) -> anyhow::Result<Set> {
+    let (mut sets, _) = sets_from(tag, source, options, compat)?;
+    assert_eq!(sets.len(), 1, "{tag}");
+    Ok(sets.remove(0))
+}
+
+/// The sets of `source`, in order, and the report of them all. What is said
+/// is said of all.
+fn sets_from(
+    tag: &str,
+    source: &Source,
+    options: &ObjectOptions,
+    compat: JocCompat,
+) -> anyhow::Result<(Vec<Set>, serde_json::Value)> {
     let dir: PathBuf =
         std::env::temp_dir().join(format!("oadec-r19-parts-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut said = Vec::new();
-    let source = Source::memory(tag, bytes.to_vec());
     let out = dir.join("set");
     let objects = if compat == JocCompat::default() {
-        decode_objects(&source, &out, options, &mut said)
+        decode_objects(source, &out, options, &mut said)
     } else {
-        decode_objects_with(&source, &out, options, compat, &mut said)
+        decode_objects_with(source, &out, options, compat, &mut said)
     };
-    let objects = objects.unwrap_or_else(|e| panic!("{tag}: {e:#}"));
+    let objects = match objects {
+        Ok(objects) => objects,
+        Err(e) => {
+            let left = std::fs::read_dir(&dir).unwrap().count();
+            std::fs::remove_dir_all(&dir).unwrap();
+            return Err(e.context(format!("{left} files are left")));
+        }
+    };
     objects.print_summary(&mut said).unwrap();
+    let report = match &objects {
+        Objects::Ac3(written) => written.output_report(),
+        Objects::TrueHd(written) => written.output_report(),
+    };
     let findings = objects.findings().unwrap();
     findings.report(&mut said).unwrap();
-    let mut set = Set {
-        partial: false,
-        rows: Vec::new(),
-        metadata: String::new(),
-        said: String::from_utf8(said).unwrap(),
-        verdict: findings.verdict(),
-        missing: findings.missing().len(),
-        tail: source.record().delivery().flushed_tail,
-    };
+    let mut sets = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_str().unwrap();
+        let of = name.split('.').nth(1).and_then(|of| of.parse::<u32>().ok());
+        let of = of.unwrap_or(1);
+        let set = sets.entry(of).or_insert_with(|| Set {
+            partial: false,
+            rows: Vec::new(),
+            metadata: String::new(),
+            said: String::from_utf8(said.clone()).unwrap(),
+            verdict: findings.verdict(),
+            missing: findings.missing().len(),
+            tail: source.record().delivery().flushed_tail,
+        });
         set.partial |= name.contains(".partial");
         let file = std::fs::read(&path).unwrap();
         if name.ends_with(".metadata") {
@@ -407,7 +448,8 @@ fn written_as(tag: &str, bytes: &[u8], options: &ObjectOptions, compat: JocCompa
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
-    set
+    assert!(sets.keys().copied().eq(1..=sets.len() as u32), "{tag}");
+    Ok((sets.into_values().collect(), report))
 }
 
 /// The rows of six 32-bit floats.
@@ -1032,6 +1074,21 @@ fn independent(bytes: &[u8]) -> Vec<&[u8]> {
     frames
 }
 
+/// The frames `tones` of 5.1, which have a tone in every channel, with objects
+/// made of them and a bed that is turned down.
+fn toned(tones: &[&[u8]]) -> Vec<u8> {
+    let gains = vec![vec![0.5; 5]; 15];
+    let framed = tones.iter().enumerate().flat_map(|(g, frame)| {
+        let seq = g as u16 + 8;
+        let joc = write_joc(&PayloadSpec::dense_static(3, &gains, Quant::Coarse, 2, seq));
+        let oamd = placed(0, 62, 0);
+        let payloads = [(PAYLOAD_ID_OAMD, &oamd[..]), (PAYLOAD_ID_JOC, &joc)];
+        let container = carrier::emdf_container(&payloads);
+        carrier::with_containers(frame, |_| Some(container.clone())).unwrap()
+    });
+    framed.collect()
+}
+
 /// The LFE of a part without objects is as loud as it is coded, whatever gain
 /// the metadata of the objects had for the LFE of their bed, and has the gain
 /// of the metadata again where objects are.
@@ -1039,22 +1096,7 @@ fn independent(bytes: &[u8]) -> Vec<&[u8]> {
 fn the_gain_of_the_lfe_of_the_objects_is_not_that_of_the_channels() {
     let tones = carrier::fixture(TONES);
     let tones = independent(&tones);
-    let gains = vec![vec![0.5; 5]; 15];
-    let again: Vec<u8> = (8..16)
-        .flat_map(|g| {
-            let joc = write_joc(&PayloadSpec::dense_static(
-                3,
-                &gains,
-                Quant::Coarse,
-                2,
-                g as u16,
-            ));
-            let oamd = placed(0, 62, 0);
-            let payloads = [(PAYLOAD_ID_OAMD, &oamd[..]), (PAYLOAD_ID_JOC, &joc)];
-            let container = carrier::emdf_container(&payloads);
-            carrier::with_containers(tones[g], |_| Some(container.clone())).unwrap()
-        })
-        .collect();
+    let again = toned(&tones[8..16]);
     let own = render("lfe-own", &again);
     let lfe = |rows: &[Vec<f64>], at: std::ops::Range<usize>| {
         let sum: f64 = rows[at.clone()].iter().map(|row| row[3] * row[3]).sum();
@@ -1108,6 +1150,8 @@ fn objects_of_a_dependent_substream_end_where_another_programme_follows() {
     // a render plays the channels of the other, all of them
     let set = render("dependent-render", &bytes);
     assert!(!set.partial);
+    // which are others than those of the objects, and none of them is lost
+    set.is_silent_about("mid-stream channel layout changes");
     set.says("frame group 24: the JOC objects end, and the channels go on alone");
     set.says("frame group 36: JOC objects begin after channels alone");
     set.is_silent_about("without the JOC payload");
@@ -1425,4 +1469,558 @@ fn the_complexity_index_is_of_its_frame_and_not_of_the_first() {
     let (found, _) = told(&stream(&parts));
     let index = found.iter().find(|(id, _)| id == "bsi.complexity_index");
     assert_eq!(index.map(|f| f.1), Some(1), "{found:?}");
+}
+
+// Programmes that begin with channels alone, and a set for every part of one
+// (round 20, P7).
+
+/// The filter banks of the objects hold what was before a part for so many
+/// samples of it.
+const BANKS: usize = 1215;
+
+/// `n` of each part, one behind the other.
+fn runs(of: &[(Part, usize)]) -> Vec<Part> {
+    let parts = of.iter();
+    parts
+        .flat_map(|&(part, n)| std::iter::repeat_n(part, n))
+        .collect()
+}
+
+/// A stream that can be read once, as it arrives.
+fn piped(tag: &str, bytes: &[u8]) -> Source {
+    Source::once(tag, std::io::Cursor::new(bytes.to_vec())).unwrap()
+}
+
+/// The frames of `bytes` from `from` on, `n` of them.
+fn frames(bytes: &[u8], from: usize, n: usize) -> Vec<u8> {
+    independent(bytes)[from..from + n].concat()
+}
+
+/// The options of a render to 5.1.
+fn rendered() -> ObjectOptions {
+    let layout = layout_named("5.1").unwrap();
+    ObjectOptions {
+        render: Some(RenderTo::speakers(layout, PcmForm::of(Container::Pcm))),
+        ..options()
+    }
+}
+
+/// The options of a set for every part.
+fn split() -> ObjectOptions {
+    ObjectOptions {
+        split: true,
+        ..options()
+    }
+}
+
+fn sets(tag: &str, bytes: &[u8], options: &ObjectOptions) -> (Vec<Set>, serde_json::Value) {
+    let source = Source::memory(tag, bytes.to_vec());
+    let sets = sets_from(tag, &source, options, JocCompat::default());
+    sets.unwrap_or_else(|e| panic!("{tag}: {e:#}"))
+}
+
+/// Why `source` has no output, in full.
+fn refused(tag: &str, source: &Source, options: &ObjectOptions) -> String {
+    match written_from(tag, source, options, JocCompat::default()) {
+        Ok(set) => panic!("{tag}: {}", set.said),
+        Err(e) => {
+            let why = format!("{e:#}");
+            let why = why.strip_prefix("0 files are left: ");
+            why.expect("what is refused leaves nothing").to_string()
+        }
+    }
+}
+
+/// The largest difference of the column of the LFE over `rows`.
+fn lfe_apart(a: &[Vec<f64>], b: &[Vec<f64>], rows: std::ops::Range<usize>) -> f64 {
+    let pairs = a[rows.clone()].iter().zip(&b[rows]);
+    pairs.map(|(a, b)| (a[3] - b[3]).abs()).fold(0.0, f64::max)
+}
+
+/// Channels alone at the beginning of a stream are heard in a render, each at
+/// its own loudspeaker and from the first sample on; the objects come in where
+/// their metadata has them first, and are those of their own frames.
+#[test]
+fn r20_p7_a_render_plays_the_channels_a_stream_begins_with() {
+    // the first place of the objects, and the end of the ramp to it
+    for (part, place) in [(Back, 0), (Front, 320)] {
+        let parts = runs(&[(Flat, 8), (part, 12)]);
+        let bytes = stream(&parts);
+        let set = render("ahead", &bytes);
+        let coded = channels(&bytes);
+        assert_eq!((set.verdict, set.partial), (Verdict::Clean, false));
+        assert_eq!(set.rows.len(), 20 * FRAME - DECODER_DELAY);
+        set.says(
+            "frame group 0: channels alone before the first JOC objects, each at its own \
+             loudspeaker",
+        );
+        set.says("frame group 8: JOC objects begin after channels alone");
+        let begin = 8 * FRAME;
+        let flat = apart(&set.rows, &coded, 0..begin + place);
+        assert!(flat < 1e-6, "{part:?}: {flat}");
+        // the same frames alone
+        let own = render("ahead-own", &frames(&bytes, 8, 12));
+        let settled = place + FRAME;
+        assert!(settled > BANKS);
+        assert!(
+            set.rows[begin + settled..] == own.rows[settled..],
+            "{part:?}"
+        );
+        assert!(set.rows[begin + settled - 1] != own.rows[settled - 1]);
+        assert_eq!(set.tail, own.tail);
+    }
+}
+
+/// The frame the metadata comes with first can be lost: the channels of a
+/// render play until something says where the objects are, and a set is silent
+/// until then.
+#[test]
+fn r20_p7_the_first_metadata_can_be_lost_behind_channels() {
+    let parts = runs(&[(Flat, 4), (Damaged, 1), (Back, 9)]);
+    let bytes = stream(&parts);
+    let set = render("ahead-lost", &bytes);
+    assert_eq!((set.verdict, set.partial), (Verdict::Faulty, false));
+    set.says("frame group 5: JOC objects begin after channels alone");
+    let coded = channels(&stream(&runs(&[(Flat, 4), (Whole, 10)])));
+    assert!(apart(&set.rows, &coded, 0..4 * FRAME - DECODER_DELAY) < 1e-6);
+    let own = render("ahead-lost-own", &frames(&bytes, 5, 9));
+    // the frame behind a lost one is made anew as well
+    assert!(set.rows[7 * FRAME..] == own.rows[2 * FRAME..]);
+    // a payload without metadata places nothing, and one that is lost is told
+    let parts = runs(&[(Flat, 4), (Placeless, 2), (Back, 8)]);
+    let bytes = stream(&parts);
+    let set = render("ahead-placeless", &bytes);
+    assert_eq!(set.verdict, Verdict::Clean);
+    assert!(apart(&set.rows, &channels(&bytes), 0..6 * FRAME) < 1e-6);
+    let damf_set = damf("ahead-placeless-damf", &bytes);
+    let silent = damf_set
+        .rows
+        .iter()
+        .take_while(|row| row.iter().all(|x| *x == 0.0));
+    assert!((6 * FRAME..7 * FRAME).contains(&silent.count()));
+    let set = render(
+        "ahead-missing",
+        &stream(&runs(&[(Flat, 4), (Missing, 1), (Back, 9)])),
+    );
+    set.says("1 frames without the JOC payload");
+    assert_eq!(set.verdict, Verdict::Faulty);
+}
+
+/// A set of objects has no place for channels alone: their time is silent, as
+/// it is in one that ends where they begin nothing is written of them, and the
+/// run says so. The rest is that of the objects' own frames, so much later.
+#[test]
+fn r20_p7_a_set_is_silent_where_its_stream_begins_with_channels() {
+    let bytes = stream(&runs(&[(Flat, 8), (Back, 4), (Front, 8)]));
+    let own = damf("silent-own", &frames(&bytes, 8, 12));
+    let set = damf("silent", &bytes);
+    assert_eq!((set.verdict, set.partial), (Verdict::Faulty, false));
+    set.says("frame group 8: JOC objects begin after channels alone");
+    set.says("8 frame groups of channels alone before the first JOC objects, silence");
+    let begin = 8 * FRAME;
+    assert_eq!(set.rows.len(), begin + own.rows.len());
+    assert!(set.rows[..begin].iter().flatten().all(|x| *x == 0.0));
+    let shifted = &set.rows[begin..];
+    assert!(shifted[BANKS..] == own.rows[BANKS..]);
+    // the same metadata, every event so many samples later
+    let places = |text: &str| -> Vec<usize> {
+        let lines = text
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("- samplePos: "));
+        let lines = lines.chain(
+            text.lines()
+                .filter_map(|l| l.trim().strip_prefix("samplePos: ")),
+        );
+        lines.map(|at| at.parse().unwrap()).collect()
+    };
+    let (late, first) = (places(&set.metadata), places(&own.metadata));
+    assert!(first.len() > 2, "{}", own.metadata);
+    let later: Vec<usize> = first.iter().map(|at| at + begin).collect();
+    assert_eq!(late, later);
+    let bare = metadata_only("silent-metadata", &bytes);
+    assert_eq!(bare.metadata, set.metadata);
+    assert_eq!(bare.verdict, Verdict::Faulty);
+}
+
+/// Every part with objects has a set of its own, from its own first sample:
+/// that of its own frames alone, but for what the filter banks still hold.
+#[test]
+fn r20_p7_every_part_of_objects_has_a_set_of_its_own() {
+    let runs_of = [(Flat, 4), (Back, 6), (Flat, 3), (Front, 7), (Flat, 2)];
+    let bytes = stream(&runs(&runs_of));
+    let (found, report) = sets("split", &bytes, &split());
+    assert_eq!(found.len(), 2);
+    let written = report["object_output"]["sets"].as_array().unwrap();
+    let mut at = 0;
+    let mut k = 0;
+    for (part, n) in runs_of {
+        let own = frames(&bytes, at, n);
+        if part != Flat {
+            let (set, own) = (&found[k], damf("split-own", &own));
+            assert_eq!((set.verdict, set.partial), (Verdict::Clean, false));
+            assert_eq!(set.rows.len(), n * FRAME - DECODER_DELAY);
+            assert_eq!(set.rows.len(), own.rows.len());
+            assert!(set.rows[BANKS..] == own.rows[BANKS..], "{part:?}");
+            assert_eq!(lfe_apart(&set.rows, &own.rows, 0..own.rows.len()), 0.0);
+            assert_eq!(set.metadata, own.metadata);
+            assert_eq!(
+                written[k]["stream_start"],
+                serde_json::json!({
+                    "unit": at,
+                    "byte": frames(&bytes, 0, at).len(),
+                    "sample": at * FRAME,
+                })
+            );
+            assert_eq!(written[k]["flushed_tail_samples"], 1217);
+            k += 1;
+        }
+        at += n;
+    }
+    let byte = |group| frames(&bytes, 0, group).len();
+    found[0].says(&format!(
+        "split at frame group 10 (byte {}): the JOC objects end",
+        byte(10)
+    ));
+    found[0].says(&format!(
+        "the set begins at frame group 13 (byte {}), sample 19968 of the stream",
+        byte(13)
+    ));
+    found[0].says("9 frame groups of channels alone are in no set");
+    // without audio, the same metadata and places
+    let options = ObjectOptions {
+        metadata_only: true,
+        split: true,
+        ..ObjectOptions::default()
+    };
+    let (bare, bare_report) = sets("split-metadata", &bytes, &options);
+    for (k, (bare, set)) in bare.iter().zip(&found).enumerate() {
+        assert_eq!(bare.metadata, set.metadata);
+        let bare = &bare_report["object_output"]["sets"][k];
+        assert_eq!(bare["stream_start"], written[k]["stream_start"]);
+        assert_eq!(bare["samples"], written[k]["samples"]);
+    }
+}
+
+/// The LFE goes past the filter banks: that of a set of its own is the one of
+/// its own frames from the first sample on, and behind silence it comes in over
+/// the window of the transform.
+#[test]
+fn r20_p7_the_lfe_of_a_part_is_whole_from_its_first_sample() {
+    let tones = carrier::fixture(TONES);
+    let tones = independent(&tones);
+    let part = toned(&tones[8..16]);
+    let bytes = [&tones[..8].concat()[..], &part].concat();
+    let own = damf("lfe-part-own", &part);
+    let rows = own.rows.len();
+    assert!(
+        own.rows[..DECODER_DELAY]
+            .iter()
+            .any(|row| row[3].abs() > 1e-3)
+    );
+    let (found, _) = sets("lfe-part", &bytes, &split());
+    assert_eq!(lfe_apart(&found[0].rows, &own.rows, 0..rows), 0.0);
+    assert!(found[0].rows[BANKS..] == own.rows[BANKS..]);
+    let begin = 8 * FRAME;
+    let set = damf("lfe-part-silent", &bytes);
+    let late = &set.rows[begin..];
+    assert!(set.rows[..begin].iter().flatten().all(|x| *x == 0.0));
+    assert!(lfe_apart(late, &own.rows, 0..DECODER_DELAY) > 1e-3);
+    assert_eq!(lfe_apart(late, &own.rows, DECODER_DELAY..rows), 0.0);
+    assert!(late[BANKS..] == own.rows[BANKS..]);
+}
+
+/// Objects laid out in another way, and a programme of others, begin a set
+/// where they begin; a stream of one part is one set, the one it has without
+/// the split.
+#[test]
+fn r20_p7_objects_that_are_others_begin_a_set() {
+    let bytes = stream(&runs(&[(Whole, 5), (Config, 5), (Whole, 5), (Bedless, 5)]));
+    let (found, report) = sets("others", &bytes, &split());
+    assert_eq!(found.len(), 4);
+    for (k, set) in found.iter().enumerate() {
+        let own = damf("others-own", &frames(&bytes, k * 5, 5));
+        assert_eq!(set.verdict, Verdict::Clean, "{}", set.said);
+        assert!(set.rows[BANKS..] == own.rows[BANKS..], "{k}");
+        assert_eq!(set.metadata, own.metadata);
+        let start = &report["object_output"]["sets"][k]["stream_start"]["unit"];
+        assert_eq!(start, k * 5);
+    }
+    found[0].says(": the JOC layout changed from 15 objects");
+    found[0].says(": the object programme changed from 1 bed channels and 15 objects");
+    let bytes = stream(&with(Damaged, [0, 9]));
+    let (one, report) = sets("one", &bytes, &split());
+    let own = damf("one-own", &bytes);
+    assert_eq!(one.len(), 1);
+    assert!(one[0].rows == own.rows && one[0].metadata == own.metadata);
+    assert_eq!((one[0].verdict, one[0].tail), (own.verdict, own.tail));
+    let start = &report["object_output"]["sets"][0]["stream_start"];
+    assert_eq!(start["sample"], 0);
+}
+
+/// A group that is lost where a part begins is of that part.
+#[test]
+fn r20_p7_a_part_begins_behind_the_last_channels() {
+    let bytes = stream(&runs(&[(Flat, 4), (Damaged, 1), (Back, 9)]));
+    let (found, report) = sets("begins", &bytes, &split());
+    let own = damf("begins-own", &frames(&bytes, 4, 10));
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].rows.len(), own.rows.len());
+    let settled = FRAME + BANKS;
+    assert!(found[0].rows[settled..] == own.rows[settled..]);
+    assert_eq!(found[0].metadata, own.metadata);
+    let start = &report["object_output"]["sets"][0]["stream_start"];
+    assert_eq!(start["unit"], 4);
+}
+
+/// A stream read as it arrives has the outputs of the same bytes in a file.
+#[test]
+fn r20_p7_a_pipe_has_the_outputs_of_a_file() {
+    let bytes = stream(&runs(&[(Flat, 4), (Back, 8), (Flat, 4), (Front, 8)]));
+    let bare = ObjectOptions {
+        metadata_only: true,
+        ..ObjectOptions::default()
+    };
+    for (what, options) in [
+        ("render", rendered()),
+        ("damf", options()),
+        ("bare", bare),
+        ("split", split()),
+    ] {
+        let (file, file_report) = sets("pipe-file", &bytes, &options);
+        let source = piped("pipe-file", &bytes);
+        let (pipe, mut report) =
+            sets_from("pipe-file", &source, &options, JocCompat::default()).unwrap();
+        assert_eq!(pipe.len(), file.len(), "{what}");
+        for (pipe, file) in pipe.iter().zip(&file) {
+            assert!(pipe.rows == file.rows, "{what}");
+            assert_eq!(pipe.metadata, file.metadata, "{what}");
+            assert_eq!(
+                (pipe.verdict, pipe.partial, pipe.tail),
+                (file.verdict, file.partial, file.tail)
+            );
+        }
+        let output = report["object_output"].take();
+        assert_eq!(output, file_report["object_output"], "{what}");
+    }
+}
+
+/// A stream of channels alone has no objects to write, however it is read.
+#[test]
+fn r20_p7_channels_alone_are_no_output_of_objects() {
+    let bytes = stream(&[Flat; 12]);
+    for options in [rendered(), options(), split()] {
+        for source in [
+            Source::memory("alone", bytes.clone()),
+            piped("alone", &bytes),
+        ] {
+            let why = refused("alone", &source, &options);
+            assert!(
+                why.ends_with("the first frame carries no JOC payload"),
+                "{why}"
+            );
+            assert_eq!(why.starts_with("--render"), options.render.is_some());
+        }
+    }
+    let both = ObjectOptions {
+        split: true,
+        ..rendered()
+    };
+    let source = Source::memory("both", stream(&[Whole; 4]));
+    assert!(refused("both", &source, &both).starts_with("--on-layout-change split"));
+}
+
+/// Channels before the objects that are others than those the objects are made
+/// of: fewer are all heard, and nothing is wrong with that; of more the
+/// independent substream is, and that is told.
+#[test]
+fn r20_p7_the_channels_ahead_can_be_others_than_those_of_the_objects() {
+    let (objects, five) = (carrier::fixture(DEPENDENT), carrier::fixture(FIVE));
+    let bytes = [&five[..], &objects].concat();
+    let set = render("fewer-ahead", &bytes);
+    assert_eq!(set.verdict, Verdict::Clean, "{}", set.said);
+    let own = channels(&five);
+    assert!(apart(&set.rows, &own, 0..own.len()) < 1e-6);
+    let begin = 12 * FRAME;
+    let solo = render("fewer-ahead-own", &objects);
+    let settled = 2 * FRAME;
+    assert!(set.rows[begin + settled..] == solo.rows[settled..]);
+    // a set is made of all the channels the objects have
+    let set = damf("fewer-ahead-damf", &bytes);
+    let solo = damf("fewer-ahead-damf-own", &objects);
+    assert!(set.rows[begin + BANKS..] == solo.rows[BANKS..]);
+    let (parts, _) = sets("fewer-ahead-split", &bytes, &split());
+    assert_eq!(parts[0].verdict, Verdict::Clean, "{}", parts[0].said);
+    assert!(parts[0].rows[BANKS..] == solo.rows[BANKS..]);
+
+    let seven = carrier::fixture(TONES);
+    let independent = independent(&seven).concat();
+    let scene = stream(&[Back; 12]);
+    let set = render("more-ahead", &[&seven[..], &scene].concat());
+    let plain = render("more-ahead-five", &[&independent[..], &scene].concat());
+    assert!(set.rows == plain.rows);
+    set.says("frame group 0: the channels are not those of the programme");
+    set.says("mid-stream channel layout changes");
+    assert_eq!(
+        (set.verdict, plain.verdict),
+        (Verdict::Faulty, Verdict::Clean)
+    );
+}
+
+/// Channels alone that change among themselves can have lost a substream, and
+/// are told; a part of two channels that are both heard is not.
+#[test]
+fn r20_p7_only_channels_that_are_not_all_heard_are_told() {
+    let two = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-20-48000.ec3");
+    let (head, flat, tail) = (stream(&[Back; 6]), stream(&[Flat; 6]), stream(&[Front; 6]));
+    let set = render("two", &[&head[..], &two, &tail].concat());
+    assert_eq!(set.verdict, Verdict::Clean, "{}", set.said);
+    let set = render("five-two", &[&head[..], &flat, &two, &tail].concat());
+    set.says("1 mid-stream channel layout changes");
+    assert_eq!(set.verdict, Verdict::Faulty);
+}
+
+/// A channel ahead of the objects that has no loudspeaker ends the render
+/// before it: there is none where that is the first.
+#[test]
+fn r20_p7_a_channel_ahead_without_a_loudspeaker_is_not_left_out() {
+    let back = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-31.ec3");
+    let (flat, scene) = (stream(&[Flat; 6]), stream(&[Back; 6]));
+    let bytes = [&back[..], &scene].concat();
+    let why = refused("no-place", &Source::memory("no-place", bytes), &rendered());
+    assert_eq!(
+        why,
+        "frame group 0: a channel before the JOC objects has no loudspeaker"
+    );
+    let set = render("no-place-later", &[&flat[..], &back, &scene].concat());
+    assert!(set.partial);
+    assert_eq!(set.rows.len(), 6 * FRAME - DECODER_DELAY);
+    set.says("stopped at frame group 6: a channel before the JOC objects has no loudspeaker");
+    set.says("configuration change (the channels before the JOC objects)");
+}
+
+/// What a damaged beginning says is no word of the programme: with channels
+/// behind it that no objects follow, the run ends on the damage.
+#[test]
+fn r20_p7_channels_behind_damage_are_refused_with_the_damage() {
+    let bytes = stream(&runs(&[(Damaged, 1), (Flat, 9)]));
+    for options in [rendered(), options(), split()] {
+        for source in [Source::memory("hurt", bytes.clone()), piped("hurt", &bytes)] {
+            let why = refused("hurt", &source, &options);
+            assert!(
+                why.contains("no usable JOC/OAMD structure followed"),
+                "{why}"
+            );
+        }
+    }
+    // and with objects, the channels are heard
+    let bytes = stream(&runs(&[(Damaged, 1), (Flat, 5), (Back, 8)]));
+    let set = render("hurt-flat", &bytes);
+    assert_eq!(set.rows.len(), 14 * FRAME - DECODER_DELAY);
+    let coded = channels(&stream(&runs(&[(Whole, 1), (Flat, 5), (Back, 8)])));
+    assert!(apart(&set.rows, &coded, 2 * FRAME..6 * FRAME) < 1e-6);
+}
+
+/// Channels ahead of the objects owe no container, whatever their frames
+/// carry in its place.
+#[test]
+fn r20_p7_channels_ahead_owe_no_container_to_an_output() {
+    let mut parts = runs(&[(Flat, 8), (Back, 8)]);
+    parts[3] = Bare;
+    let bytes = stream(&parts);
+    let set = render("bare-ahead", &bytes);
+    assert_eq!(set.verdict, Verdict::Clean, "{}", set.said);
+    let (found, _) = sets("bare-ahead-split", &bytes, &split());
+    assert_eq!(found[0].verdict, Verdict::Clean, "{}", found[0].said);
+}
+
+/// Frame groups that are missing are told at their place in the sets one
+/// behind the other, and are filled in the set they are missing from.
+#[test]
+fn r20_p7_a_gap_is_told_and_filled_in_its_set() {
+    let bytes = stream(&runs(&[
+        (Flat, 2),
+        (Back, 6),
+        (Flat, 2),
+        (Back, 4),
+        (Gone, 2),
+        (Back, 6),
+    ]));
+    let source = Source::memory("gap", bytes.clone());
+    let dir = std::env::temp_dir().join(format!("oadec-p7-gap-{}", std::process::id()));
+    let said = &mut std::io::sink();
+    let objects = decode_objects(&source, &dir.join("set"), &split(), said).unwrap();
+    let findings = objects.findings().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let places: Vec<_> = findings.missing().iter().map(|m| m.sample).collect();
+    let first = 6 * FRAME - DECODER_DELAY;
+    assert_eq!(places, [Some((first + 4 * FRAME) as u64)]);
+    let filled = ObjectOptions {
+        fill_missing: true,
+        ..split()
+    };
+    let (found, _) = sets("gap-filled", &bytes, &filled);
+    assert_eq!(found[0].rows.len(), 6 * FRAME - DECODER_DELAY);
+    assert_eq!(found[1].rows.len(), 12 * FRAME - DECODER_DELAY);
+    let alone = ObjectOptions {
+        fill_missing: true,
+        ..options()
+    };
+    let own = written("gap-own", &frames(&bytes, 10, 10), &alone);
+    assert!(found[1].rows[BANKS..] == own.rows[BANKS..]);
+}
+
+/// Every set has a loss report of its own, named as the set is; one that is
+/// there already ends the run, which keeps the sets it has as partial.
+#[test]
+fn r20_p7_every_set_has_its_own_names() {
+    let bytes = stream(&runs(&[(Back, 5), (Flat, 3), (Front, 5)]));
+    let dir = std::env::temp_dir().join(format!("oadec-p7-names-{}", std::process::id()));
+    let names = |dir: &std::path::Path| {
+        let files = std::fs::read_dir(dir).unwrap();
+        let mut names: Vec<String> = files
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let options = ObjectOptions {
+        adm: true,
+        loss_report: Some(dir.join("losses.json")),
+        ..split()
+    };
+    let decode = |bytes: &[u8]| {
+        let source = Source::memory("names", bytes.to_vec());
+        decode_objects(&source, &dir.join("set"), &options, &mut std::io::sink())
+    };
+    decode(&bytes).unwrap().write_loss_report().unwrap();
+    let all = ["losses.002.json", "losses.json", "set.002.wav", "set.wav"];
+    assert_eq!(names(&dir), all);
+    std::fs::remove_dir_all(&dir).unwrap();
+    // objects the matrices do not make end the run at the second set
+    let bytes = stream(&runs(&[(Back, 5), (Fewer, 5)]));
+    let why = format!("{:#}", decode(&bytes).unwrap_err());
+    assert!(why.contains("the program needs 12 JOC objects"), "{why}");
+    let left = names(&dir);
+    assert!(left.len() == 1 && left[0].contains(".partial"), "{left:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The stream that is decoded is not written over by a later set of it.
+#[test]
+fn r20_p7_a_later_set_is_not_written_over_the_stream() {
+    let bytes = stream(&runs(&[(Back, 5), (Flat, 3), (Front, 5)]));
+    let dir = std::env::temp_dir().join(format!("oadec-p7-input-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("set.002.wav");
+    std::fs::write(&input, &bytes).unwrap();
+    let options = ObjectOptions {
+        adm: true,
+        ..split()
+    };
+    let source = Source::file(&input);
+    let ended = decode_objects(&source, &dir.join("set"), &options, &mut std::io::sink());
+    assert!(ended.is_err());
+    assert!(std::fs::read(&input).unwrap() == bytes);
+    drop(source);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

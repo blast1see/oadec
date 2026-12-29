@@ -226,7 +226,7 @@ pub fn check_object_output(
     Ok(())
 }
 
-fn check_object_files(
+pub(crate) fn check_object_files(
     input: &crate::output::OutputGuard,
     base: &Path,
     opts: &Options,
@@ -271,7 +271,10 @@ pub fn object_paths(base: &Path, adm: bool, metadata_only: bool) -> Result<Vec<P
         .context("output base name")
 }
 
-fn check_loss_report(input: &crate::output::OutputGuard, report: Option<&Path>) -> Result<()> {
+pub(crate) fn check_loss_report(
+    input: &crate::output::OutputGuard,
+    report: Option<&Path>,
+) -> Result<()> {
     if let Some(path) = report {
         input
             .check_new_file(path)
@@ -1014,30 +1017,12 @@ pub(crate) fn print_profile(sink: &SinkSummary, err: &mut dyn Write) -> io::Resu
     Ok(())
 }
 
-/// Writes the loss ledger of an output as JSON when a path was given.
-/// `overrides` are the measurement overrides the run was given (see
-/// `eac3_objects::JocOverrides`); the report always carries the list, empty
-/// when there were none. `policy` is written only when given
-/// (`--joc-compat dolby`). `input` is what the output is a decode of, which
-/// the report is not written over.
-pub(crate) fn write_loss_report(
-    target: &str,
-    losses: &LossLedger,
-    path: Option<&Path>,
-    overrides: &[serde_json::Value],
-    policy: Option<&serde_json::Value>,
-    input: &crate::output::OutputGuard,
-) -> Result<()> {
-    let report = loss_report(target, losses, path, overrides, policy, input)?;
-    finish_loss_reports(Ok(()), report.into_iter().collect())
-}
-
 /// Gives the loss reports of a run their names once every one of them is
 /// written: where one cannot be, the files that were there all stay. One that
 /// cannot have its name does not keep the others from theirs. Where they were
 /// not all `made`, none has its name. The error carries a line for each that
 /// could not be removed.
-fn finish_loss_reports(
+pub(crate) fn finish_loss_reports(
     made: Result<()>,
     mut reports: Vec<(PathBuf, crate::output::NewFile)>,
 ) -> Result<()> {
@@ -1057,9 +1042,14 @@ fn finish_loss_reports(
     })
 }
 
-/// The report of [`write_loss_report`], which has yet to take its name
-/// ([`finish_loss_reports`]).
-fn loss_report(
+/// The loss ledger of an output as JSON when a path was given, in a file that
+/// has yet to take its name ([`finish_loss_reports`]). `overrides` are the
+/// measurement overrides the run was given (see
+/// `eac3_objects::JocOverrides`); the report always carries the list, empty
+/// when there were none. `policy` is written only when given
+/// (`--joc-compat dolby`). `input` is what the output is a decode of, which
+/// the report is not written over.
+pub(crate) fn loss_report(
     target: &str,
     losses: &LossLedger,
     path: Option<&Path>,
@@ -1491,15 +1481,18 @@ impl Sink {
     }
 
     /// Closes the files and gives them their names ([`deliver`]).
+    #[cfg(test)]
     pub(crate) fn finish(self, events: u64) -> Result<SinkSummary> {
         self.finish_of(events, None)
     }
 
     /// [`Sink::finish`] of an output without audio, which stands for `frames`.
+    #[cfg(test)]
     pub(crate) fn finish_metadata(self, events: u64, frames: u64) -> Result<SinkSummary> {
         self.finish_of(events, Some(frames))
     }
 
+    #[cfg(test)]
     fn finish_of(mut self, events: u64, frames: Option<u64>) -> Result<SinkSummary> {
         let (input, cut) = (std::mem::take(&mut self.input), self.cut);
         let mut summary = self.seal(events, frames)?;
@@ -1637,7 +1630,7 @@ impl Sink {
 /// # Errors
 /// When a name cannot be had: the sets are kept beside their names, and the
 /// error says where.
-fn deliver(
+pub(crate) fn deliver(
     sets: &mut [&mut SinkSummary],
     cut: Option<crate::output::Cut>,
     input: &crate::output::OutputGuard,
@@ -2111,7 +2104,7 @@ pub(crate) fn output_report<'a>(
 /// itself for the first set, and for the others the set's number in three
 /// digits before the extension, or after the name where it has none, as the
 /// parts of a decode to samples are named.
-fn set_path(path: &Path, k: usize) -> PathBuf {
+pub(crate) fn set_path(path: &Path, k: usize) -> PathBuf {
     if k <= 1 {
         return path.to_path_buf();
     }
@@ -2144,11 +2137,11 @@ pub const SPLIT_IS_OBJECTS: &str = "--on-layout-change split writes a DAMF set o
 /// came to.
 #[derive(Debug)]
 pub(crate) struct SetDone {
-    summary: SinkSummary,
-    losses: LossLedger,
-    payloads: u64,
-    restatements: u64,
-    out_of_order: u64,
+    pub(crate) summary: SinkSummary,
+    pub(crate) losses: LossLedger,
+    pub(crate) payloads: u64,
+    pub(crate) restatements: u64,
+    pub(crate) out_of_order: u64,
 }
 
 /// Where a set ended under `--on-layout-change split`, and why.
@@ -2182,15 +2175,16 @@ struct SetPlace<'a> {
 /// `OUT.002.wav` for ADM). A change that takes the presentation away ends
 /// the set, and the change that brings it back begins the next.
 #[derive(Debug, Default)]
-struct Sets {
-    metadata_frames: Option<u64>,
+pub(crate) struct Sets {
+    /// What the set closed next stands for, where it has no audio.
+    pub(crate) metadata_frames: Option<u64>,
     all_events: bool,
     /// The sets closed, in order. Their files take their names when the output
     /// ends: until then a refusal takes them away, and a failed write takes
     /// them back.
-    done: Vec<SetDone>,
+    pub(crate) done: Vec<SetDone>,
     /// The sets opened.
-    opened: usize,
+    pub(crate) opened: usize,
     /// A change took the presentation away after the last set, and none has
     /// brought it back.
     between: bool,
@@ -2198,11 +2192,11 @@ struct Sets {
     /// The writing of a set failed: making its files, a write to them, or
     /// their closing. Every set goes, the ones closed before too
     /// (docs/output.md, *When writing fails*).
-    failed: bool,
+    pub(crate) failed: bool,
 }
 
 impl Sets {
-    fn new(all_events: bool) -> Self {
+    pub(crate) fn new(all_events: bool) -> Self {
         Self {
             all_events,
             ..Self::default()
@@ -2210,7 +2204,7 @@ impl Sets {
     }
 
     /// The name of the set opened last, the output's for the first.
-    fn name(&self, base: &str) -> String {
+    pub(crate) fn name(&self, base: &str) -> String {
         if self.opened <= 1 {
             base.to_string()
         } else {
@@ -2222,7 +2216,7 @@ impl Sets {
     /// not in it, and starts `timeline` again for the next. Whether the
     /// presentation is gone from there is known once the next set fails to
     /// open ([`Split::gone`]).
-    fn close(
+    pub(crate) fn close(
         &mut self,
         w: Behind,
         unit: u64,
@@ -2261,7 +2255,7 @@ impl Sets {
 
     /// Closes the files of `sink` with what `timeline` holds, and starts the
     /// timeline again.
-    fn finish(&self, sink: Sink, timeline: &mut Timeline) -> Result<SetDone> {
+    pub(crate) fn finish(&self, sink: Sink, timeline: &mut Timeline) -> Result<SetDone> {
         let t = std::mem::replace(timeline, Timeline::new(self.all_events));
         let summary = sink.seal(t.events, self.metadata_frames)?;
         let mut losses = t.losses.clone();
@@ -2277,7 +2271,7 @@ impl Sets {
 
     /// Takes away the files of the sets closed, and gives a line for each that
     /// cannot be removed, for the error the run ends on.
-    fn discard(&mut self) -> Vec<String> {
+    pub(crate) fn discard(&mut self) -> Vec<String> {
         self.done
             .iter_mut()
             .filter_map(|set| set.summary.closed.take())
@@ -2289,7 +2283,7 @@ impl Sets {
     /// `sink` writes: every set is kept as partial, or, where the writing of
     /// one failed ([`Sets::failed`]), taken back. Returns the lines that say
     /// so, for the error the run ends on.
-    fn given_up(
+    pub(crate) fn given_up(
         &mut self,
         sink: Option<Sink>,
         timeline: &mut Timeline,
@@ -2318,7 +2312,7 @@ impl Sets {
 /// Whether `e` is a failed write: what the system refused, making a file,
 /// writing to it or closing it. Refusals of the stream and of the options
 /// are not.
-fn is_failed_write(e: &anyhow::Error) -> bool {
+pub(crate) fn is_failed_write(e: &anyhow::Error) -> bool {
     crate::output::causes(e).any(|c| c.is::<io::Error>())
 }
 

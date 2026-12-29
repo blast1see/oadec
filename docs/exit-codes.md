@@ -234,7 +234,8 @@ follow from it.
   Muted samples exit 7; a place where nothing was muted changes no exit code.
 - `length.flushed_tail_samples` is on the audio outputs that end in JOC
   objects: their last 1,217 samples are reconstructed with silence after the
-  end of the stream ([`joc.md`](joc.md)). A render that ends in channels alone
+  end of the stream ([`joc.md`](joc.md)), or all of them where it is shorter
+  than that. A render that ends in channels alone
   does not have the field, and one whose objects begin again within those
   samples has the number from there on.
 - `length.dropped_delay_samples` is there where `--drop-decoder-delay` left
