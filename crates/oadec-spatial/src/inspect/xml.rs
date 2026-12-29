@@ -66,14 +66,11 @@ impl Text {
         self.cut |= !rest.trim_ascii().is_empty();
     }
 
-    /// Adds what stands in a CDATA section, where an `&` is an `&`.
+    /// Adds what stands in a CDATA section, where an `&` is an `&`: it is kept
+    /// as a zero, which no XML has.
     fn add_plain(&mut self, piece: &[u8]) {
-        for (i, piece) in piece.split(|&b| b == b'&').enumerate() {
-            if i > 0 {
-                self.add(b"&amp;");
-            }
-            self.add(piece);
-        }
+        let plain = |b: &u8| if *b == b'&' { 0 } else { *b };
+        self.add(&piece.iter().map(plain).collect::<Vec<_>>());
     }
 }
 
@@ -177,7 +174,7 @@ impl<R: BufRead> Xml<R> {
         if self.text.cut {
             return Err(too_many("bytes of the text of an XML element", MAX_TEXT).into());
         }
-        Ok(unescaped(&self.text.bytes)?.trim().to_owned())
+        Ok(unescaped(&self.text.bytes)?.trim().replace('\0', "&"))
     }
 
     /// Passes bytes to `take` up to `end`, which is consumed and not passed.

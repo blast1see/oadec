@@ -3,6 +3,7 @@
 //! each channel on the clock of the audio. The `axml` chunk is read as it
 //! comes; of a block only its place in time is kept, until the next.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 
@@ -11,8 +12,8 @@ use oadec_emdf::oamd::BedChannel;
 use super::audio::{self, Place};
 use super::xml::{Stop, Token, Xml};
 use super::{
-    CheckError, Finding, Format, MAX_ELEMENTS, MAX_ID, MAX_METADATA, MAX_REFERENCES, Report, Rule,
-    damf, quoted, read_up_to, reading, too_many, unsupported,
+    CheckError, Finding, Format, MAX_ELEMENTS, MAX_ID, MAX_METADATA, MAX_REFERENCES, MAX_STEPS,
+    Report, Rule, damf, quoted, read_up_to, reading, too_many, unsupported,
 };
 use crate::program::DAMF_BED_ORDER;
 
@@ -148,7 +149,8 @@ fn said(nanos: i64) -> String {
 #[derive(Debug)]
 struct Node {
     line: u64,
-    /// The ids it refers to, in the order of the file.
+    /// The ids it refers to, by kind, and those of a kind in the order of the
+    /// file.
     references: Vec<(Kind, String)>,
     /// `typeDefinition`, or the name `typeLabel` stands for.
     type_name: String,
@@ -246,7 +248,7 @@ pub fn check_adm(mut file: impl Read + Seek) -> Result<Report, CheckError> {
     let columns = read_chna(&mut file, wave.chna, &mut graph, &mut report)?;
     check_graph(&graph, &mut report);
     check_columns(&graph, columns.as_ref(), wave.bits, &mut report);
-    check_objects(&graph, &columns.unwrap_or_default(), &mut report);
+    check_objects(&graph, &columns.unwrap_or_default(), &mut report)?;
     Ok(report)
 }
 
@@ -299,7 +301,8 @@ fn read_graph(
                 };
                 match (inside, &mut block) {
                     (1, _) => {
-                        let (kind, id, held) = node.take().expect("an element was open");
+                        let (kind, id, mut held) = node.take().expect("an element was open");
+                        held.references.sort_by_key(|(kind, _)| *kind);
                         if graph.len() == MAX_ELEMENTS {
                             return Err(too_many("elements of the ADM graph", MAX_ELEMENTS).into());
                         }
@@ -588,7 +591,8 @@ fn read_chna(
                     let Some((_, first)) = first else {
                         let kind = kinds[usize::from(said.starts_with("ac_"))];
                         let id = if kind == Kind::Channel { bare } else { said };
-                        node.references.push((kind, id.to_owned()));
+                        let at = node.references.partition_point(|(k, _)| *k <= kind);
+                        node.references.insert(at, (kind, id.to_owned()));
                         continue;
                     };
                     if first != bare && first != said {
@@ -667,43 +671,91 @@ fn check_graph(graph: &Graph, report: &mut Report) {
     }
 }
 
-/// The channel formats `packs` have, with those of the packs in them, and how
-/// many times each; `None` where one of the packs is not in the file. A pack can
-/// be there several times, with audio of its own each time.
-fn channels_of<'a>(graph: &'a Graph, packs: &[&'a str]) -> Option<BTreeMap<&'a str, usize>> {
-    let mut times = BTreeMap::new();
-    for pack in packs {
-        *times.entry(*pack).or_insert(0) += 1;
-    }
-    let mut channels = BTreeMap::new();
-    for (pack, times) in times {
-        for channel in channels_in(graph, pack)? {
-            *channels.entry(channel).or_insert(0) += times;
-        }
-    }
-    Some(channels)
+/// The channel formats the packs of a file have.
+struct Packs<'a> {
+    graph: &'a Graph,
+    /// Those of a pack and of the packs in it, in order, one that is there
+    /// twice twice; `None` where one of the packs is not in the file.
+    channels: BTreeMap<&'a str, Option<Vec<&'a str>>>,
+    /// The references followed.
+    steps: usize,
 }
 
-fn channels_in<'a>(graph: &'a Graph, pack: &'a str) -> Option<Vec<&'a str>> {
-    let mut channels = Vec::new();
-    let mut seen = BTreeSet::from([pack]);
-    let mut open = vec![pack];
-    while let Some(pack) = open.pop() {
-        for (kind, id) in &graph.get(&(Kind::Pack, pack.to_owned()))?.references {
-            match kind {
-                Kind::Channel => channels.push(id.as_str()),
-                Kind::Pack if seen.insert(id) => open.push(id),
-                _ => {}
-            }
+impl<'a> Packs<'a> {
+    fn step(&mut self, more: usize) -> Result<(), CheckError> {
+        self.steps += more;
+        if self.steps > MAX_STEPS {
+            return Err(too_many(
+                "steps from the packs of the ADM graph to their channels",
+                MAX_STEPS,
+            ));
         }
+        Ok(())
     }
-    Some(channels)
+
+    /// The channel formats of `pack`. It is followed once, whoever asks.
+    fn channels_in(&mut self, pack: &'a str) -> Result<Option<&[&'a str]>, CheckError> {
+        if !self.channels.contains_key(pack) {
+            let channels = self.follow(pack)?;
+            self.channels.insert(pack, channels);
+        }
+        Ok(self.channels[pack].as_deref())
+    }
+
+    fn follow(&mut self, pack: &'a str) -> Result<Option<Vec<&'a str>>, CheckError> {
+        let mut channels = Vec::new();
+        let mut seen = BTreeSet::from([pack]);
+        let mut open = vec![pack];
+        while let Some(pack) = open.pop() {
+            let Some(node) = self.graph.get(&(Kind::Pack, pack.to_owned())) else {
+                return Ok(None);
+            };
+            self.step(1 + node.references.len())?;
+            channels.extend(node.of(Kind::Channel).iter().map(|(_, id)| id.as_str()));
+            let packs = node.of(Kind::Pack).iter().map(|(_, id)| id.as_str());
+            open.extend(packs.filter(|id| seen.insert(id)));
+        }
+        channels.sort_unstable();
+        Ok(Some(channels))
+    }
+
+    /// The channel formats of all `packs`, in order. A pack can be there
+    /// several times, with audio of its own each time.
+    fn channels_of(&mut self, packs: &[&'a str]) -> Result<Option<Cow<'_, [&'a str]>>, CheckError> {
+        if let [pack] = packs {
+            return Ok(self.channels_in(pack)?.map(Cow::Borrowed));
+        }
+        let mut all = Vec::new();
+        for pack in packs {
+            let Some(channels) = self.channels_in(pack)? else {
+                return Ok(None);
+            };
+            all.extend_from_slice(channels);
+            let more = channels.len();
+            self.step(more)?;
+        }
+        all.sort_unstable();
+        Ok(Some(Cow::Owned(all)))
+    }
+}
+
+/// How many times `id` is in `ids`, which are in order.
+fn times(ids: &[&str], id: &str) -> usize {
+    ids.partition_point(|i| *i <= id) - ids.partition_point(|i| *i < id)
+}
+
+impl Node {
+    /// Its references to a `kind`.
+    fn of(&self, kind: Kind) -> &[(Kind, String)] {
+        let start = self.references.partition_point(|(k, _)| *k < kind);
+        let end = self.references.partition_point(|(k, _)| *k <= kind);
+        &self.references[start..end]
+    }
 }
 
 /// The first reference of `node` to a `kind`.
 fn first(node: &Node, kind: Kind) -> Option<&String> {
-    let mut references = node.references.iter();
-    references.find(|(k, _)| *k == kind).map(|(_, id)| id)
+    node.of(kind).first().map(|(_, id)| id)
 }
 
 /// The channel format a track UID leads to, by its track and stream format or
@@ -808,7 +860,7 @@ fn labelled(label: &str) -> Option<BedChannel> {
 
 /// Holds each object to its pack, its blocks and the audio, and the beds to
 /// that of 7.1.2.
-fn check_objects(graph: &Graph, columns: &Columns, report: &mut Report) {
+fn check_objects(graph: &Graph, columns: &Columns, report: &mut Report) -> Result<(), CheckError> {
     let mut column_of = BTreeMap::new();
     for (column, uids) in columns {
         for uid in uids {
@@ -831,6 +883,11 @@ fn check_objects(graph: &Graph, columns: &Columns, report: &mut Report) {
             },
         ))
     });
+    let mut known = Packs {
+        graph,
+        channels: BTreeMap::new(),
+        steps: 0,
+    };
     let mut bed = Vec::new();
     for ((_, id), object) in graph.iter().filter(|((k, _), _)| *k == Kind::Object) {
         let start = object.start.unwrap_or_default();
@@ -848,17 +905,24 @@ fn check_objects(graph: &Graph, columns: &Columns, report: &mut Report) {
                 ),
             ));
         }
-        let uids: Vec<_> = object
-            .references
-            .iter()
-            .filter(|(k, _)| *k == Kind::Uid)
-            .collect();
-        let packs: Vec<_> = object
-            .references
-            .iter()
-            .filter(|(k, _)| *k == Kind::Pack)
-            .map(|(_, id)| id.as_str())
-            .collect();
+        // of one without a duration there is no end to hold to the audio
+        let late = object.duration.is_none()
+            && audio.is_some_and(|(_, late)| object.start.is_some_and(|start| start >= late));
+        if late {
+            report.add(finding(
+                Rule::BeyondEnd,
+                object.line,
+                id,
+                format!(
+                    "the object starts at {}, and the audio is over",
+                    said(start)
+                ),
+            ));
+        }
+        let audio = audio.filter(|_| !late);
+        let uids = object.of(Kind::Uid);
+        let packs = object.of(Kind::Pack).iter().map(|(_, id)| id.as_str());
+        let packs: Vec<_> = packs.collect();
         if packs.is_empty() {
             if !uids.is_empty() {
                 report.add(finding(
@@ -872,8 +936,9 @@ fn check_objects(graph: &Graph, columns: &Columns, report: &mut Report) {
         }
         // the channels of its packs and its track UIDs are one to one (BS.2127
         // clause 5.2.6.3), the silent UID being any that is left
-        let mut channels = channels_of(graph, &packs);
-        let count = channels.as_ref().map(|c| c.values().sum::<usize>());
+        let channels = known.channels_of(&packs)?;
+        let mut taken = BTreeMap::new();
+        let count = channels.as_ref().map(|c| c.len());
         if let Some(count) = count.filter(|count| *count != uids.len()) {
             report.add(finding(
                 Rule::Chain,
@@ -898,13 +963,13 @@ fn check_objects(graph: &Graph, columns: &Columns, report: &mut Report) {
             let Ok(Some(channel)) = channel_of(graph, node) else {
                 continue;
             };
-            let words = match channels.as_mut().map(|c| c.get_mut(channel)) {
+            let words = match channels.as_ref().map(|c| times(c, channel)) {
                 None => None,
-                Some(None) => Some("is in no pack of"),
-                Some(Some(0)) => Some("other track UIDs take already in"),
-                Some(Some(left)) => {
-                    *left -= 1;
-                    None
+                Some(0) => Some("is in no pack of"),
+                Some(there) => {
+                    let taken = taken.entry(channel).or_insert(0);
+                    *taken += 1;
+                    (*taken > there).then_some("other track UIDs take already in")
                 }
             };
             if let Some(words) = words {
@@ -947,6 +1012,7 @@ fn check_objects(graph: &Graph, columns: &Columns, report: &mut Report) {
             ),
         ));
     }
+    Ok(())
 }
 
 /// Holds the blocks of a channel to the object they play in.

@@ -324,15 +324,28 @@ pub(super) fn read_wave(
         }
         let start = at + 8;
         let held = said.min(end - start);
-        let place = Some((start, held));
+        // the first of a kind is the one that is read
+        let second = |slot: &mut Option<Place>| {
+            let second = slot.is_some();
+            slot.get_or_insert((start, held));
+            second
+        };
         let twice = match &name {
-            b"ds64" if long && at == 12 && held < 28 => {
+            b"ds64" if long && at != 12 => {
+                report.add(Finding::new(
+                    Rule::Syntax,
+                    "wave",
+                    format!("the ds64 chunk at byte {at} is not its first chunk"),
+                ));
+                false
+            }
+            b"ds64" if long && held < 28 => {
                 report.add(size(format!(
                     "the ds64 chunk has {held} bytes, and its sizes take 28"
                 )));
                 false
             }
-            b"ds64" if long && at == 12 => {
+            b"ds64" if long => {
                 let (ds64, _) = bytes_at::<28>(file, start).map_err(&failed)?;
                 whole = le64(&ds64, 0);
                 data_size = Some(le64(&ds64, 8));
@@ -352,10 +365,10 @@ pub(super) fn read_wave(
                 }
                 false
             }
-            b"fmt " => fmt.replace((start, held)).is_some(),
-            b"data" => data.replace((start, held)).is_some(),
-            b"axml" => std::mem::replace(&mut wave.axml, place).is_some(),
-            b"chna" => std::mem::replace(&mut wave.chna, place).is_some(),
+            b"fmt " => second(&mut fmt),
+            b"data" => second(&mut data),
+            b"axml" => second(&mut wave.axml),
+            b"chna" => second(&mut wave.chna),
             _ => false,
         };
         let shown = String::from_utf8_lossy(&name);
@@ -397,13 +410,14 @@ pub(super) fn read_wave(
     if code == 0xFFFE {
         // the extensible form: the bits that are used, and a GUID with the code
         // at its head
-        if held < 40 || le16(&fmt, 16) < 22 {
+        let own = le16(&fmt, 16);
+        if held < 40 || own < 22 || u64::from(own) + 18 > held {
             report.add(Finding::new(
                 Rule::AudioFormat,
                 "wave",
                 format!(
                     "its fmt chunk is of the extensible form, which takes 40 bytes, 22 of them of the extension: it has {held}, and says {}",
-                    if held < 18 { 0 } else { le16(&fmt, 16) }
+                    if held < 18 { 0 } else { own }
                 ),
             ));
             return Ok(wave);
@@ -414,7 +428,15 @@ pub(super) fn read_wave(
             ));
         }
         code = le16(&fmt, 24);
-        used = Some(le16(&fmt, 18))
+        let valid = le16(&fmt, 18);
+        if valid > bits {
+            report.add(Finding::new(
+                Rule::AudioFormat,
+                "wave",
+                format!("its fmt chunk says that {valid} of {bits} bits are used"),
+            ));
+        }
+        used = Some(valid)
             .filter(|n| (1..bits).contains(n))
             .unwrap_or(bits);
     }
@@ -440,13 +462,18 @@ pub(super) fn read_wave(
                 "its fmt chunk says code {code}, {rate} Hz and {align} bytes for {channels} channels of {bits} bits"
             ),
         ));
-    } else if (code, bits, rate) != (1, 24, 48_000) {
+    } else if (code, bits, used, rate) != (1, 24, 24, 48_000) {
         report.add(Finding::new(
             Rule::AudioProfile,
             "wave",
             format!(
-                "it holds {bits}-bit {} at {rate} Hz; the Dolby Atmos master ADM profile has 24-bit integers at 48000 Hz",
-                if code == 1 { "integers" } else { "floats" }
+                "it holds {used}-bit {}{} at {rate} Hz; the Dolby Atmos master ADM profile has 24-bit integers at 48000 Hz",
+                if code == 1 { "integers" } else { "floats" },
+                if used == bits {
+                    String::new()
+                } else {
+                    format!(" in {bits} bits")
+                }
             ),
         ));
     }

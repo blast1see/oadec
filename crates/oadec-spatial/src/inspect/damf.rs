@@ -5,15 +5,17 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::io::{BufRead, BufReader, Read, Seek};
+use std::ops::Range;
 
 use oadec_emdf::oamd::BedChannel;
 
+use super::budget::{Budget, allocated, entry, list_of};
 use super::{
-    CheckError, Finding, Format, Held, MAX_DEPTH, MAX_ELEMENTS, MAX_FIELD_BYTES, MAX_FIELDS,
-    MAX_HEADER, MAX_KEPT, MAX_LINE, MAX_METADATA, MAX_SAMPLE_FIELDS, MAX_VALUE, Report, Rule,
-    audio, quoted, reading, too_many, unsupported,
+    CheckError, Finding, Format, Held, MAX_DEPTH, MAX_ELEMENTS, MAX_FIELDS, MAX_HEADER, MAX_HELD,
+    MAX_LINE, MAX_METADATA, MAX_SAMPLE_FIELDS, MAX_VALUE, Report, Rule, audio, quoted, reading,
+    too_many, unsupported,
 };
 use crate::damf::DAMF_FRAME_RATES;
 use crate::program::{DAMF_BED_ORDER, STANDARD_BED, damf_channel_name};
@@ -50,6 +52,8 @@ struct Lines<R> {
     number: u64,
     /// A field has been read: a document has begun.
     begun: bool,
+    /// The mark after its document has been read.
+    ended: bool,
     /// The column of the last key whose value can go on in the next line.
     open: Option<usize>,
 }
@@ -77,6 +81,7 @@ impl<R: BufRead> Lines<R> {
             text: String::new(),
             number: 0,
             begun: false,
+            ended: false,
             open: None,
         }
     }
@@ -125,7 +130,12 @@ impl<R: BufRead> Lines<R> {
             {
                 continue;
             }
-            if text.starts_with("---") || text.starts_with("...") {
+            let mark = text.starts_with("---") || text.starts_with("...");
+            if self.begun && !self.ended && uncommented(text) == "..." {
+                self.ended = true;
+                continue;
+            }
+            if mark || self.ended {
                 if self.begun {
                     return Err(unsupported(format!(
                         "line {} of the {}: a second YAML document",
@@ -282,6 +292,10 @@ fn unquoted(raw: &str) -> Result<String, Quoted> {
                     }
                 };
                 let code: String = chars.by_ref().take(digits).collect();
+                // `from_str_radix` takes a sign
+                if code.len() != digits || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(Quoted::Escape);
+                }
                 let code = u32::from_str_radix(&code, 16).ok();
                 out.push(code.and_then(char::from_u32).ok_or(Quoted::Escape)?);
             }
@@ -342,6 +356,17 @@ fn bad_line(part: &'static str, line: u64, why: &str) -> Finding {
 }
 
 impl Header {
+    /// The bytes its lists take.
+    fn weight(&self) -> usize {
+        let text = |text: &Option<String>| text.as_ref().map_or(0, |t| allocated(t.capacity()));
+        let lists = self.beds.iter().chain([&self.objects]);
+        let lists = lists.map(|list| {
+            let words = list.iter().map(|l| text(&l.channel) + text(&l.id));
+            list_of::<Listed>(list.capacity()) + words.sum::<usize>()
+        });
+        list_of::<Vec<Listed>>(self.beds.capacity()) + lists.sum::<usize>()
+    }
+
     /// # Errors
     /// Where it is no DAMF header.
     pub(super) fn read(from: impl Read) -> Result<Self, CheckError> {
@@ -532,45 +557,39 @@ struct Event {
     twice: Option<(Cow<'static, str>, Value, Value)>,
 }
 
-/// [`put`], with the bytes of what is held counted in `bytes`.
+/// [`put`], with what is held counted in `budget`.
 fn hold(
     held: &mut Fields,
     new: Fields,
-    bytes: &mut usize,
+    budget: &mut Budget,
 ) -> Result<Option<(Cow<'static, str>, Value, Value)>, CheckError> {
-    *bytes -= weight(held);
+    budget.give(weight(held));
     let differs = put(held, new);
-    *bytes += weight(held);
+    budget.take(weight(held))?;
     if held.len() > MAX_SAMPLE_FIELDS {
         return Err(too_many(
             "fields of an element at one sample",
             MAX_SAMPLE_FIELDS,
         ));
     }
-    if *bytes > MAX_FIELD_BYTES {
-        return Err(too_many(
-            "bytes of the fields of events that are held (sort the events by samplePos)",
-            MAX_FIELD_BYTES,
-        ));
-    }
     Ok(differs)
 }
 
-/// The bytes `fields` take, about.
+/// The bytes `fields` take.
 fn weight(fields: &Fields) -> usize {
     let field = |(key, value): &(Cow<str>, Value)| {
-        size_of::<(Cow<str>, Value)>()
-            + match key {
-                Cow::Owned(key) => key.len(),
-                Cow::Borrowed(_) => 0,
-            }
-            + match value {
-                Value::Number(_) => 0,
-                Value::List(list) => list.len() * 8,
-                Value::Word(word) => word.len(),
-            }
+        let key = match key {
+            Cow::Owned(key) => allocated(key.capacity()),
+            Cow::Borrowed(_) => 0,
+        };
+        key + match value {
+            Value::Number(_) => 0,
+            Value::List(list) => list_of::<f64>(list.capacity()),
+            Value::Word(word) => allocated(word.capacity()),
+        }
     };
-    fields.iter().map(field).sum()
+    let list = list_of::<(Cow<str>, Value)>(fields.capacity());
+    list + fields.iter().map(field).sum::<usize>()
 }
 
 /// The names of the fields the tools write, which are most of a file.
@@ -674,8 +693,14 @@ fn events(
                             (&mut event.sample, given)
                         };
                         let old = held.replace(row.value.to_string());
-                        if let Some(old) = old.filter(|old| given && *old != row.value) {
-                            let (old, new) = (Value::of(&old), Value::of(&row.value));
+                        // they are held to each other as the whole numbers they are
+                        let whole = |text: &str| text.parse::<u64>().ok();
+                        if let Some(old) = old.filter(|_| given)
+                            && let (old_whole, new_whole) = (whole(&old), whole(&row.value))
+                            && (old_whole.is_none() || old_whole != new_whole)
+                            && let (old, new) = (Value::of(&old), Value::of(&row.value))
+                            && (old_whole.is_some() || old != new)
+                        {
                             event.twice = event
                                 .twice
                                 .take()
@@ -748,13 +773,15 @@ pub fn check_damf(
     metadata: impl Read + Seek,
     audio: Option<impl Read + Seek>,
 ) -> Result<Report, CheckError> {
-    check_set(Header::read(header)?, metadata, audio)
+    let budget = &mut Budget::new(MAX_HELD);
+    check_set(Header::read(header)?, metadata, audio, budget)
 }
 
 pub(super) fn check_set(
     header: Header,
     mut metadata: impl Read + Seek,
     mut audio: Option<impl Read + Seek>,
+    budget: &mut Budget,
 ) -> Result<Report, CheckError> {
     let mut report = Report::new(Format::Damf);
     let mut samples = None;
@@ -769,7 +796,7 @@ pub(super) fn check_set(
             ),
         )),
     }
-    let mut elements = check_header(header, &mut report);
+    let mut elements = check_header(header, &mut report, budget)?;
     if audio::length(&mut metadata).map_err(reading("metadata"))? > MAX_METADATA {
         return Err(too_many("bytes of the metadata", MAX_METADATA));
     }
@@ -784,22 +811,28 @@ pub(super) fn check_set(
             |finding| report.borrow_mut().add(finding),
             |event| {
                 let report = &mut **report.borrow_mut();
-                take_event(event, &mut elements, report, &mut late, &mut beyond)
+                take_event(event, &mut elements, report, &mut late, &mut beyond, budget)
             },
         )?
     };
     check_rate(rate, &mut report, beyond);
     if !late.keys.is_empty() {
         metadata.rewind().map_err(reading("metadata"))?;
-        for element in elements.values_mut().filter(|e| e.shuffled) {
-            element.switches.clear();
+        for element in elements.values_mut() {
+            // no event is held to these again
+            budget.give(weight(&element.given));
+            element.given = Fields::new();
+            if element.shuffled {
+                budget.give(list_of::<Switch>(element.switches.capacity()));
+                element.switches = Vec::new();
+            }
         }
-        late.switches = 0;
         events(
             &mut metadata,
             |_| {},
-            |event| late.take(event, &mut elements, &mut report),
+            |event| late.take(event, &mut elements, &mut report, budget),
         )?;
+        late.release(budget);
     }
     for (id, element) in elements.iter().filter(|(_, e)| e.object) {
         let at = |rule, message: &str| {
@@ -838,7 +871,7 @@ pub(super) fn check_set(
         .iter()
         .any(|rule| report.counts.contains_key(rule));
     if let (Some(mut file), Some(samples), true) = (audio, samples, aligned) {
-        check_inactive(&mut file, &samples, elements, &mut report)?;
+        check_inactive(&mut file, &samples, elements, &mut report, budget)?;
     }
     Ok(report)
 }
@@ -851,11 +884,14 @@ fn check_inactive(
     samples: &audio::Samples,
     elements: BTreeMap<u32, Element>,
     report: &mut Report,
+    budget: &mut Budget,
 ) -> Result<(), CheckError> {
     let mut stretches = Vec::new();
     for (id, mut element) in elements {
         // the last event of a sample is the one that counts
-        element.switches.sort_by_key(|s| s.sample);
+        element
+            .switches
+            .sort_unstable_by_key(|s| (s.sample, s.line));
         let mut from: Option<Switch> = None;
         for (k, switch) in element.switches.iter().enumerate() {
             let next = element.switches.get(k + 1);
@@ -864,7 +900,8 @@ fn check_inactive(
             }
             match from {
                 Some(start) if !switch.inactive => {
-                    stretches.push((id, element.column, start, switch.sample));
+                    let stretch = (id, element.column, start, switch.sample);
+                    budget.push(&mut stretches, stretch)?;
                     from = None;
                 }
                 None if switch.inactive => from = Some(*switch),
@@ -872,11 +909,16 @@ fn check_inactive(
             }
         }
         if let Some(start) = from {
-            stretches.push((id, element.column, start, samples.frames));
+            let stretch = (id, element.column, start, samples.frames);
+            budget.push(&mut stretches, stretch)?;
         }
+        budget.give(list_of::<Switch>(element.switches.capacity()));
     }
     stretches.retain(|(_, _, start, end)| start.sample < (*end).min(samples.frames));
-    stretches.sort_by_key(|(id, _, start, _)| (start.sample, *id));
+    stretches.sort_unstable_by_key(|(id, _, start, _)| (start.sample, *id));
+    // the columns, and the peaks of them
+    budget.take(list_of::<(usize, Range<u64>)>(stretches.len()))?;
+    budget.take(list_of::<u32>(stretches.len()))?;
     let columns: Vec<_> = stretches
         .iter()
         .map(|(_, column, start, end)| (*column, start.sample..(*end).min(samples.frames)))
@@ -908,7 +950,13 @@ fn check_inactive(
 }
 
 /// The findings of the header, and its elements by id.
-fn check_header(header: Header, report: &mut Report) -> BTreeMap<u32, Element> {
+fn check_header(
+    header: Header,
+    report: &mut Report,
+    budget: &mut Budget,
+) -> Result<BTreeMap<u32, Element>, CheckError> {
+    let own = header.weight();
+    budget.take(own)?;
     report.add_held(Rule::Syntax, header.bad);
     match &header.fps {
         Some((line, fps)) => {
@@ -934,6 +982,7 @@ fn check_header(header: Header, report: &mut Report) -> BTreeMap<u32, Element> {
     let mut names = Vec::new();
     let mut columns = 0u32;
     report.objects = header.objects.len();
+    let mut seen = BTreeSet::new();
     for bed in &header.beds {
         let mut highest = None;
         for listed in bed {
@@ -950,22 +999,33 @@ fn check_header(header: Header, report: &mut Report) -> BTreeMap<u32, Element> {
                     )
                     .line(listed.line),
                 ),
-                Some(_) if rank <= highest => report.add(
+                Some(_) if rank < highest => report.add(
                     Finding::new(
                         Rule::BedOrder,
                         "atmos",
                         format!(
-                            "bed channel {name} stands after {}; the encoder takes a bed once and in the order {}",
+                            "bed channel {name} stands after {}; the encoder takes a bed in the order {}",
                             damf_channel_name(DAMF_BED_ORDER[highest.unwrap_or_default()]),
                             DAMF_BED_ORDER.map(damf_channel_name).join(" ")
                         ),
                     )
                     .line(listed.line),
                 ),
+                // a bed can be in several parts, and has a channel once in all
+                Some(rank) if seen.contains(&rank) => report.add(
+                    Finding::new(
+                        Rule::BedOrder,
+                        "atmos",
+                        format!("bed channel {name} is there a second time; the encoder takes it once"),
+                    )
+                    .line(listed.line),
+                ),
                 Some(_) => highest = rank,
             }
+            seen.extend(rank);
             names.push(rank.map(|r| DAMF_BED_ORDER[r]));
-            report.bed.push(name.to_owned());
+            budget.take(allocated(name.len()))?;
+            budget.push(&mut report.bed, name.to_owned())?;
         }
     }
     for listed in header.beds.iter().flatten().chain(&header.objects) {
@@ -988,6 +1048,7 @@ fn check_header(header: Header, report: &mut Report) -> BTreeMap<u32, Element> {
             column: columns as usize - 1,
             ..Element::default()
         };
+        budget.take(entry::<u32, Element>())?;
         if let Some(before) = elements.insert(id, element) {
             report.add(
                 Finding::new(
@@ -1019,7 +1080,8 @@ fn check_header(header: Header, report: &mut Report) -> BTreeMap<u32, Element> {
             ),
         ));
     }
-    elements
+    budget.give(own);
+    Ok(elements)
 }
 
 /// Warns of a bed that is not that of 7.1.2. `None` is a channel of a name
@@ -1120,25 +1182,30 @@ struct Late {
     /// The latest sample so far of each of these elements, as the file is read
     /// again.
     latest: BTreeMap<u32, u64>,
-    /// The bytes of the fields here, and of those held of the elements.
-    here: usize,
-    given: usize,
-    /// The switches kept of every object.
-    switches: usize,
 }
 
 impl Late {
-    /// Keeps an event that says whether an object is active.
-    fn switch(&mut self, element: &mut Element, switch: Switch) -> Result<(), CheckError> {
-        self.switches += 1;
-        if self.switches > MAX_KEPT {
-            return Err(too_many(
-                "events that change active (sort the events by samplePos)",
-                MAX_KEPT,
-            ));
+    /// Keeps `sample` of `id`, at which an event stands after a later one.
+    fn keep(&mut self, id: u32, sample: u64, budget: &mut Budget) -> Result<(), CheckError> {
+        if let btree_map::Entry::Vacant(key) = self.keys.entry((id, sample)) {
+            budget.take(entry::<(u32, u64), Fields>())?;
+            key.insert(Fields::new());
         }
-        element.switches.push(switch);
+        if let btree_map::Entry::Vacant(key) = self.latest.entry(id) {
+            budget.take(entry::<u32, u64>())?;
+            key.insert(0);
+        }
         Ok(())
+    }
+
+    /// Gives back what is held here.
+    fn release(self, budget: &mut Budget) {
+        let fields = self.keys.values().map(weight);
+        budget.give(
+            fields.sum::<usize>()
+                + self.keys.len() * entry::<(u32, u64), Fields>()
+                + self.latest.len() * entry::<u32, u64>(),
+        );
     }
 
     fn take(
@@ -1146,6 +1213,7 @@ impl Late {
         event: Event,
         elements: &mut BTreeMap<u32, Element>,
         report: &mut Report,
+        budget: &mut Budget,
     ) -> Result<(), CheckError> {
         let (Some(id), Some(sample)) = (
             event.id.as_deref().and_then(|id| id.parse().ok()),
@@ -1162,12 +1230,12 @@ impl Late {
         if let Some(element) = elements.get_mut(&id).filter(|e| e.shuffled)
             && let Some(switch) = event.switch(sample)
         {
-            self.switch(element, switch)?;
+            budget.push(&mut element.switches, switch)?;
         }
         let Some(held) = self.keys.get_mut(&(id, sample)) else {
             return Ok(());
         };
-        let differs = hold(held, event.fields, &mut self.here)?;
+        let differs = hold(held, event.fields, budget)?;
         // one that is not late was held to the others as it was read
         if late && let Some(differs) = differs {
             report.add(conflict(event.line, id, sample, differs));
@@ -1195,6 +1263,7 @@ fn take_event(
     report: &mut Report,
     late: &mut Late,
     beyond: &mut Held,
+    budget: &mut Budget,
 ) -> Result<(), CheckError> {
     report.events += 1;
     let line = event.line;
@@ -1261,7 +1330,7 @@ fn take_event(
         // told again: in order it changes nothing
         let before = element.switches.last().is_some_and(|s| s.inactive);
         if !element.shuffled && switch.inactive != before {
-            late.switch(element, switch)?;
+            budget.push(&mut element.switches, switch)?;
         }
     }
     if event.fields.iter().any(|(k, _)| k == "pos") {
@@ -1283,22 +1352,16 @@ fn take_event(
                 .element(id)
                 .sample(sample),
             );
-            late.keys.entry((id, sample)).or_default();
-            late.latest.entry(id).or_default();
-            if late.keys.len() > MAX_KEPT {
-                return Err(too_many(
-                    "events that stand after a later one (sort the events by samplePos)",
-                    MAX_KEPT,
-                ));
-            }
+            late.keep(id, sample, budget)?;
         }
         latest => {
             if latest != Some(sample) {
                 element.latest = Some(sample);
-                late.given -= weight(&element.given);
+                budget.give(weight(&element.given));
                 element.given.clear();
+                budget.take(weight(&element.given))?;
             }
-            if let Some(differs) = hold(&mut element.given, event.fields, &mut late.given)? {
+            if let Some(differs) = hold(&mut element.given, event.fields, budget)? {
                 report.add(conflict(line, id, sample, differs));
             }
         }
@@ -1308,7 +1371,7 @@ fn take_event(
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, Late, Report};
+    use super::{Budget, Event, Late, Report};
     use crate::inspect::Format;
     use std::collections::BTreeMap;
 
@@ -1320,13 +1383,15 @@ mod tests {
         late.keys.insert((10, 5), Vec::new());
         late.latest.insert(10, 0);
         let mut report = Report::new(Format::Damf);
+        let budget = &mut Budget::new(1 << 10);
         for id in 0..1000 {
             let event = Event {
                 id: Some(id.to_string()),
                 sample: Some("5".into()),
                 ..Event::default()
             };
-            late.take(event, &mut BTreeMap::new(), &mut report).unwrap();
+            late.take(event, &mut BTreeMap::new(), &mut report, budget)
+                .unwrap();
         }
         assert_eq!((late.latest.len(), late.keys.len()), (1, 1));
     }

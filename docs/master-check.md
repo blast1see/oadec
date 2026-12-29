@@ -41,19 +41,19 @@ and every report names it.
 
 | Rule | Class | What it finds |
 |---|---|---|
-| `file.syntax` | error | a line of a DAMF file, or XML, that does not read; a field of the header or a chunk of an audio file that is there twice |
+| `file.syntax` | error | a line of a DAMF file, or XML, that does not read; a field of the header, the `sampleRate` of the metadata, an attribute of an XML tag or a chunk of an audio file that is there twice: of a chunk the first is read |
 | `file.value` | error | a value that is not one its field takes, or one that is missing |
 | `id.duplicate` | error | two elements of one id |
 | `column.missing` | error | a bed channel, an object or an ADM track UID without an audio column |
 | `column.extra` | error | a column of the audio of a DAMF set that belongs to none |
-| `object.no_position` | error | an object without a position from its first event on. A bed channel needs no event |
+| `object.no_position` | error | an object without a position from its first event on; of an ADM object, a block without a position, since each needs its own. A bed channel needs no event |
 | `event.conflict` | error | two values of one field, for one element at one sample. Events of one sample that give different fields, or the same value, are sound |
 | `event.beyond_end` | error | an event, a block or an ADM object at or past the end of the audio |
 | `event.unknown_id` | error | an event of an ID the header does not have |
 | `rate.mismatch` | error | another sample rate of the metadata than of the audio |
 | `audio.format` | error | DAMF audio that is not 24-bit integers in a CAF file; an ADM file whose `fmt ` chunk is missing, too short or at odds with itself, or a track UID with another bit depth than the audio |
 | `audio.size` | error | a chunk that says another size than it has, `-1` (a CAF file that was never closed) included; samples that are no whole number of frames |
-| `bed.order` | error | bed channels of a DAMF set out of the order encoders take, or one of them twice |
+| `bed.order` | error | bed channels of a DAMF set out of the order encoders take, or one of them twice, be it in two `bedInstances` |
 | `adm.chain` | error | an ADM reference that leads nowhere, a file without a `chna` chunk, a `chna` entry that names another track or pack than the element, track UIDs of an object that are not one to one with the channels of its packs |
 | `adm.overlap` | error | an ADM block that begins before the end of the one before it |
 | `bed.not_712` | warning | a bed other than the ten channels of 7.1.2. By itself it is no error: a bed of LFE alone encoded as it should; of others an encoder left channels silent |
@@ -78,6 +78,12 @@ gives the highest sample there. There is no threshold: anything but digital
 silence is told, and whether a peak of -114 dBFS matters is yours to say. To
 leave the sound out, make the column silent there. ADM files have no such field
 in the profile.
+
+**A block that is gone.** When a script that edits an ADM file deletes a block
+and leaves the times of the others, the object is silent for as long as the
+block was, and the file still agrees with itself: that is `adm.gap`, a warning,
+and the exit code stays 0. If you edit masters, read the warnings too, and look
+at each `adm.gap` that the master did not have before the edit.
 
 **An event without an `ID`** is of the element of the event before it: Dolby's
 Conversion Tool writes the ID once for events that follow each other.
@@ -114,7 +120,10 @@ them.
 The files are taken for untrusted. They are read as they come, the samples are
 not kept in memory, and there is a limit to the size of a header, a line, a tag,
 a value and the metadata, to the depth of nesting and to the number of channels,
-elements and references. A file past one of them exits with 2 and says which; it
+elements and references. What the check of a DAMF set holds in memory at one
+time has a limit of its own, 32 MiB: events in the order of their `samplePos`
+need next to none of it, and a file with some hundred thousand events out of
+order can pass it. A file past one of them exits with 2 and says which; it
 is never checked in part. So does a file that can be sound and has something
 this reader does not know: exit code 7 is for those that are not. A synthetic
 ADM file of two hours with 25 columns and 112 MB of `axml` took 6 MiB of memory.

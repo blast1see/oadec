@@ -13,6 +13,7 @@
 
 mod adm;
 mod audio;
+mod budget;
 mod damf;
 mod xml;
 
@@ -20,6 +21,8 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::path::{Component, Path, PathBuf};
+
+use budget::Budget;
 
 pub use adm::check_adm;
 pub use damf::check_damf;
@@ -47,14 +50,16 @@ const MAX_CHANNELS: u32 = 1024;
 const MAX_ELEMENTS: usize = 1 << 13;
 /// References between the elements of an ADM graph.
 const MAX_REFERENCES: usize = 1 << 14;
-/// Events of a DAMF set of which something is kept: those that stand after a
-/// later one of their element, and those that change `active`.
-const MAX_KEPT: usize = 1 << 17;
+/// Steps from the packs of an ADM graph to their channel formats, all objects
+/// together. A file whose packs are not inside each other takes one for each
+/// reference of a pack.
+const MAX_STEPS: usize = 1 << 19;
 /// Fields of an element at one sample.
 const MAX_SAMPLE_FIELDS: usize = 256;
-/// Bytes kept of the fields of events, those of the last sample of each
-/// element, and those of the events that stand after a later one.
-const MAX_FIELD_BYTES: usize = 1 << 23;
+/// Bytes held of a DAMF set at one time ([`budget`]): its elements, the fields
+/// of their last sample, and what is kept of the events that stand after a
+/// later one and of those that change `active`.
+const MAX_HELD: usize = 1 << 25;
 /// Chunks of an audio file.
 const MAX_CHUNKS: usize = 4096;
 /// Findings of one rule that are listed. All are counted.
@@ -437,7 +442,7 @@ pub fn check(path: &Path) -> Result<Report, CheckError> {
         Err(CheckError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    damf::check_set(header, metadata, audio)
+    damf::check_set(header, metadata, audio, &mut Budget::new(MAX_HELD))
 }
 
 /// Opens a regular file: nothing else is opened, since a pipe would wait.
