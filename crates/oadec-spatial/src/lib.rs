@@ -6,6 +6,7 @@ pub mod adm;
 pub mod caf;
 pub mod damf;
 pub mod dbmd;
+pub mod inspect;
 pub mod loss;
 pub mod program;
 pub mod staged;

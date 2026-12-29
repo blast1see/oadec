@@ -148,6 +148,15 @@ only](docs/output.md#damf-metadata-only).
 oadec decode film.thd --format damf --metadata-only -o out/film-meta
 ```
 
+Check a finished master, also one that was edited or that another tool wrote.
+An encoder can take a set with an edit that went wrong and place its sound
+elsewhere without a word. See [checking a master](docs/master-check.md).
+
+```text
+oadec master-check out/film.atmos
+oadec master-check out/film.wav --json
+```
+
 See [more command examples](docs/status.md#more-command-examples) for
 diagnostics, metadata, programme selection and pipes. A script can follow a
 run with `--events`: see [events and
@@ -215,6 +224,7 @@ The documents below are in `docs/` of the [repository](https://github.com/blast1
 - [Status and verification](docs/status.md)
 - [Sample outputs](docs/output.md), [streaming](docs/streaming.md) and [rendering](docs/render.md)
 - [Conformance rules](docs/conformance-rules.md) and [exit codes](docs/exit-codes.md)
+- [Checking a finished master](docs/master-check.md)
 - Format notes for [TrueHD](docs/truehd.md), [object metadata](docs/oamd.md), [E-AC-3](docs/eac3.md) and [JOC](docs/joc.md)
 - [Dolby tool usage](docs/dolby-tools.md) and the [conformance matrix](docs/audit/conformance-matrix.md)
 - [Testing tools](docs/testing-tools.md) and [performance](docs/performance.md)
