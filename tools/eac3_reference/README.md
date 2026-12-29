@@ -37,9 +37,9 @@ Python 3 and NumPy, in this directory:
     python -I -B test_reference.py
     python -I -B select_vectors.py --check
 
-The second says whether `selection.txt` is what the reference gives. The CI
-does not run either of them; it runs `crates/oadec-eac3/src/reference_tests.rs`,
-which reads `selection.txt`. `make_vectors.py` writes some 20 MB into
+The second says whether `selection.txt` is what the reference gives, but for the
+last bits of the transform, which are the C library's. The decoder's tests in
+`crates/oadec-eac3/src/reference_tests.rs` read that file. `make_vectors.py` writes some 20 MB into
 `vectors/`, which is not kept here, and `verify_vectors.py` reads it.
 `compare_tables.py` needs `pdftotext` and the two standards, which are not here
 either.
@@ -53,9 +53,11 @@ For two the decoder takes the other one, because streams have settled it:
   then the fine part added. As C would read the line it is a shift by both. The
   two gave other pointers for each of 5 296 allocations looked at in real
   frames with a fine offset, and the decoder, which takes the first, read every
-  one of the 162 147 frames of 80 streams.
+  one of the 162 147 frames in 80 files.
 - `absolute_default`: the default coupling band structure is indexed by the
-  number of the coupling sub-band, not by its place in the coupled range.
+  number of the coupling sub-band, not by its place in the coupled range. In
+  11 980 of those frames the second gives another number of bands, and so of
+  coordinates to read.
 
 `selection.txt` has these two.
 
