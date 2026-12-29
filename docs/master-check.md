@@ -51,7 +51,7 @@ and every report names it.
 | `event.beyond_end` | error | an event, a block or an ADM object at or past the end of the audio |
 | `event.unknown_id` | error | an event of an ID the header does not have |
 | `rate.mismatch` | error | another sample rate of the metadata than of the audio |
-| `audio.format` | error | DAMF audio that is not 24-bit big-endian integers in a CAF file; an ADM track UID with another bit depth than the audio |
+| `audio.format` | error | DAMF audio that is not 24-bit integers in a CAF file; an ADM track UID with another bit depth than the audio |
 | `audio.size` | error | a chunk that says another size than it has, `-1` (a CAF file that was never closed) included; samples that are no whole number of frames |
 | `bed.order` | error | bed channels of a DAMF set out of the order encoders take, or one of them twice |
 | `adm.chain` | error | an ADM reference that leads nowhere, an element no programme leads to, a `chna` entry that names another track or pack, a pack and an object of different channels |
@@ -64,6 +64,7 @@ and every report names it.
 | `object.inactive_sound` | warning | sound in the column of an object while its events say `active: false` (below) |
 | `fps.unlisted` | warning | a frame rate that is missing, or not one of those the Dolby tools list |
 | `audio.absent` | warning | a DAMF set without its audio file, as `--metadata-only` writes it: the columns and the end were not checked |
+| `audio.little_endian` | warning | a DAMF set whose CAF file says that its samples are little-endian (below) |
 | `audio.profile` | warning | ADM audio other than 24-bit integers at 48 kHz, which the Dolby Atmos master ADM profile asks for |
 | `column.shared` | warning | an ADM audio column that several track UIDs use |
 
@@ -78,6 +79,12 @@ in the profile.
 
 **An event without an `ID`** is of the element of the event before it: Dolby's
 Conversion Tool writes the ID once for events that follow each other.
+
+**Little-endian samples.** The audio of a DAMF set is big-endian, as oadec
+writes it, and a CAF file can say otherwise in its `desc` chunk; Dolby's
+Conversion Tool 2.1.2 has written such sets. Dolby Encoding Engine 6.7.0 looks: of
+one set in both byte orders it made the same E-AC-3 JOC file, byte for byte.
+A tool that does not look reads noise.
 
 **The time code of an ADM file** has five decimals, 10 µs. A block whose end is
 no further than that from the next start is sound: at 48 kHz it is half a

@@ -127,8 +127,9 @@ pub(super) fn read_caf(
         return Err(too_many("audio channels", MAX_CHANNELS));
     }
     report.channels = Some(channels);
+    let little = flags == 2;
     let mut usual = false;
-    if desc[8..12] != *b"lpcm" || flags != 0 || bits != 24 || per_packet != 1 {
+    if desc[8..12] != *b"lpcm" || !matches!(flags, 0 | 2) || bits != 24 || per_packet != 1 {
         let coding = if desc[8..12] != *b"lpcm" {
             "samples that are not linear PCM".to_owned()
         } else {
@@ -147,6 +148,13 @@ pub(super) fn read_caf(
         )));
     } else {
         usual = true;
+        if little {
+            report.add(Finding::new(
+                Rule::LittleEndian,
+                "audio",
+                "its samples are little-endian, as it says itself; those of a DAMF set are big-endian, and not every reader looks",
+            ));
+        }
     }
     let Some((at, data)) = data else {
         report.add(size("it has no data chunk".into()));
@@ -165,6 +173,7 @@ pub(super) fn read_caf(
     Ok(usual.then_some(Samples {
         at,
         channels: channels as usize,
+        little,
         frames: report.frames.unwrap_or_default(),
     }))
 }
@@ -178,6 +187,8 @@ pub(super) struct Samples {
     /// The first byte of them.
     at: u64,
     channels: usize,
+    /// The least significant byte of a sample is first.
+    little: bool,
     pub(super) frames: u64,
 }
 
@@ -227,7 +238,8 @@ impl Samples {
                     .chunks_exact(frame)
                     .map(|frame| {
                         let sample = &frame[column..column + SAMPLE];
-                        (i32::from_be_bytes([sample[0], sample[1], sample[2], 0]) >> 8)
+                        let (high, low) = if self.little { (2, 0) } else { (0, 2) };
+                        (i32::from_be_bytes([sample[high], sample[1], sample[low], 0]) >> 8)
                             .unsigned_abs()
                     })
                     .max();

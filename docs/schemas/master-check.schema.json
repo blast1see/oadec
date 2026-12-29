@@ -83,7 +83,8 @@
         "object.no_position", "event.conflict", "event.beyond_end", "event.unknown_id",
         "rate.mismatch", "audio.format", "audio.size", "bed.order", "adm.chain", "adm.overlap",
         "adm.gap", "bed.not_712", "adm.bed_order", "event.order", "object.late_start",
-        "object.inactive_sound", "fps.unlisted", "audio.absent", "audio.profile", "column.shared"
+        "object.inactive_sound", "fps.unlisted", "audio.absent", "audio.little_endian",
+        "audio.profile", "column.shared"
       ]
     }
   }

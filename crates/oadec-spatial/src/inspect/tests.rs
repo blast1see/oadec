@@ -272,13 +272,42 @@ fn the_two_rates_are_one() {
 #[test]
 fn the_audio_is_24_bit_big_endian_integers() {
     let samples = vec![0; FRAMES as usize * 12 * 4];
-    for (flags, bits) in [(2, 24), (1, 32), (0, 32), (0, 16)] {
+    for (flags, bits) in [
+        (1, 24),
+        (3, 24),
+        (4, 24),
+        (1, 32),
+        (0, 32),
+        (2, 32),
+        (0, 16),
+    ] {
         let held = &samples[..FRAMES as usize * 12 * bits as usize / 8];
         let audio = caf_of(48e3, flags, bits, 12, held.len() as i64 + 4, held);
         let report = damf(HEADER, METADATA, &audio);
         assert_eq!(found(&report), [("audio.format", 1)], "{flags} {bits}");
     }
     let report = damf(HEADER, METADATA, b"RIFF....WAVE");
+    assert_eq!(found(&report), [("audio.format", 1)]);
+}
+
+#[test]
+fn little_endian_audio_is_a_warning_and_is_read_as_such() {
+    let mut samples = vec![0; FRAMES as usize * 12 * 3];
+    let size = samples.len() as i64 + 4;
+    let off = "    samplePos: 2000\n    pos: [0, 0, 0]\n";
+    let events = with(METADATA, off, &format!("{off}    active: false\n"));
+    let report = damf(HEADER, &events, &caf_of(48e3, 2, 24, 12, size, &samples));
+    assert_eq!(found(&report), [("audio.little_endian", 1)]);
+    assert_eq!(report.count(Class::Error), 0);
+    samples[(2000 * 12 + 10) * 3 + 2] = 0xF0; // -2^20 of 2^23: -18.1 dBFS
+    let report = damf(HEADER, &events, &caf_of(48e3, 2, 24, 12, size, &samples));
+    let sound = report.listed();
+    let sound = sound.iter().find(|f| f.rule == Rule::InactiveSound);
+    assert!(sound.unwrap().message.contains("-18.1 dBFS"), "{sound:?}");
+    // the size of a frame is checked in it as well
+    let mut audio = caf_of(48e3, 2, 24, 12, size, &samples);
+    audio[39] += 1;
+    let report = damf(HEADER, METADATA, &audio);
     assert_eq!(found(&report), [("audio.format", 1)]);
 }
 

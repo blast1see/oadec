@@ -159,6 +159,8 @@ rules! {
     Fps Warning "fps.unlisted",
     /// A DAMF set without its audio file: nothing was held to the audio.
     AudioAbsent Warning "audio.absent",
+    /// A DAMF set with 24-bit samples of the other byte order.
+    LittleEndian Warning "audio.little_endian",
     /// ADM: samples that are not the 24-bit integers at 48 kHz of the profile.
     AudioProfile Warning "audio.profile",
     /// ADM: one audio column that two track UIDs take.
