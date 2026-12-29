@@ -754,20 +754,20 @@ place of its bed channel, at the level it is coded at and without a clip gain,
 trims or bed distribution, the LFE among them: what the metadata of the objects
 had made of the beds does not hold for it. A part of other channels than the
 objects' core has, 7.1 for one, plays as its independent substream has it,
-which carries the whole sound in 5.1; a run says so and exits 7. The channels take the place of the objects over the 256
-samples in which the core itself goes from one programme to the other, the
-overlap of its transform, so there is neither a hole nor a step, and nothing
-moves in time: past those samples the part is the decode of the channels,
-sample for sample. A run says where each part begins, and exits 0 where nothing
-else is wrong. A part whose independent substream has a channel the core of the
-objects does not (one back surround, say) ends the render as it ends a file of
-objects: partial, exit 7, with nothing left out unsaid. Behind objects with a
-5.1.2 or 7.1 core a part of 5.1 or 2.0 plays whole, and that its channels are
-others than those of the core is no fault (from round 20; up to 0.22.0 the run
-exited 7 for it). A decode of the channels has one layout and still exits 7
-there. So does a render where the channels change inside such a part: a
-programme with fewer channels and one that lost a substream look the same
-there.
+which carries the whole sound in 5.1; a run says so and exits 7. The channels
+take the place of the objects over the 256 samples in which the core itself
+goes from one programme to the other, the overlap of its transform, so there is
+neither a hole nor a step, and nothing moves in time: past those samples the
+part is the decode of the channels, sample for sample. A run says where each
+part begins, and exits 0 where nothing else is wrong. A part whose independent
+substream has a channel the core of the objects does not (one back surround,
+say) ends the render as it ends a file of objects: partial, exit 7, with
+nothing left out unsaid. Behind objects with a 5.1.2 or 7.1 core a part of 5.1
+or 2.0 plays whole, and that its channels are others than those of the core is
+no fault (from round 20; up to 0.22.0 the run exited 7 for it). A decode of the
+channels has one layout and still exits 7 there. So does a render where the
+channels change inside such a part: a programme with fewer channels and one
+that lost a substream look the same there.
 
 Where the objects begin again, they take the place of the channels over the 256
 samples from the first one their own metadata places them at, which is mostly
@@ -810,6 +810,7 @@ read twice for that, the first time for its metadata alone and up to the first
 objects. Of a stream read as it arrives, at most 64 MiB are held for it, 14
 minutes at 640 kbit/s; a render of one with more channels ahead than that is
 refused (exit 2). A set needs none of it and holds nothing.
+
 A stream in which no objects come is refused (exit 2) as before: a file before
 anything is decoded, and for a set a stream read as it arrives once it has
 ended.
