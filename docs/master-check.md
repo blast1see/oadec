@@ -112,12 +112,12 @@ them.
 ## What it refuses
 
 The files are taken for untrusted. They are read as they come, the samples are
-not kept in memory, and there is a limit to the size of a header, a line, a
-tag, a value and the metadata, to the depth of nesting and to the number of
-channels, elements and references. A file past one of them exits with 2 and
-says which; it is never checked in part. So does a file that can be sound and
-has something this reader does not know: exit code 7 is for those that are not. A synthetic ADM file of two hours with
-25 columns and 112 MB of `axml` took 6 MiB of memory.
+not kept in memory, and there is a limit to the size of a header, a line, a tag,
+a value and the metadata, to the depth of nesting and to the number of channels,
+elements and references. A file past one of them exits with 2 and says which; it
+is never checked in part. So does a file that can be sound and has something
+this reader does not know: exit code 7 is for those that are not. A synthetic
+ADM file of two hours with 25 columns and 112 MB of `axml` took 6 MiB of memory.
 
 The XML reader opens no file and no address and knows only the five entities of
 XML: a document type declaration is refused. So are text in UTF-16 or UTF-32,

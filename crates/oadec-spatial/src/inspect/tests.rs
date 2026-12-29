@@ -1416,8 +1416,8 @@ fn white_space_of_yaml_is_a_space_or_a_tab() {
     assert_eq!((found(&report), report.events), (vec![], 5));
     assert_eq!(report.fps.as_deref(), Some("24"));
     // a mark within a word is part of it
-    let name = header("fps: 24\n", "fps: 24\n    note: a#b:c\n");
-    assert_eq!(found(&name), []);
+    let word = header("fps: 24\n", "fps: 2#4:6 # 8\n");
+    assert_eq!(word.fps.as_deref(), Some("2#4:6"));
     let infinite = metadata("gain: 0", "gain: -.inf");
     assert_eq!(found(&infinite), []);
 }
