@@ -238,43 +238,66 @@ fn r14_p1_a_split_render_close_error_takes_back_its_files() {
     assert_render_close_rollback("render-close-split", true);
 }
 
+/// The last block of the render, which its close writes, holds samples that
+/// are no numbers. A block is 4096 frames. A stream shorter than one fails
+/// with nothing written; one of eight frames, under a response that comes
+/// two blocks late, with two blocks in the file, which an output given up
+/// would keep as partial.
 fn assert_render_close_rollback(tag: &str, split: bool) {
-    let dir = temp(tag);
-    let input = dir.join("short.ec3");
-    let data = std::fs::read(fixture("authored-scene.ec3")).unwrap();
-    std::fs::write(&input, &data[..4000]).unwrap();
     let directions: Vec<_> = (0..360)
         .step_by(30)
         .flat_map(|a| [0.0, 45.0].map(|e| [f64::from(a), e, 1.2]))
         .collect();
-    let taps = 64;
-    let hrir = hrir::write(
-        &dir,
-        "overflow",
-        48_000,
-        taps,
-        &directions,
-        &vec![3e38; taps * 2 * directions.len()],
-    );
-    let output = dir.join("out.wav");
-    let mut args = vec![
-        "decode",
-        s(&input),
-        "-o",
-        s(&output),
-        "--render",
-        "binaural",
-        "--hrir",
-        s(&hrir),
-    ];
-    if split {
-        args.push("--split-mono");
+    let data = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    for (case, bytes, late) in [("first", 4000, 0), ("last", 8 * 1792, 2 * 4096)] {
+        let dir = temp(&format!("{tag}-{case}"));
+        let input = dir.join("short.ec3");
+        std::fs::write(&input, &data[..bytes]).unwrap();
+        let taps = late + 64;
+        let mut response = vec![0.0; taps * 2];
+        response[late * 2..].fill(3e38);
+        let hrir = hrir::write(
+            &dir,
+            "overflow",
+            48_000,
+            taps,
+            &directions,
+            &response.repeat(directions.len()),
+        );
+        let output = dir.join("out.wav");
+        let mut args = vec![
+            "decode",
+            s(&input),
+            "-o",
+            s(&output),
+            "--render",
+            "binaural",
+            "--hrir",
+            s(&hrir),
+        ];
+        if split {
+            args.push("--split-mono");
+        }
+        let before = std::fs::read_dir(&dir).unwrap().count();
+        let got = oadec(&args);
+        refused(&got, "not a finite number");
+        let said = String::from_utf8_lossy(&got.stderr);
+        let at: usize = said
+            .split_once("the render stops at frame ")
+            .and_then(|(_, n)| n.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{said}"));
+        assert!((late..late + 4096).contains(&at), "{case}: {said}");
+        // under no name, a partial one neither: the samples there are no
+        // whole render
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            before,
+            "{case}: {said}"
+        );
+        assert!(!said.contains("partial"), "{case}: {said}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
-    refused(&oadec(&args), "not a finite number");
-    assert!(!output.exists());
-    assert!(!dir.join("out.L.wav").exists());
-    assert!(!dir.join("out.R.wav").exists());
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1596,12 +1619,12 @@ fn r11_p9_a_failed_write_names_its_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A file the failed write takes back that cannot be removed, here one
-/// another program holds open without letting it be deleted, is said on
-/// standard error by its name and the reason; the run exits 2 as it would.
+/// A run that fails leaves a file of an earlier one that another program
+/// holds open without letting it be deleted, and has nothing to say of it;
+/// the run exits 2 as it would.
 #[cfg(windows)]
 #[test]
-fn a_file_that_cannot_be_taken_back_is_said() {
+fn a_file_that_is_held_is_left_by_a_run_that_fails() {
     use std::os::windows::fs::OpenOptionsExt as _;
     let dir = temp("not-taken-back");
     let thd = fixture("truehd-51-88k.thd");
@@ -1620,7 +1643,7 @@ fn a_file_that_cannot_be_taken_back_is_said() {
     let last = all.last().unwrap().replacen("all.", "held.", 1);
     std::fs::create_dir_all(dir.join(&last).join("inside")).unwrap();
     // read and write shared, not delete
-    std::fs::write(&first, b"").unwrap();
+    std::fs::write(&first, b"an earlier output").unwrap();
     let held = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(0x1 | 0x2)
@@ -1636,13 +1659,8 @@ fn a_file_that_cannot_be_taken_back_is_said() {
     ]);
     assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
     let said = stderr(&o);
-    let line = said
-        .lines()
-        .find(|l| l.contains("could not be taken back"))
-        .unwrap_or_else(|| panic!("{said}"));
-    assert!(line.starts_with("warning: "), "{line}");
-    assert!(line.contains(&first.display().to_string()), "{line}");
-    assert!(first.exists());
+    assert!(!said.contains("could not be taken back"), "{said}");
+    assert_eq!(std::fs::read(&first).unwrap(), b"an earlier output");
     drop(held);
     std::fs::remove_dir_all(&dir).unwrap();
 }

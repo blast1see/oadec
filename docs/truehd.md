@@ -71,6 +71,26 @@ bits from the sync word to just before the CRC).
 how many restart headers of each substream carry an update of it (`Heavy
 DRC:`; `heavy_drc_announced` and `heavy_drc_updates` in `--json`).
 
+`max_bits` is the width of the samples behind the matrices and the output
+shift, as two's complement numbers: `n` bits hold `-2^(n-1)` to `2^(n-1) - 1`,
+and 0 bits hold nothing but 0. The description names the field and does not
+say so; it was measured, in December 2026, on 206 621 sections of streams (44
+whole ones, the first 250 MB of two more and 63 cuts of 21 titles, each
+presentation counted by itself) and 251 of the fixtures. Not one sample needs
+more bits than that reading gives, 95 % of the sections of the 44 streams need
+every bit stated and the rest all but one, and the 1 782 sections that state 0
+bits hold zeros alone. `verify --decode` and every decode count the access
+units that go past it (`decode.max_bits`); a unit concealed with silence for a
+damaged substream is not looked at. The samples in front of a restart header
+that comes in a later block of an access unit are held to the header before
+it.
+
+The syntax of a block has room for a restart header in every one, and the
+description asks for one in the first block of a segment whose directory entry
+announces it. No stream met here has one in a later block. `oadec` reads it
+there all the same: from that block on the noise comes from the seed it
+states, and the samples before it keep what the header before it says.
+
 A restart header is therefore an entry point. Applying one re-initialises the
 substream: the channel assignment, the dither, the matrices and the FIR and IIR
 histories of every channel, which is what carries audio state from one access
@@ -79,7 +99,8 @@ and restart headers is thus not an approximation of a full decode from byte 0 --
 it is the same samples. `oadec decode --start <seconds>` uses that: it swallows
 access units until the requested time, begins at the first major sync at or
 after it, and says which sample that was, because the snap forward can be as
-long as one major sync interval. A test in
+long as one major sync interval. The sample is counted in the output of a
+decode from the first unit, which drops a repeated unit. A test in
 `crates/oadec-cli/tests/cli_truehd.rs`,
 `a_decode_that_starts_inside_the_stream_is_the_tail_of_a_full_one`, holds it by
 comparing the bytes. A start the stream never reaches is refused with the length
@@ -360,11 +381,11 @@ little better: it locks on at each major sync, loses framing at the next core
 frame and hunts for the next one, so it resynchronises tens of thousands of
 times and throws away most of the stream.
 
-They separate without guessing, because each stream declares its own length:
-an AC-3 syncframe in its header, a TrueHD access unit in its first two bytes.
-Walking the file and taking whichever parses recovers both. `oadec thd-demux`
-does it. Measured on a 4,99 GB dump of a 2:51:47 film: 12 368 306 access
-units and 322 092 core frames, **no byte left over**, 23 seconds.
+They separate because each stream declares its own length: an AC-3 syncframe
+in its header, a TrueHD access unit in its first two bytes. Walking the file
+and taking whichever parses recovers both. `oadec thd-demux` does it. Measured
+on a 4,99 GB dump of a 2:51:47 film: 12 368 306 access units and 322 092 core
+frames, **no byte left over**.
 
 Two traps worth naming:
 
@@ -372,9 +393,41 @@ Two traps worth naming:
   frame comes first in such a dump, so sniffing two bytes routes the file to
   the wrong decoder. `is_eac3` now looks for a TrueHD major sync with an
   access-unit chain behind it before it answers.
-- **Take a core frame only when something parses after it.** A four-byte
-  pattern turns up in audio data eventually; the one-unit lookahead is what
-  keeps an access unit that happens to open `0B 77` from being eaten.
+- **An access unit can open like a core frame.** `0B 77` states a length of
+  5 870 bytes, and a directory behind it can read as the rest of an AC-3
+  header. Which of the two such bytes are is settled by what proves itself: a
+  core frame by its CRC, an access unit by its header and its segments, and
+  either by the stream going on behind it with neither beginning inside. The
+  header of a frame by itself proves nothing, of the bytes it opens or of
+  those before it.
+
+Almost any two bytes state a length, so a length alone does not make an access
+unit. What does, and what tells one that is damaged from bytes that are none:
+
+| Bytes | Where | Taken for |
+|---|---|---|
+| the header passes its check nibble and the major sync, if any, its CRC | behind a unit, and a unit follows, or neither stream begins inside | an access unit |
+| the same, and it has a major sync, or every segment holds its parity and CRC | anywhere | an access unit: the stream begins here, or begins again |
+| a check of the header or the major sync fails | behind a unit, and the length, or that of up to three more such units, leads to where the stream goes on, with neither stream beginning inside | a damaged access unit: **kept**, and counted as damaged |
+| the header of a core frame, and its CRC words hold | anywhere | a core frame |
+| the same, and they do not | the stream goes on behind it, at once or, behind a unit, after up to three damaged ones, with neither stream beginning inside | a damaged core frame: **kept** |
+| anything else | | neither stream: **left out**, and its bytes counted |
+
+What the segments hold is not asked of a unit whose header passes: damage
+there is for the decoder to find. The stream goes on where a core frame whose
+CRC words hold, a major sync, eight access units whose headers pass, or the
+end of the file is; one damaged core frame among such units is passed over. The
+end of the file does not make a core frame of bytes that stand behind stray
+ones.
+Until its first major sync a stream is read with what that major sync says; a
+file in which none passes its CRC holds no access unit (exit 2).
+
+Two cases follow from the lengths and cannot be otherwise. An access unit
+whose length is damaged has no end: it is left out with its bytes counted, and
+takes none of its neighbours along. And stray bytes between two units, whose
+first two happen to state the exact distance to the next one, look like a
+damaged unit in every respect: they are kept, and the count of damaged units
+says so.
 
 ## Bit-exact against Dolby
 
@@ -579,8 +632,9 @@ substream set by its own restart headers; a bypassed bit, quantiser steps,
 output shifts and channel assignments in the upper substreams; blocks that do
 not line up between the substreams; a second substream with noise channels
 in place of the dither; and a second substream that states for a channel of
-the first a step the first does not code it with. The object substream and
-its matrices are not written.
+the first a step the first does not code it with. The recorded streams stop at
+three substreams. The writer can also write a fourth, the object substream, with
+matrices that do not move.
 
 A stream of several substreams has a presentation for each, and only the
 widest is free. Its samples are what the stream is written from, by undoing
@@ -926,8 +980,8 @@ forbids a join at the same peak data rate.
 `verify --fail-on warning` fails on either warning. PCM decode, DAMF, ADM and
 render deliveries report these warnings on stderr and JSON decode reports
 carry them. The warnings alone leave their exit code unchanged. Metadata-only
-object extraction reports neither these warnings nor an invalid branch; use
-`oadec verify`. The lossless check at a
+object extraction reports an invalid branch, exit 7, but not these warnings;
+use `oadec verify` for them. The lossless check at a
 branch is skipped because the new restart's check word may cover samples from
 the source segment's own history.
 
@@ -982,11 +1036,80 @@ output clock that goes back, or forward by half its range or more, is no gap
 read the other way round); nor is a jump of the input clock alone, or one in
 which it goes back. On the 127 reference streams the rule names nothing.
 
+### What is missing from the stream
+
+Where the output timing shows that access units are not there, the reports
+of `verify` and `decode` say so, with the place and the length: the text of a decode and of `verify`
+has a `missing:` line for each of the first 20 places, and `verify --json`
+has the first 256 in `missing` and the number of all of them in
+`missing_count`. The JSON report of a decode has both in
+[`delivery.length`](exit-codes.md#the-state-of-a-delivery). The
+reports of `emdf` and `oamd` do not have them. It is a report. No sample, verdict or exit code changes with
+it, unless a decode is asked to fill (*Filling what is missing*, below). A
+place has:
+
+| Field | |
+|---|---|
+| `byte_offset` | the first byte of the access unit after it |
+| `sample` | the first output sample after it, per channel, counted from the start of the run: under `--on-layout-change split` the files count on, one after the other; `null` in `verify`, which writes no output for a TrueHD stream |
+| `samples` | how many samples per channel are missing: the shortest length the count allows, modulo 65 536 samples of the clock or 1 023 frame groups of the JOC counter; `null` where the stream does not settle it |
+| `filled` | whether silence of that length was written in its place |
+| `basis` | `output_timing`, `skipped_bytes`, or `joc_sequence_counter` in an [E-AC-3 stream](eac3.md#what-is-missing-from-the-stream) |
+
+The output timing is in the restart headers alone, so units are missing
+somewhere between the restart header before the place and the one at it. A
+length is known where the output timing jumps forward by whole access units,
+by less than half its range, at a jump that is not a valid seamless branch,
+and the input timing does not jump with it or units arrive too late for it.
+A long cut can leave a jump that passes for a valid branch: at 48 kHz one of
+819 access units and more does. Where the units stopped arriving for more than
+75 ms at one that has no restart header, or one there came after its output
+time (`timing.missed_output`) and the peak data rate stays, no branch can be
+there, and the place is told all the same; the verdict stays that of the jump.
+Where both clocks jump, or the output timing jumps by half its range or more,
+the length is not known: the clocks may as well have gone back. Where bytes
+were skipped, the length is the one *Damaged access units* fills, below; it is
+not known where nothing is filled, where the unit after them does not read,
+or where the peak data rate changes there,
+so that a branch was in those bytes whose own jump is in what was filled. A
+branch at the same rate in them does not show, and its jump is in the length.
+
+A length is the shortest reading. The clock counts modulo 65 536 samples, so a
+cut may be any number of turns longer, and nothing in the stream says so.
+
+Not told are units lost right before a restart header where the jump there
+passes for a valid seamless branch, as it does where both clocks go on
+together: by every condition there is it is one. A whole major sync interval
+that is gone is such a loss. `timing.same_rate_jump` names the place with a
+warning. Where the stream's data rate varies, a short cut there often breaks a
+condition of a branch, and is told. A cut there that is longer than a turn of
+the clock leaves a jump of no whole number of access units, which is taken for
+two timelines that meet: it is not told either, though
+`timing.invalid_branch` may name it.
+
+Not told either are units lost right before a branch of the stream's own or a
+change of the peak data rate, where the jump of the clock is the branch's,
+units lost before the first or after the last restart header, and a loss that
+the clocks do not show: one within a few access units of a whole number of
+turns, so that the units seem to arrive in time. Any other cut of about a turn
+is told, and with no length where the jump it leaves is no whole number of
+units. A unit that was repeated is not missing. Where
+two streams were joined with no valid branch, and their clocks happen to lie
+whole access units apart, the difference is told as missing.
+
+After a place that is not filled, the output goes on with the next unit, and
+the object metadata of that unit stays on its samples: the sound after it is
+the sound of the whole stream, that much earlier. A render with
+`--render-timing player` updates its gains on
+[a grid of 32 output samples](render.md#render-timing), on which the units after the place then lie elsewhere.
+
 A decode gives every access unit its frame at a jump, valid or not, the unit
 the jump is in included, and the output moves on one frame for each unit. The
 one unit left out is a duplicate: a unit whose restart header restates the
 output time of the one before and whose samples repeat it (*Several
-presentations in one pass*, below); `--keep-duplicates` keeps it.
+presentations in one pass*, below); `--keep-duplicates` keeps it. No whole track
+of the 122 of one library has such a unit, and what Dolby's decoder does with
+one was not measured.
 
 Round 10 read eight whole library tracks with both this decoder and truehdd
 0.7.1: 249 jumps, 247 of them valid branches, and in 108 of those the output
@@ -1083,6 +1206,20 @@ decode ends at the first access unit it cannot read (exit 2), and a gap leaves
 the output shorter. `compare` and `verify --decode` always stop, because both
 are about the stream as it is.
 
+Near the end of a file an access unit may state more bytes than are left. If
+a whole unit with a sound major sync lies behind it, its length is damaged:
+the stream is taken up again there, with a loss of sync and a gap as anywhere
+else in the file. If none does, the file was cut inside that unit, and what is
+left of it is trailing bytes. A major sync that states no substreams or more
+than four is not one to begin at, whatever its CRC says.
+
+What follows access units that are missing without a trace in the bytes is
+found and guarded on its own (*After a loss*, below).
+
+`decode --fill-missing` also fills units that no bytes were skipped for
+(*Filling what is missing*, below). A place where bytes were skipped is filled
+by the rule above alone, with that option or without it.
+
 Dolby's own decoder -- the `dlbtruehddec` GStreamer element of the Dolby
 Reference Player -- conceals differently. On a real stretch of 19 damaged
 units it repeated the last good access unit 18 times, so what follows came
@@ -1090,6 +1227,230 @@ out one unit early, and its `plc` property changed nothing on TrueHD
 (`docs/audit/evidence/verification-upgrade-2026-11/08-concealment.json`).
 Repeating a 40-sample unit is a buzz at 1.2 kHz; silence is a gap the ear
 reads as one.
+
+## Filling what is missing
+
+`decode --fill-missing` writes silence where access units, or the frame groups
+of an E-AC-3 JOC stream, are not in the stream, so that the sound after the
+place and its object metadata are where they were in time. It is off by
+default, and a decode without it is the decode it was. It works for every
+output of `decode`: samples, `-p all`, DAMF, ADM and `--render`, from a file
+and from a pipe. The idea of an option that does this is truehdd's
+(`--fill-gaps`, up to 75 ms); the rule here is another one.
+
+The length a report gives is the shortest reading of a clock that turns
+(*What is missing from the stream*, above). That is enough to tell of a place
+and not to move everything after it. So a place is filled only where something
+else in the stream bears the length out.
+
+**In a TrueHD stream** that is the distance between the restart headers. A
+place is filled where
+
+* the output timing gives its length, and
+* the access units read since the last restart header and the missing ones
+  together are as many as the last undisturbed interval between two headers
+  had, and that is 128 at the most.
+
+Then no restart header went with the missing units, and a seamless branch,
+which is at a restart header and nowhere else, has no part in the jump of the
+clock. In the 127 reference streams 30 085 of 30 831 intervals are as long as
+the one before, and the longest is 128 units, 107 ms at 48 kHz. So less than
+that is filled in one place. A longer loss takes a restart header with it, and
+a loss and a branch then look alike: it is told and not filled. Behind a branch
+the first whole interval counts anew: the stream it leads to may have headers
+at another distance.
+
+**In an E-AC-3 stream** it is the JOC payloads beside the place. Nothing
+branches there, but the counter is the only clock, so it has to bear itself
+out. A place is filled where
+
+* its length is known by the rule of
+  [`eac3.md`](eac3.md#what-is-missing-from-the-stream): the two groups touch,
+  byte to byte, have one JOC payload each, and the counter moves on by no more
+  than half a turn, 511 groups;
+* the counter followed on in the group before the place, and does in the group
+  after the one behind it, so that one group out of its order moves nothing;
+* every frame of these groups passes its checksums, and their JOC payloads
+  read to the end;
+* both sides are of one programme: the same sampling frequency, channels,
+  `dialnorm` and JOC header.
+
+A length that is not known is not guessed: where other bytes lie at the place,
+or a group whose counter does not read, nothing is filled. A stream of several
+programmes is not filled either, whichever of them is decoded: between two
+groups of one lie those of the others, so that they do not touch.
+
+**All the silence together** is never longer than what was read of the stream
+before it and the longest place there can be, 128 units or 511 groups. Both
+lengths are numbers in the stream, and a few bytes could ask for hours. A place
+that would go over that is left (`there would be more silence than sound`), and
+a shorter one after it is filled again where there is room.
+
+In a stream without JOC nothing counts the frames, and nothing is filled.
+`verify --expected-seconds SECONDS` holds the length of an AC-3 or E-AC-3
+stream against one that is known from elsewhere, such as the picture's: the
+report has the difference (`expected_length` in `--json`, with
+`short_by_samples`, at the last sampling frequency of a stream of several), and
+the exit code does not change with it.
+
+Each place is told in its `missing:` line, which ends in `filled with silence`
+or in `not filled:` and the reason. The reports of a decode and its log have
+the place in `missing`, with `filled`, and with the reason in `unfilled` where
+it was left. A run that fills a place says how many
+(`N gaps filled with silence`) and exits 7, as with every other silence a
+decode puts in. A place that is left changes no exit code.
+
+What the output holds there:
+
+* The silence goes where the lack shows: before the frame group after the
+  place, or before the next restart header. Between a missing access unit and
+  that header the units, 107 ms at the most, are what they are without the
+  option: that much early, and often not the sound of the whole stream, since a
+  unit is predicted from the ones before it. The arrival times can tell of the
+  loss there ([After a loss](#after-a-loss)), and a burst is muted; a check that
+  fails there makes a unit silence, and not every one does. From the header on
+  every sample is that of the whole stream, but for the 32 samples (at 48 kHz)
+  over which a channel that was muted fades back in.
+* No metadata is made up. The last position, gain and size hold through the
+  silence, a ramp that has begun runs on, and the next event is on the sample
+  it is on in the whole stream. The matrices of a JOC decode hold as they do
+  at a concealed frame.
+* The edges in a TrueHD stream are hard: filling adds no fade of its own. Units taken out of the reference
+  streams at random left a median step of -35 dBFS where the sound comes back
+  (116 places). In more than half of the places it is larger than any step from
+  sample to sample the sound has within 50 ms, so a click can be heard. In a
+  JOC stream the transform's own window fades the sound out and in, and no
+  place had such a step (46 places).
+* Nothing of one side is heard on the other. A block of an E-AC-3 transform
+  overlaps the next by 256 samples, and those behind the place are the sum of
+  both sides. The two are parted: what the group before the place still had to
+  give fades out in the first 256 samples of the silence, where it belongs,
+  and the group after the place fades in from nothing. For a programme of one
+  substream that is, sample for sample, what the whole stream gives where the
+  missing groups are there and their checksums fail. The first 256 samples
+  after the silence are not the whole stream's, which has the end of a missing
+  group in them; all after them are. The filter banks of the objects of a JOC
+  stream span 1 217 samples more. In a group of six blocks (1 536 samples),
+  which every JOC stream of the reference set has, they run empty before the
+  sound comes back, and the objects are the whole stream's from one group after
+  the silence on. A TrueHD unit overlaps nothing, and where nothing was muted
+  every sample after the silence is the whole stream's.
+* Where fewer samples than those 1 217 are missing, which takes groups of fewer
+  blocks, the objects behind the silence hold the last of the sound before it,
+  as they do behind a concealed group of that length. Measured with one group
+  missing, full scale before it and nothing after it: with one block
+  (256 samples) -37.8 dBFS over 699 samples, with two -61.3 dBFS over 443,
+  with three -102.6 dBFS over 187, for a payload whose `dmx_config` is 3 or
+  4; for 0 to 2, -73.1 dBFS over 240 samples with one block and nothing with
+  more.
+* The one thing that can reach over the silence is the correction of
+  transient pre-noise, which copies from up to 1 536 samples before; none of
+  134 reference streams uses it.
+
+What can still be filled wrongly, because the stream reads the same either way:
+
+* Two parts of one JOC programme joined, both cut in their middle, with their
+  counters less than half a turn apart. Of one film the difference is what was
+  cut out between them, and filling undoes the cut: a stream that was cut
+  together with its picture is not to be decoded with this option.
+* In a TrueHD stream whose headers are not evenly apart, a loss that took a
+  header with it, where what is left and what is gone of the intervals together
+  come to the interval before them: 16 units, and then two of 8. The silence is
+  as long as the clock says, and that is wrong only where a branch was at the
+  header that is gone. In 242 reference streams the intervals behind 12 of
+  30 215 headers add up so, none of them beside a branch. To ask for two equal
+  intervals before the place instead of one would leave two of the 12, and not
+  fill 2.7 % of the places that are filled now: every one, in some streams.
+* A loss of a whole number of turns and a little more, without a trace in the
+  bytes: 1 023 groups (32.7 s) of a JOC stream, 8 192 units (6.8 s at 48 kHz)
+  of a TrueHD one. The little more is filled and the turns are not seen.
+
+`--fill-missing` is refused (exit 2) with `--on-error stop`, which ends at a
+fault, with `--start`, with `--joc-tap`, and with `--metadata-only`, which writes
+no samples.
+
+## After a loss
+
+Access units can be gone from a file with every check of the units around them
+passing. The next restart header shows it in the output timing. Between the
+place and that header, 107 ms at the most, the decoder predicts each unit from
+units it never had, and the result is often wrong and sometimes a burst at
+full scale, or over it in a render.
+
+**Where the units are gone.** The input timing says it earlier. An encoder
+that keeps its buffer as it is sends the next unit within the length of a unit,
+or within the time the unit before it took to arrive at the peak rate where
+that is longer. A unit without a restart header that arrives later than both
+is taken to follow units that are missing. A little is allowed for: in some
+streams units come late one after the other for a while, each by a little more,
+because the encoder lets its buffer run empty. So a unit counts where it is
+later by more than a fifth of a unit than the one before it was. This rests on
+what encoders do and not on the format, which lets units lie in the decoder's
+buffer for up to 75 ms and lets that run empty in one step; the paragraph on
+sound that is vouched for, below, is for such a stream. The report names it: the first byte
+of that unit, its sample in the output, and how many samples there are to the
+next restart header. A valid seamless branch and a splice carry a restart
+header and are not such places, and a unit whose bytes do not read is no
+evidence for the one after it. The text calls it the place of the loss and says
+nothing of its length; that is the restart header's to say, in the `missing`
+part it reports where it can tell.
+
+Over the reference set, ten whole films and excerpts of two dozen others, about
+a hundred million units, no place was found that is not one, and four films
+that lost units in earnest have the places their damage is at and no other. One
+unit taken out at every place where the next has no restart header was found in
+99.99 % of the reference set, two in 99.998 % and five in all of it; in the
+film that hides the most of them, one unit in 99.7 %. A loss that is not found is one whose units arrived early
+enough to hide it.
+
+**Sound that is vouched for.** A decode holds the units back from such a place
+to the restart header that ends it, 128 of them at the most and nowhere else,
+and reads them with a copy of the decoder first. That header is the one after
+which every substream of the presentation has had one of its own; it speaks for
+the units before it and for none after it. Where its check word is the one of
+the samples before it, the output timing of every substream goes on and no unit
+had a fault or samples over its `max_bits`, nothing is missing: the sound is
+written as it is, the exit code stays what it was, and the report says of the
+place that it is `sound`. The check word is that of the presentation's own substream and is made
+of every sample of every channel written. It has 8 bits, so wrong sound passes
+it once in 256 times; the output timing has 16 bits in each substream, and a
+loss leaves it in place only where 65 536 samples are gone, or a multiple.
+Where no such header comes within 128 units, a unit does not read or the
+stream ends, nothing is vouched for.
+
+**What is muted.** `decode --on-burst mute`, the default, listens from such a
+place to the restart header and nowhere else. Where the peak of an access unit
+rises 6 dB over the peak of the half second before the loss (taken as -60 dBFS
+where it was quieter), or reaches -1 dBFS, the output is silent from that unit
+to the restart header. It fades out over 32 samples at 48 kHz, holding the
+last sample before the unit, and in over 32 at the header; at other rates the
+fade is as long in time. What rises less is left as it was decoded: most of
+what follows a loss is close to the programme, and silence would be the larger
+fault. Where less than half a second came before the loss, what there was of
+it counts, and where there was none, only -1 dBFS does. Silence that stood in
+for damage does not count as sound, nor does an earlier stretch of this kind.
+
+A decode of a channel presentation mutes all its channels: they come from
+common matrices, and a burst is in most of them. A decode of the object
+presentation to samples, an object output and a render mute the object or bed
+channel the burst is in, before the render; a
+presentation of beds alone, or of beds and an intermediate spatial format, has
+no objects, and is muted whole. Measured
+over losses made in object streams, muting every object in place of the ones
+with a burst took ten times as much sound that was not damaged and left more
+of the bursts, not less, and so did muting after the render. Object Audio
+Metadata is written through the stretch as it was read.
+
+The run says the first 20 places on stderr and how many more there are, and its
+report has the first 256 in `delivery.suspect`
+([`exit-codes.md`](exit-codes.md#the-state-of-a-delivery)). `verify` says them
+on stdout with the rest of its report, and at the top of that of `--json`, as
+`suspect`; it and `--metadata-only` go by the headers, and vouch for nothing.
+Muted samples are
+a finding, and the run exits 7. A place where nothing was muted changes no exit
+code. A stream without such a place is written as before, byte for byte.
+
+`--on-burst keep` writes what was decoded, and says the places all the same.
 
 ## A change of configuration
 
@@ -1340,8 +1701,9 @@ a damaged one; the tests and two fuzz targets (`truehd_threads` and
   stream that has one major sync alone is decoded on one thread.
 * **Which decodes.** To samples, to a DAMF set or an ADM file, and with
   `--render`, from a file and from standard input. `-p all`, which decodes
-  each substream once for every presentation, and an AC-3 or E-AC-3 stream
-  refuse the option.
+  each substream once for every presentation, and `--metadata-only` refuse the
+  option. An AC-3 or E-AC-3 stream takes it, and the run says that it changes
+  nothing.
 * **A panic** of the decoder, which is a fault in it, ends the decode as it
   does without the option. A thread that read ahead has met it before, and
   would tell it a second time through the panic hook of the process. `oadec`

@@ -953,6 +953,42 @@ fn a_reserved_protection_length_is_reported() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// After a change of the configuration the buffer is that of the new stream:
+/// its rate, and the substreams each of its decoders reads.
+#[test]
+fn the_decoder_buffer_follows_a_change_of_the_stream() {
+    let dir = temp("buffer-change");
+    let buffer = |name: &str, bytes: &[u8]| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let out = oadec(&["verify", "--json", path.to_str().unwrap()]);
+        let mut report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (report["units"].as_u64().unwrap(), report["buffer"].take())
+    };
+    let [a, b] =
+        ["truehd-20-44k.thd", "truehd-51-88k.thd"].map(|f| std::fs::read(fixture(f)).unwrap());
+    let (before, _) = buffer("a.thd", &a);
+    let (_, alone) = buffer("b.thd", &b);
+    let (_, both) = buffer("both.thd", &[a, b].concat());
+    assert_eq!(
+        (&alone["restarts"], &both["restarts"]),
+        (&0.into(), &1.into())
+    );
+    // the second stream fills the buffer more than the first, at every place
+    let peaks = |buffer: &Value, later: u64| -> Vec<_> {
+        let of = |d: &Value| {
+            let unit = d["unit"].as_u64().unwrap() + later;
+            (d["substream_mask"].clone(), d["depth"].clone(), unit)
+        };
+        let lists = [&buffer["decoders"], &buffer["substreams"]];
+        let each = lists.into_iter().flat_map(|l| l.as_array().unwrap());
+        each.chain([&buffer["whole_stream"]]).map(of).collect()
+    };
+    assert_eq!(peaks(&both, 0), peaks(&alone, before));
+    assert_eq!(both["max_data_rate"]["bps"], alone["max_data_rate"]["bps"]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// The decoder-buffer peaks are reported and hang together, and the trace
 /// has a row for every access unit.
 #[test]

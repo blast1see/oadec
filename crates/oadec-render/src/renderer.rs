@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use oadec_emdf::oamd::{Bed, BedChannel, Gain};
 use oadec_spatial::program::{
-    ElementState, Event, FIRST_OBJECT_ID, Program, WarpMode, bed_channel_id,
+    BedState, ElementState, Event, FIRST_OBJECT_ID, ObjectState, Program, WarpMode, bed_channel_id,
 };
 
 use crate::direct::{
@@ -314,9 +314,62 @@ struct Slot {
     to_target: Option<([f64; 3], f64)>,
     /// The state of the last change that took effect.
     state: Option<ElementState>,
+    /// The sample from which nothing before it counts
+    /// ([`Renderer::begin_anew`]).
+    anew: Option<u64>,
+    /// It has begun anew: its next target holds from its own sample on.
+    joined: bool,
+    /// The state the gains were last worked out for, and those gains
+    /// ([`Renderer::gains`]). Emptied where the trims or `distributed`
+    /// change, which they depend on too; the rest of what they depend on
+    /// (the layout, the fold and its warp, the bed row) is fixed.
+    known: Option<(ElementState, Vec<f32>)>,
 }
 
 impl Slot {
+    fn new(kind: Element, outputs: usize, bed: Vec<f64>, bed_trim: Option<[f32; 3]>) -> Self {
+        Self {
+            kind,
+            started: false,
+            from: vec![0.0; outputs],
+            to: vec![0.0; outputs],
+            start: 0,
+            len: 0,
+            ramp_outputs: Vec::new(),
+            fixed_outputs: Vec::new(),
+            pending: VecDeque::new(),
+            bed,
+            bed_trim,
+            distributed: None,
+            distribution_until: 0,
+            from_target: None,
+            to_target: None,
+            state: None,
+            anew: None,
+            joined: false,
+            known: None,
+        }
+    }
+
+    /// Whether a target of the programme that plays at sample `from` came
+    /// before it: once the element is to begin anew, those before that count
+    /// no more.
+    fn has_target_before(&self, from: u64) -> bool {
+        match self.anew {
+            Some(anew) => (self.pending.iter()).any(|c| (anew..from).contains(&c.at)),
+            None => self.started || self.pending.front().is_some_and(|c| c.at < from),
+        }
+    }
+
+    /// Leaves where the element was and how loud: it is silent until its next
+    /// target.
+    fn forget(&mut self) {
+        self.anew = None;
+        self.joined = true;
+        self.started = false;
+        self.state = None;
+    }
+
     fn gain_at(&self, c: usize, sample: u64) -> f32 {
         if sample >= self.start + self.len {
             self.to[c]
@@ -391,6 +444,23 @@ const fn ramp_of(state: &ElementState) -> u32 {
     match state {
         ElementState::Bed(s) => s.ramp,
         ElementState::Object(s) => s.ramp,
+    }
+}
+
+/// Whether two states differ in their ramps at most, a position to the bit
+/// (−0 is not 0). A field that is not a number is never the same.
+fn same_but_ramp(a: &ElementState, b: &ElementState) -> bool {
+    match (a, b) {
+        (ElementState::Bed(a), ElementState::Bed(b)) => {
+            let ramp = a.ramp;
+            *a == BedState { ramp, ..b.clone() }
+        }
+        (ElementState::Object(a), ElementState::Object(b)) => {
+            let ramp = a.ramp;
+            a.pos.map(f32::to_bits) == b.pos.map(f32::to_bits)
+                && *a == ObjectState { ramp, ..b.clone() }
+        }
+        _ => false,
     }
 }
 
@@ -601,24 +671,7 @@ impl Renderer {
                     ),
                     _ => (Vec::new(), None),
                 };
-                Slot {
-                    kind: e.kind,
-                    started: false,
-                    from: vec![0.0; outputs],
-                    to: vec![0.0; outputs],
-                    start: 0,
-                    len: 0,
-                    ramp_outputs: Vec::new(),
-                    fixed_outputs: Vec::new(),
-                    pending: VecDeque::new(),
-                    bed,
-                    bed_trim,
-                    distributed: None,
-                    distribution_until: 0,
-                    from_target: None,
-                    to_target: None,
-                    state: None,
-                }
+                Slot::new(e.kind, outputs, bed, bed_trim)
             })
             .collect();
         let mut ids = BTreeMap::new();
@@ -662,6 +715,60 @@ impl Renderer {
     pub fn with_initial_ramp(mut self) -> Self {
         self.initial_ramp = true;
         self
+    }
+
+    /// Adds `channels` behind the elements there are, each at the place of its
+    /// bed channel from the next sample on: a part of the programme that has
+    /// no metadata of its own. They have no id, so no event moves them, and
+    /// they take neither trim nor bed distribution.
+    pub fn add_channels(&mut self, channels: &[BedChannel]) {
+        let back_pair = [BedChannel::Lb, BedChannel::Rb]
+            .iter()
+            .all(|ch| channels.contains(ch));
+        let outputs = self.layout.channels();
+        for &channel in channels {
+            let (gains, _) = bed_row(
+                self.layout,
+                self.fold.as_ref(),
+                self.options.small,
+                channel,
+                self.options.bed,
+                back_pair,
+            );
+            let gains: Vec<f32> = gains.iter().map(|&g| g as f32).collect();
+            let mut slot = Slot::new(Element::Bed(channel), outputs, Vec::new(), None);
+            slot.fixed_outputs = (0..outputs)
+                .filter(|&c| gains[c] != 0.0)
+                .map(|c| (c, gains[c]))
+                .collect();
+            slot.from.clone_from(&gains);
+            slot.to = gains;
+            slot.start = self.position;
+            slot.started = true;
+            self.slots.push(slot);
+        }
+    }
+
+    /// Another programme of the same elements begins at sample `from`: from
+    /// there on no element is where it was or as loud, and the first target it
+    /// is given holds at once. There is no way to it from the place of an
+    /// object of the programme before, and no ramp from silence either: what
+    /// plays up to there is for the caller to cross over from. Events queued
+    /// for `from` or later are dropped, so this comes before those of the new
+    /// programme. The trims are automatic again and the beds undistributed, as
+    /// in a new renderer, and what is set of them after this is for the new
+    /// programme alone. Channels of [`Self::add_channels`] play on.
+    pub fn begin_anew(&mut self, from: u64) {
+        self.trims = Trims::default();
+        self.bed_distribution = false;
+        for &index in self.ids.values() {
+            let slot = &mut self.slots[index];
+            slot.pending.retain(|change| change.at < from);
+            slot.anew = Some(from);
+            slot.known = None;
+            slot.distributed = None;
+            slot.distribution_until = 0;
+        }
     }
 
     /// Apply a change of the OAMD bed distribution flag, in payload order,
@@ -739,7 +846,8 @@ impl Renderer {
                 let from = from.max(self.position);
                 // Both rows take the same trim at the source position.
                 slot.distributed = row;
-                if slot.started || slot.pending.front().is_some_and(|c| c.at < from) {
+                slot.known = None;
+                if slot.has_target_before(from) {
                     slot.distribution_until = from.saturating_add(64);
                 }
                 self.replace_pending_gains(index, from);
@@ -761,6 +869,9 @@ impl Renderer {
             return;
         }
         let previous = std::mem::replace(&mut self.trims, trims);
+        for slot in &mut self.slots {
+            slot.known = None;
+        }
         for index in 0..self.slots.len() {
             let slot = &self.slots[index];
             if slot.kind != Element::Object && slot.bed_trim.is_none() {
@@ -782,6 +893,9 @@ impl Renderer {
 
     /// Recompute already queued events and insert a target for a held state.
     fn replace_pending_gains(&mut self, index: usize, from: u64) {
+        // the events of a programme that ends are as they were given
+        let anew = self.slots[index].anew;
+        let from = anew.map_or(from, |anew| from.max(anew));
         let pending = &self.slots[index].pending;
         if !pending.is_empty() || self.slots[index].state.is_some() {
             let retrimmed: Vec<(usize, ElementState)> = pending
@@ -797,9 +911,12 @@ impl Renderer {
                 pending
                     .iter()
                     .rev()
-                    .find(|c| c.at < from)
+                    .find(|c| c.at < from && anew.is_none_or(|anew| c.at >= anew))
                     .map(|c| c.state.clone())
-                    .or_else(|| self.slots[index].state.clone())
+                    .or_else(|| {
+                        let state = self.slots[index].state.clone();
+                        state.filter(|_| anew.is_none())
+                    })
             };
             let distribution_until = self.slots[index].distribution_until;
             for (k, state) in retrimmed {
@@ -921,8 +1038,25 @@ impl Renderer {
         }
     }
 
-    /// The output gains for an element of kind `kind` in state `state`.
+    /// The output gains for element `index` in state `state`. A TrueHD
+    /// stream repeats the state of a resting element in every payload, so
+    /// the last gains are kept for the next.
     fn gains(&mut self, index: usize, state: &ElementState) -> Result<Vec<f32>, RenderError> {
+        if let Some((of, gains)) = &self.slots[index].known
+            && same_but_ramp(of, state)
+        {
+            return Ok(gains.clone());
+        }
+        let gains = self.work_out_gains(index, state)?;
+        self.slots[index].known = Some((state.clone(), gains.clone()));
+        Ok(gains)
+    }
+
+    fn work_out_gains(
+        &mut self,
+        index: usize,
+        state: &ElementState,
+    ) -> Result<Vec<f32>, RenderError> {
         let outputs = self.layout.channels();
         // the gains go with the change, which keeps them: the one allocation
         let mut g = vec![0.0f32; outputs];
@@ -1130,14 +1264,19 @@ impl Renderer {
             let mut s = 0usize;
             while s < frames {
                 let now = pos + s as u64;
+                if slot.anew.is_some_and(|at| at <= now) {
+                    slot.forget();
+                }
                 while slot.pending.front().is_some_and(|c| c.at <= now) {
                     let change = slot.pending.pop_front().expect("front exists");
-                    slot.apply(change, now, self.initial_ramp);
+                    slot.apply(change, now, self.initial_ramp && !slot.joined);
                 }
-                let next = slot
-                    .pending
-                    .front()
-                    .map_or(frames, |c| (c.at - pos).min(frames as u64) as usize);
+                let coming = slot.pending.front().map(|c| c.at);
+                let next = coming
+                    .into_iter()
+                    .chain(slot.anew)
+                    .min()
+                    .map_or(frames, |at| (at - pos).min(frames as u64) as usize);
                 if !slot.started || slot.kind == Element::Silent {
                     s = next;
                     continue;
@@ -1204,7 +1343,6 @@ mod tests {
     use super::*;
     use crate::direct::bed_gains;
     use crate::layout::layout;
-    use oadec_spatial::program::{BedState, ObjectState};
 
     #[test]
     fn integer_gain_bits_match_windows() {
@@ -1252,6 +1390,156 @@ mod tests {
             standard: true,
             channels: BedChannel::from_standard(mask),
         }
+    }
+
+    /// A change of one field of an object, by name, and whether its gains
+    /// follow it.
+    type Field = (&'static str, bool, fn(&mut ObjectState));
+    /// A setting of the renderer, by name.
+    type Setting<'a> = (&'static str, &'a dyn Fn(&mut Renderer));
+
+    /// The gains kept for a resting element are given again only for what
+    /// they are of: after a change of one field, of the trims or of the bed
+    /// distribution they are, to the bit, those of a renderer that never had
+    /// others, on every layout and in every warp mode.
+    #[test]
+    fn kept_gains_are_those_of_a_new_renderer() {
+        use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig};
+        let at = ObjectState {
+            active: true,
+            pos: [0.25, -0.5, 0.0],
+            snap: false,
+            elevation: true,
+            zones: 0,
+            size: [0.0; 3],
+            importance: 1.0,
+            gain: Gain::Db(-3),
+            ramp: 7,
+            trim_bypass: false,
+            screen_factor: 0.0,
+            depth_factor: 0.25,
+        };
+        // one field changed, and whether the gains follow it on any layout
+        let objects: [Field; 16] = [
+            ("x", true, |s| s.pos[0] = -0.5),
+            ("y", true, |s| s.pos[1] = 0.75),
+            ("z", true, |s| s.pos[2] = 0.5),
+            ("-0", false, |s| s.pos[2] = -0.0),
+            ("gain", true, |s| s.gain = Gain::Db(-4)),
+            ("mute", true, |s| s.gain = Gain::MinusInfinity),
+            ("active", true, |s| s.active = false),
+            ("size", false, |s| s.size = [0.5; 3]),
+            ("snap", false, |s| s.snap = true),
+            ("zones", false, |s| s.zones = 3),
+            ("elevation", false, |s| s.elevation = false),
+            ("importance", false, |s| s.importance = f32::NAN),
+            ("ramp", false, |s| s.ramp = 9),
+            ("trim bypass", false, |s| s.trim_bypass = true),
+            ("screen", false, |s| s.screen_factor = 1.0),
+            ("depth", false, |s| s.depth_factor = 1.0),
+        ];
+        let mut followed = std::collections::BTreeSet::new();
+        let elements = [
+            spec(Element::Object),
+            spec(Element::Bed(BedChannel::Ls)),
+            spec(Element::Bed(BedChannel::LFE)),
+        ];
+        let bits = |g: Vec<f32>| g.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        let configs = [TrimConfig {
+            surround_db: Some(-6.0),
+            height_db: Some(-2.0),
+            ..TrimConfig::default()
+        }; TRIM_CONFIGS];
+        let distribution = distribution_bed(15);
+        for layout in &crate::layout::LAYOUTS {
+            for mode in [
+                WarpMode::Normal,
+                WarpMode::Warping,
+                WarpMode::LoRo,
+                WarpMode::ProLogicIIx,
+            ] {
+                let new = || {
+                    let options = RenderOptions {
+                        small: SmallLayout::Downmix(mode),
+                        ..RenderOptions::default()
+                    };
+                    Renderer::with_options(layout, &elements, options).unwrap()
+                };
+                let resting = [
+                    (0, ElementState::Object(at.clone())),
+                    (1, bed(Gain::Db(-3), 7)),
+                    (2, bed(Gain::Db(-3), 7)),
+                ];
+                let mut states = Vec::new();
+                for (what, _, change) in objects {
+                    let mut state = at.clone();
+                    change(&mut state);
+                    states.push((what, 0, ElementState::Object(state)));
+                }
+                for index in [1, 2] {
+                    let state = bed(Gain::Db(-4), 7);
+                    states.push(("bed gain", index, state));
+                    let mut state = bed(Gain::Db(-3), 7);
+                    let ElementState::Bed(s) = &mut state else {
+                        unreachable!()
+                    };
+                    s.active = false;
+                    states.push(("bed active", index, state));
+                }
+                let mut kept = new();
+                for (what, index, state) in &states {
+                    let rest = &resting[*index].1;
+                    for state in [rest, rest, state, state, rest] {
+                        let now = bits(kept.gains(*index, state).unwrap());
+                        let fresh = bits(new().gains(*index, state).unwrap());
+                        assert_eq!(now, fresh, "{} {mode:?} {what}", layout.name);
+                        if now != bits(new().gains(*index, rest).unwrap()) {
+                            followed.insert(*what);
+                        }
+                    }
+                }
+                let settings: [Setting; 4] = [
+                    ("trims off", &|r| r.set_trims(Trims::Off, 0)),
+                    ("trims given", &|r| {
+                        r.set_trims(Trims::PerConfiguration(Box::new(configs)), 0);
+                    }),
+                    ("distribution on", &|r| {
+                        r.set_bed_distribution(true, std::slice::from_ref(&distribution), 0);
+                    }),
+                    ("distribution off", &|r| {
+                        r.set_bed_distribution(false, std::slice::from_ref(&distribution), 0);
+                    }),
+                ];
+                let mut kept = new();
+                for upto in 1..=settings.len() {
+                    let gains = |r: &mut Renderer| {
+                        resting
+                            .each_ref()
+                            .map(|(index, state)| bits(r.gains(*index, state).unwrap()))
+                    };
+                    let before = gains(&mut kept);
+                    let (what, set) = settings[upto - 1];
+                    set(&mut kept);
+                    let mut fresh = new();
+                    for (_, set) in &settings[..upto] {
+                        set(&mut fresh);
+                    }
+                    let now = gains(&mut kept);
+                    assert_eq!(now, gains(&mut fresh), "{} {mode:?} {what}", layout.name);
+                    if now != before {
+                        followed.insert(what);
+                    }
+                }
+            }
+        }
+        let mut want: std::collections::BTreeSet<&str> = objects
+            .iter()
+            .filter(|(_, follows, _)| *follows)
+            .map(|(what, ..)| *what)
+            .collect();
+        want.extend(["bed gain", "bed active", "trims off", "trims given"]);
+        want.extend(["distribution on", "distribution off"]);
+        assert_eq!(followed, want);
     }
 
     #[test]
@@ -2048,6 +2336,177 @@ mod tests {
         .unwrap();
         r.set_trims(Trims::Off, 0);
         r
+    }
+
+    /// Channels added behind the elements play at the places of their beds from
+    /// the sample they are added at, and no event of the metadata moves them.
+    #[test]
+    fn added_channels_play_at_their_places_and_nothing_moves_them() {
+        let elements = [spec(Element::Bed(BedChannel::LFE))];
+        for (name, channels, expected) in [
+            // the 5.1 is L R C LFE Ls Rs
+            ("5.1", &[BedChannel::Ls][..], [0.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
+            ("5.1", &[BedChannel::C], [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
+        ] {
+            let small = SmallLayout::Downmix(WarpMode::Warping);
+            let mut r = with_table_6(name, small, &elements);
+            r.push(0, 0, &bed(Gain::Db(0), 0)).unwrap();
+            assert!(near(&run(&mut r, &[1.0]), &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+            r.add_channels(channels);
+            assert_eq!(r.elements(), 2);
+            assert!(near(&run(&mut r, &[0.0, 1.0]), &expected), "{channels:?}");
+            r.push(0, r.position, &bed(Gain::MinusInfinity, 0)).unwrap();
+            assert!(near(&run(&mut r, &[0.0, 1.0]), &expected), "{channels:?}");
+        }
+        // nor does the distribution of a bed that has the channel too
+        let distributed = distribution_bed(175);
+        assert!(distributed.channels.contains(&BedChannel::Ls));
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let mut r = Renderer::for_program(layout("7.1.4").unwrap(), &program).unwrap();
+        r.add_channels(&[BedChannel::Ls]);
+        let input = [0.0, 1.0].repeat(128);
+        let before = run(&mut r, &input);
+        r.set_bed_distribution(true, &[distributed], r.position);
+        assert!(before.iter().any(|s| *s != 0.0));
+        assert_eq!(run(&mut r, &input), before);
+    }
+
+    /// Nor have they the trims or the bed distribution of before, and what is
+    /// set of them afterwards is for the elements that begin, not for those
+    /// that end: an event and a held state of before are as they were.
+    #[test]
+    fn elements_that_begin_anew_have_the_settings_of_a_new_render() {
+        let spread = distribution_bed(271);
+        let program = Program {
+            beds: vec![spread.channels.clone()],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let channel = spread.channels.iter().position(|&ch| ch == BedChannel::Ls);
+        let (index, object_index) = (channel.unwrap(), spread.channels.len());
+        // Ls by its row or both ways, and an object at the back
+        for (name, trims) in [("7.1.2", false), ("5.1", true)] {
+            let layout = layout(name).unwrap();
+            let new = || Renderer::for_program(layout, &program).unwrap();
+            let back = object([-1.0, -1.0, 0.0], 0);
+            let play = |r: &mut Renderer, at: u64| {
+                r.push(index, at, &bed(Gain::Db(0), 0)).unwrap();
+                r.push(object_index, at, &back).unwrap();
+                r.push(index, at + 8, &bed(Gain::Db(-6), 0)).unwrap();
+            };
+            let set = |r: &mut Renderer, at: u64| {
+                r.set_bed_distribution(true, std::slice::from_ref(&spread), at);
+                if trims {
+                    r.set_trims(Trims::Off, at);
+                }
+            };
+            // the programme of before, its settings and an event close to its end
+            let play_before = |r: &mut Renderer, had: Option<u64>| {
+                play(r, 0);
+                if let Some(at) = had {
+                    set(r, at);
+                }
+                r.push(index, 36, &bed(Gain::Db(0), 0)).unwrap();
+            };
+            let input = |frames: usize| {
+                let mut row = vec![0.0; object_index + 1];
+                (row[index], row[object_index]) = (1.0, 0.5);
+                row.repeat(frames)
+            };
+            let outs = layout.channels();
+            // the programme of before alone, and the new one alone, each with
+            // the settings of its own or without; a switch at 4 is still on
+            // its way where the new one begins
+            for (had, own) in [None, Some(0), Some(4)]
+                .into_iter()
+                .flat_map(|had| [(had, false), (had, true)])
+            {
+                let mut before = new();
+                play_before(&mut before, had);
+                let before = run(&mut before, &input(40));
+                // the settings after the first events, or ahead of them
+                for first in [0, 4] {
+                    let begin = |r: &mut Renderer, at: u64, settings: u64| {
+                        if own && first > 0 {
+                            set(r, settings);
+                        }
+                        play(r, at + first);
+                        if own && first == 0 {
+                            set(r, settings);
+                        }
+                    };
+                    let mut alone = new();
+                    begin(&mut alone, 0, 0);
+                    let alone = run(&mut alone, &input(100));
+                    if first == 0 {
+                        let same = own == (had == Some(0));
+                        assert_eq!(before[..outs] == alone[..outs], same, "{name} {had:?}");
+                    }
+                    let mut r = new();
+                    play_before(&mut r, had);
+                    let mut out = run(&mut r, &input(20));
+                    r.push(index, 60, &bed(Gain::Db(0), 0)).unwrap();
+                    r.begin_anew(40);
+                    assert_eq!(*r.trims(), Trims::default());
+                    // from ahead of the first place, as a payload has them
+                    begin(&mut r, 40, 30);
+                    out.extend(run(&mut r, &input(120)));
+                    assert_eq!(out[..40 * outs], before, "{name} {had:?} {own} {first}");
+                    assert_eq!(out[40 * outs..], alone, "{name} {had:?} {own} {first}");
+                }
+            }
+        }
+    }
+
+    /// Elements that begin anew have nothing of where they were: not the
+    /// place, not what was still to come, not the way from there. The channels
+    /// added play on.
+    #[test]
+    fn elements_that_begin_anew_are_where_their_next_event_has_them() {
+        let elements = [
+            (Element::Object, 10),
+            (Element::Bed(BedChannel::C), 2),
+            (Element::Bed(BedChannel::LFE), 3),
+        ]
+        .map(|(kind, id)| ElementSpec { id: Some(id), kind });
+        let (left, right) = ([-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]);
+        for ramp in [RampMode::Gain, RampMode::Position] {
+            let options = RenderOptions {
+                ramp,
+                ..RenderOptions::default()
+            };
+            let layout = layout("5.1").unwrap();
+            let mut r = Renderer::with_options(layout, &elements, options)
+                .unwrap()
+                .with_initial_ramp();
+            r.push(0, 0, &object(left, 0)).unwrap();
+            r.push(1, 0, &bed(Gain::Db(0), 0)).unwrap();
+            r.push(2, 0, &bed(Gain::Db(0), 0)).unwrap();
+            // the metadata of before reaches past the place
+            r.push(0, 14, &object(left, 0)).unwrap();
+            r.add_channels(&[BedChannel::Ls]);
+            r.begin_anew(8);
+            r.push(0, 12, &object(right, 4)).unwrap();
+            r.push(0, 20, &object(left, 4)).unwrap();
+            let out = run(&mut r, &[1.0; 4 * 32]);
+            let rows: Vec<&[f32]> = out.as_chunks::<6>().0.iter().map(|row| &row[..]).collect();
+            let is = |rows: &[&[f32]], l: f32, r: f32, beds: f32| {
+                let expected = [l, r, beds, beds, 1.0, 0.0];
+                rows.iter().all(|row| near(row, &expected.map(f64::from)))
+            };
+            assert!(is(&rows[..8], 1.0, 0.0, 1.0), "{:?}", &rows[..8]);
+            assert!(is(&rows[8..12], 0.0, 0.0, 0.0), "{:?}", &rows[8..12]);
+            assert!(is(&rows[12..=20], 0.0, 1.0, 0.0), "{:?}", &rows[12..=20]);
+            // from there on it is on its way as ever
+            assert!(rows[22][0] < 0.9 && rows[22][1] < 0.9, "{:?}", rows[22]);
+            assert!(is(&rows[24..], 1.0, 0.0, 0.0), "{:?}", &rows[24..]);
+        }
     }
 
     /// Under the table 6 reading, beds go by table 6 of the 5.1, unwarped,

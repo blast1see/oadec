@@ -13,9 +13,9 @@ each configuration (`OUT.atmos`, `OUT.002.atmos`, ...; `OUT.wav`,
 ([`streaming.md`](streaming.md#an-object-output-that-splits)).
 
 `--render-timing stream|player` requires `--render`. TrueHD renders use the
-stream's exact positions and ramps by default. `player` selects the timing
-measured on Dolby Reference Player at its default setting. E-AC-3 JOC uses
-stream timing with either value. See [Render timing](render.md#render-timing).
+timing measured on Dolby Reference Player at its default setting (`player`)
+unless `stream` asks for the stream's exact positions and ramps. E-AC-3 JOC
+uses stream timing with either value. See [Render timing](render.md#render-timing).
 
 ## Where an E-AC-3 output begins
 
@@ -24,7 +24,47 @@ delay (5.3 ms at 48 kHz), as FFmpeg's does. The object outputs and `--render`
 leave them out, as Dolby's decoder does, so the same moment comes 256 samples
 earlier in them than in the channel decode of the same file, and their output is
 256 samples shorter. Take the difference off before you line one up with the
-other ([`eac3.md`](eac3.md)).
+other ([`eac3.md`](eac3.md)), or decode the channels with
+`--drop-decoder-delay`.
+
+### `--drop-decoder-delay`
+
+`oadec decode IN.ec3 --drop-decoder-delay -o OUT.wav` leaves those 256 samples
+out. What is written is, byte for byte, what is written without the option less
+the first 256 samples of every channel: 256 at every sampling frequency, in
+every container and sample format, to a file, to a pipe and with `--split-mono`,
+of the core alone and of each programme of `--programme all`. The output is that
+much shorter and nothing is put at its end. It is off when absent.
+
+- **With `--on-layout-change split`** a part loses its first 256 samples where
+  the decoder begins anew, which is where the sampling frequency changes, or the
+  channels of the core (its `acmod` or `lfeon`). After a change of the
+  sampling frequency such a part is what its frames alone decode to with the
+  option. Where only dependent substreams come or go
+  the decoder of the core goes on, the part begins in the middle of the sound,
+  and nothing is left out. One output that goes on through a change (`fixed`, or
+  no value) loses the 256 samples at its beginning alone.
+- **What the reports say.** `samples` and `delivery.length` are of what was
+  written. `delivery.length.dropped_delay_samples` is the number left out, per
+  channel and of all parts together; the two add up to the length without the
+  option. Units, byte offsets and the durations of the stream are those of the
+  stream, as without it, and so is the exit code.
+- **A stream of 256 samples or fewer** gives an output with no sample in it, and
+  exits as it does without the option. Where the stream is cut, or the output
+  ends at a change, that output is partial, as it is without the option.
+- **Refused, exit 2:** a TrueHD stream, whose decode has no such delay, and
+  `--format damf`, `--format adm` and `--render`, which never have it.
+
+## Names in a DAMF header
+
+The `.atmos` file is YAML and names the two other files of its set. A name
+that YAML reads as something else is written in quotes: one with ` #` in it,
+which would begin a comment, or `: `, one that begins with `- `, a blank, a
+quote or another character of the syntax, and one with a control character.
+Any other name is written as it is, as before; `film#1`, `it's` and Turkish
+letters need no quotes. Dolby Media Encoder 4.0.1 read a set named `film #1` and
+encoded its three objects to TrueHD, each with its own samples to within the
+dither; the other names in quotes were not tried with Dolby's tools.
 
 ## DAMF metadata only
 
@@ -32,13 +72,16 @@ other ([`eac3.md`](eac3.md)).
 `OUT.atmos` and `OUT.atmos.metadata` for TrueHD Atmos and E-AC-3 JOC.
 The header still names `OUT.atmos.audio`, as it does in a complete set. This
 command leaves any existing audio file untouched. Dolby tools need the audio
-file to open the set. This mode replaces links at the two output names instead
-of opening their targets as the complete writer does. A failure after the
-metadata set opens removes the two newly opened files, so an older set at the
-same base name can be lost. A complete decode can leave partial output after
-a read failure.
+file to open the set. This mode replaces a symbolic link at either output name
+and leaves the file it leads to alone. A complete set follows the link instead
+([below](#when-output-files-open)). The two files take
+their names together once both are whole, and until then an older set at the
+same base name stays as it was ([below](#when-output-files-open)). A decode
+that could not go on leaves no file in this mode, where a complete one leaves
+partial output.
 
-On TrueHD, this mode checks parity and CRC wherever the directory declares them.
+On TrueHD, this mode checks parity and CRC wherever the directory declares them,
+and the timing for invalid seamless branches.
 An unchecked segment without a trailer can still be read when its last word
 could discard samples or a declared restart is beyond the first block. Those
 cases read at most one buffered major-sync interval of object audio blocks.
@@ -50,7 +93,8 @@ a change of channels there ends the set later than in a complete decode.
 Use [`oadec verify`](exit-codes.md)
 for more thorough stream checks.
 
-On E-AC-3, a concealed carrier uses the duration of its position in the
+On E-AC-3, the set ends where a complete one does, at a change of the sampling
+frequency or of the objects, and is partial then too. A concealed carrier uses the duration of its position in the
 trustworthy access unit on the metadata clock without adding events.
 `--on-crc-error decode` selects the checksum
 handling of 0.19.0 for this output too. See [E-AC-3 CRC handling](eac3.md#a-frame-with-a-failed-crc).
@@ -65,7 +109,7 @@ handling of 0.19.0 for this output too. See [E-AC-3 CRC handling](eac3.md#a-fram
 | `--on-crc-error conceal\|decode` | E-AC-3 only. Concealment is the default |
 | ADM, other sample formats, `--render`, `--render-timing`, `--split-mono`, `--start` | Refused |
 | `--report`, `--json`, `--events` | Accepted. The report says `"audio_written": false` |
-| `--loss-report`, `--pipeline-stats`, `--joc-tap`, `--on-error`, `--threads` | Refused |
+| `--loss-report`, `--pipeline-stats`, `--joc-tap`, `--on-error`, `--on-burst`, `--fill-missing`, `--threads` | Refused |
 | `--joc-compat`, `--no-clip-gain`, `--flat-quadrature`, `--steep-as-printed`, `--no-dither`, `--no-tpnp`, `--ecpl-spec`, `--aht-coupling-fill` | Refused |
 | `--joc-lag`, `--joc-low-band`, `--joc-phase`, `--joc-low-fir` | Refused |
 
@@ -168,14 +212,15 @@ applied to the floats as a 32-bit factor or in double precision, it clips
 nothing. With `--json` or `--report`, the report has the same in `clipped`:
 `samples` always, `peak_dbfs` (`null` where the peak is 0, as of silence),
 and `gain_db` (`null` where nothing was clipped); with no conversion to
-integers it has no `clipped`. A clip does
+integers it has no `clipped`. A render to floats has the samples above full
+scale in `above_full_scale`, with the same fields. A clip does
 not change the exit code: the samples written are the decode, in the format
 asked for, and the run says what that format could not hold and what avoids
 it. A TrueHD decode never clips, since its integers only widen.
 
 A render to integers is the float render by this rule. A float render is not
 clipped: a sample above full scale stays in the file, and the run says how
-many there were ([`render.md`](render.md)).
+many there were, their peak and the gain that brings them under full scale ([`render.md`](render.md)).
 
 ## A mono file of each channel: `--split-mono`
 
@@ -288,7 +333,11 @@ the samples of the parts before it, at their rate, are its reference; where
 the sampling frequency changes, that count is carried over to the new rate,
 rounded to the nearest sample. The count is of the samples written, so a
 stretch of the stream the decode did not write (one it dropped as damaged,
-or a presentation that was gone) is not in it. `--render` takes no
+or a presentation that was gone) is not in it. With
+`--drop-decoder-delay` the first file writes 0 too. A later part where the
+decoder began anew counts the samples left out at its beginning, and its
+reference is the one it has without the option; a part where the decoder went on
+has the sound 256 samples earlier than without it, and a reference 256 less. `--render` takes no
 `--start` and writes 0. EBU Tech 3285 counts the time reference from
 midnight; oadec counts from the stream's first sample, so a program that
 shows it as a time of day shows a decode from the start at 00:00:00, and a
@@ -307,15 +356,127 @@ WAVE header is the stream's ([`streaming.md`](streaming.md)).
 ## When output files open
 
 A decode opens its output after it opens the input, recognizes the stream,
-and accepts the job. Until then an existing output keeps its bytes and a
-new output file is left uncreated. Reports are written after the decode
-produces their results. A destination that refers to the named input file
-is refused, including through a link.
+and accepts the job. Reports are written after the decode produces their
+results. A destination that refers to the named input file is refused,
+including through a link.
+
+**The file that is there stays until the new one is whole.** Samples, renders,
+DAMF sets, ADM files, the reports of a decode, `--pipeline-stats`,
+`--loss-report` and the streams of `repair`, `thd-demux` and the `eac3-*`
+commands are written to a new file in the folder of the output,
+`.oadec-<process>-<n>.tmp`.
+Once the last byte and the sizes in the header are written, the file is moved
+onto its name. A run that fails, or that is stopped from outside (Ctrl+C, a
+process killed), leaves the earlier file byte for byte as it was. Still
+written in place are `verify --trace-fifo` and the event log of `--events`,
+which is read while it is written.
+
+- **Space.** Until the move the disk holds the old file and the new one: an
+  output that replaces one of its size needs its size free.
+- **When the power goes.** An output that takes the place of an earlier one is
+  forced to the disk before the move, every file of its set with it, so that
+  the name has the old bytes or the new ones as far as the drive and the file
+  system keep what they report as written; this was not tried by cutting the
+  power. An output under a new name is not forced there: the system writes it
+  out in its own time, and one finished seconds before the power goes can be
+  short or empty under its full name. Forcing it costs time and saves no
+  earlier file. Outputs that are moved one by one are all on the disk before
+  the first of them is moved: the presentations of `-p all` without a report,
+  the two streams of `thd-demux`, and the loss reports of the sets of
+  `--on-layout-change split`. One that cannot be forced there is a failed
+  write (below), and every earlier file stays.
+- **A run stopped from outside** leaves its `.oadec-*.tmp` file. Nothing reads
+  it, and it can be deleted once no oadec runs in the folder.
+- **Files that belong together**, the mono files of `--split-mono`, the files
+  of a DAMF set and the parts or sets of `--on-layout-change split`, are moved
+  together once all of them are whole; where one cannot be moved, those moved
+  before it are put back.
+  Until all have moved, the old files are kept as
+  `<name>.oadec-old-<process>-<n>`. Members of `-p all` and `--programme all`
+  are moved each on its own, once every one of a run without a report is
+  whole.
+- **A DAMF set is never mixed.** Its `.atmos` file, which names the other two,
+  is taken away before the first of them is moved and comes last. A run killed
+  between the moves leaves the old set, the new one, or a name without its
+  `.atmos` file, which no tool opens as a set. The old `.atmos` file is then
+  `<name>.atmos.oadec-old-<process>-<n>`.
+- **A file named `*.oadec-old-*` is an earlier output**, and can be the only
+  copy of it. A run killed between two of the moves can leave names of both
+  sets, and the old files of those it moved under such names: moved back to
+  `<name>`, they are the old set again. An empty one is none of them, and must
+  not be moved onto a file: where the file system has no hard links it only
+  held the name until the old file was moved to it, and that file is still at
+  `<name>`. Where `<name>` is of 200 bytes or more, the old file is kept as
+  `.oadec-old-<process>-<n>` alone. A run that could not put a file back
+  itself says which name has the new file and where the old one is.
+- **Links.** A symbolic link is followed: the file it leads to is replaced,
+  and the link stays. Only `--metadata-only` replaces the link itself
+  ([above](#damf-metadata-only)). Of a file with several hard links only the name given
+  gets the new file; the others keep the old one.
+- **Devices, named pipes and named data streams of a Windows file** have no
+  name a file can be moved onto, and are written as they are opened; what a
+  failed run wrote there stays. `film.wav::$DATA` is the file `film.wav`.
+- **A name that ends in a separator** is that of a folder, and is refused. The
+  base name of a DAMF set or an ADM file has its extension added instead and
+  loses the separator: `-o film/` writes `film.atmos` and its two files, or
+  `film.wav`, beside a folder `film` and not in it.
+- **A file closed to writing** is refused before the decode, as is a folder in
+  which no file can be made. On Unix the new file has the mode of the one it
+  replaces; on Windows it has the permissions the folder gives a new file.
+- **A file another program holds**, however it shares it, cannot be replaced
+  on Windows, unless it lets the file be deleted. The decode runs, and the move
+  is tried again for a little over a second; then the whole output is kept beside
+  its name as below, the error says where, and the run exits 2.
+
+**Partial output has a name of its own**: `.partial` before the extension,
+`film.partial.wav` (`film.partial` for a name without one), and
+`film.partial-2.wav` (up to `-9`) where that name is taken by the input, by a
+file closed to writing or by what is no file. The number of a part and the
+label of a channel or a member are no extension: `film.002.partial`,
+`film.p0.partial`. The partial set of `film` is the DAMF set `film.partial`:
+`film.partial.atmos`, `film.partial.atmos.metadata` and
+`film.partial.atmos.audio`, whose header names the files as they are, so that
+it opens as any other. To rename the set by hand, change the names after
+`metadata:` and `audio:` in its `.atmos` file with those of the files: left as
+they are, they lead to files that are gone, or to those of a later partial
+set. Its three files have one number, the first that is free
+for all of them. An earlier partial file is replaced. No other file of the
+command may have a name partial output of one of its files can take: `-o
+film.wav --report film.partial.wav` is refused before anything is opened, and
+so are such names of an HRIR, of an `eac3-ecpl-inject` plan and of a file
+standard output is redirected to. `film.wav` is not touched. A warning
+says where the output is and why:
+
+```text
+warning: the output is partial (the input ends inside its last unit): film.partial.wav
+```
+
+| The output is partial where | Exit code |
+|---|---|
+| the decode could not go on after samples were written | 2 |
+| it ends where the channels or the sampling frequency of the stream changed | 7 |
+| it is of objects, and those of an E-AC-3 stream end or become others ([`joc.md`](joc.md#where-the-objects-end)) | 7 |
+| the input ends inside its last frame or access unit: a copy or a download that was cut | as without it |
+| it is whole and its name could not be had (above) | 2 |
+
+With `--split-mono` and `--on-layout-change split` every file of the output is
+partial then, every DAMF set and ADM file of a split object output too. An output of full length is no partial one: a decode that
+concealed a damaged frame (exit 7) takes the name asked for. Where no sample
+was decoded, no file is left. Where `--drop-decoder-delay` left out every
+sample there was, the file is kept without a sample. The end of the input is told from its last
+bytes, of a pipe as of a file, so an input cut exactly between two units reads
+as whole, and so does one cut between an E-AC-3 independent frame and its
+dependent one, or a TrueHD one cut after a damaged unit with no major sync
+between. Padding and tags behind the last unit cut nothing off, but for a tag
+of less than 20 bytes behind a TrueHD stream. A repair copies the cut unit with the rest, and its output is
+whole.
 
 On Windows, oadec checks a named input without blocking other writers.
 A different destination that shares its creation time and is already
-open for reading can also be refused. Keep destination paths stable
-during the identity check. For DAMF, ADM and render, the
+open for reading can also be refused. So can two destinations of one creation
+time that other programs keep to themselves, so that neither can be opened to
+be told from the other: they can be two names of one file. Keep destination
+paths stable during the identity check. For DAMF, ADM and render, the
 destination names are checked before the writers open them. Keep those
 paths stable between the check and the open.
 
@@ -330,13 +491,14 @@ With `-p all --split-mono`, the first decoded frame gives each
 presentation's actual output channels and thus its final file names.
 The channel paths are checked before opening the files of that
 presentation. A collision in a later presentation can take back the
-files already opened by the decode. With `-p all --json` or
+new files already opened by the decode. With `-p all --json` or
 `--report`, a collision fails its member while the others can proceed.
 
 ## When writing fails
 
-A write that fails takes back every file of what it ends, finished or not,
-and the run says why in the line of its error, which names the file it
+A write that fails takes back every file of what it ends, finished or not
+(these are the new files beside the names, and earlier files stay as they
+were), and the run says why in the line of its error, which names the file it
 could not make, or could not write or close (`writing <file>: <reason>`)
 (exit 2). Writing is the making
 of a file, every write to it, and its closing, where the sizes go into the
@@ -351,7 +513,7 @@ container (`pcm`, `wav` and the RF64 a `wav` becomes, `caf`, `w64`), with
 | one file | the file |
 | `--split-mono` | the file of every channel |
 | `--on-layout-change split` | every part, the ones closed before too |
-| `-p all` without `--json` or `--report`, of a file or a pipe (a pipe is read whole first) | the file of every presentation |
+| `-p all` without `--json` or `--report`, of a file or a pipe (a pipe is read whole first) | the file of every presentation; one that is whole and cannot have its name is no failed write, is kept beside it, and leaves the others theirs |
 | `-p all` with `--json` or `--report`, of a file or a pipe, and `--programme all` (read as they arrive) | the files of the member that failed: each member is a decode of its own, which the report lists as failed, and the others are written on and kept |
 | DAMF | the three files of the set |
 | ADM | the file |
@@ -366,34 +528,30 @@ mend it, since what failed is the writing; and the commonest failure, a full
 disk, is one the space of the files given back helps. A refused stream or
 one that holds nothing leaves no output of the run. Without taking back a
 failed write, the run would leave a file of samples it could not stand
-behind. A run stopped from outside (Ctrl+C,
-a process killed, the power gone) sees nothing and takes nothing back: what
-it wrote stays, under a header whose sizes are those it went out with, 0 in
-a WAVE file.
+behind. A run stopped from outside sees nothing and takes nothing back: what
+it wrote stays, in the new file beside the name.
 
 **What it does not take.** A file the run did not make is not taken back:
-where a DAMF set's second file cannot be made, an audio file of the same name
-there before stays. A file the run made over one of the same name is not that
-file any more: making it emptied the one that was there, as it always did, so
-a failed write over the output of an earlier run leaves neither. Nor does a
+the set or the file that was at the names stays, whichever file of the new one
+could not be made or written. Nor does a
 decode that fails on its stream take its files back: one that cannot read
 its input to the end, or cannot go on decoding it, has written what it
-decoded, sample for sample, and closes its files on that with their sizes
-(exit 2, or 7 where the run delivers what came before a change of
-configuration, [`exit-codes.md`](exit-codes.md)). Where one of them cannot be
-closed, that is a failed write, and the table above holds: every part, every
-presentation goes. Standard output (`-o -`) is one stream that is gone once
+decoded, sample for sample, and closes its files on that with their sizes,
+as partial output (above; exit 2, or 7 where the run delivers what came before
+a change of configuration, [`exit-codes.md`](exit-codes.md)). Where one of them
+cannot be closed, that is a failed write, and the table above holds for it.
+Standard output (`-o -`) is one stream that is gone once
 written: a write that fails there ends the run, as a receiver that closes it
 does ([`streaming.md`](streaming.md)).
 
 Only a regular file is removed during rollback. Directories, devices, named
-pipes and symbolic links stay where they are. A symbolic link's target may
-contain partial audio after a failed write. A path is tried once. The run
+pipes and symbolic links stay where they are. A path is tried once. The run
 reports a file it could not remove on standard error before the error that
-ended the decode:
+ended it, whatever it writes: samples, a report, the stream of `repair`,
+`thd-demux` or an `eac3-*` command, the set of `atmos-author`:
 
 ```text
-warning: film.wav could not be taken back after the failed write: <the system's reason>
+warning: .oadec-4711-0.tmp could not be taken back after the failed write: <the system's reason>
 ```
 
 The exit code is that of the failure (2).

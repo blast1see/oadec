@@ -166,6 +166,19 @@ pub struct Decoded {
     /// puts on an encoder ([`crate::breach`]); empty for a frame that breaks
     /// none, and for one concealed.
     pub breaches: Vec<crate::Breach>,
+    /// The start of every channel in its two parts, from a decoder that keeps
+    /// them ([`Decoder::keep_seams`]).
+    pub(crate) seams: Vec<Seam>,
+}
+
+/// The samples of a channel that a frame shares with the one before it, taken
+/// apart: they are the sum of the two.
+#[derive(Debug, Clone)]
+pub(crate) struct Seam {
+    /// What the frame before still had to give.
+    pub before: [f32; N],
+    /// What the frame has of its own.
+    pub own: [f32; N],
 }
 
 /// A mode and a scope of the decorrelation ([`Decoder::set_decorrelation`]).
@@ -215,6 +228,8 @@ pub struct Decoder {
     /// What the coefficients without bits of a hybrid-transform coupling
     /// channel give ([`Decoder::set_aht_coupling_fill`]).
     aht_coupling_fill: AhtCouplingFill,
+    /// See [`Self::keep_seams`].
+    seams: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,6 +269,7 @@ impl Decoder {
             decorrelation_status: Status::NotApplied(NotApplied::Off),
             ecpl_model: ecpl::Model::Off,
             aht_coupling_fill: AhtCouplingFill::default(),
+            seams: false,
         }
     }
 
@@ -265,6 +281,11 @@ impl Decoder {
     /// choice with [`Options::dither`] off.
     pub fn set_aht_coupling_fill(&mut self, fill: AhtCouplingFill) {
         self.aht_coupling_fill = fill;
+    }
+
+    /// Keeps [`Decoded::seams`] of the frames fed from now on.
+    pub(crate) fn keep_seams(&mut self) {
+        self.seams = true;
     }
 
     /// How to handle an E-AC-3 checksum failure in the frames fed from now on.
@@ -637,6 +658,7 @@ impl Decoder {
         // What the transform makes of the blocks of a frame, and what a
         // frame nobody listens to is counted as.
         let samples = frame.blocks.len() * N;
+        let mut seams = Vec::new();
         let pcm = if self.opts.samples {
             if frame.blocks.iter().any(|b| b.ecpl.is_some()) {
                 self.synthesize_ecpl(&mut frame.blocks, next);
@@ -657,8 +679,18 @@ impl Decoder {
                 }
                 for (ch, pcm_ch) in pcm.iter_mut().enumerate() {
                     let blksw = if ch < nf { block.blksw[ch] } else { false };
-                    self.imdct
-                        .process(&block.coeffs[ch], blksw, &mut self.delay[ch], &mut out);
+                    if self.seams && pcm_ch.is_empty() {
+                        let mut x = [0.0; 2 * N];
+                        self.imdct.windowed(&block.coeffs[ch], blksw, &mut x);
+                        seams.push(Seam {
+                            before: self.delay[ch].map(|v| (2.0 * v) as f32),
+                            own: std::array::from_fn(|n| (2.0 * x[n]) as f32),
+                        });
+                        Imdct::overlap(&x, &mut self.delay[ch], &mut out);
+                    } else {
+                        self.imdct
+                            .process(&block.coeffs[ch], blksw, &mut self.delay[ch], &mut out);
+                    }
                     pcm_ch.extend(out.iter().map(|&v| v as f32));
                 }
             }
@@ -691,6 +723,7 @@ impl Decoder {
             crc_concealed: matches!(concealed, Some(Concealment::Crc | Concealment::Header)),
             header_lost: concealed == Some(Concealment::Header),
             breaches: std::mem::take(&mut frame.breaches),
+            seams,
         };
         let transproc: &[Option<crate::frame::Transient>] = if self.opts.tpnp {
             &frame.transproc

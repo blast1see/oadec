@@ -157,6 +157,14 @@ oadec_diag::catalog! {
         summary: "a frame group whose channels are not the channels the programme began with",
         provenance: [measured(MATRIX)],
     },
+    /// The sampling frequency of the programme changed.
+    ProgramRateChange {
+        id: "program.rate_change",
+        severity: Error,
+        legacy: None,
+        summary: "a frame group whose sampling frequency is not that of the group before it, said by an independent frame that is sound: no output of one rate holds both, so a decode ends there or begins a new part",
+        provenance: [measured("docs/eac3.md")],
+    },
     /// Two frames of one substream in one group.
     ProgramDuplicateFrame {
         id: "program.duplicate_frame",
@@ -242,8 +250,8 @@ oadec_diag::catalog! {
         id: "oamd.reserved_value",
         severity: Warning,
         legacy: None,
-        summary: "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence; trim_surround and trim_height 0 to 3 as no trim, global_trim_mode 3, object_div_code 0 and zone_constraints_idx 6 and 7 marked",
-        provenance: [spec(TS_103_420, "5.5.11, table 17; 5.5.14, table 40; tables 20, 33, 36, 37, 42")],
+        summary: "an Object Audio Metadata payload codes a value the standard reserves and is read on: object_size_idx 3 as no size, object_div_mode 3 as no divergence; trim_surround and trim_height 0 to 3 as no trim, global_trim_mode 3, object_div_code 0 and zone_constraints_idx 6 and 7 marked; position code 63, past the last value, as the wall",
+        provenance: [spec(TS_103_420, "5.5.11, table 17; 5.5.14, table 40; tables 20, 33, 36, 37, 42; 5.6.1.1.8, 5.6.1.1.9")],
     },
     /// An Object Audio Metadata element of a reserved id (round 7).
     OamdUnknownElement {
@@ -380,6 +388,38 @@ oadec_diag::catalog! {
         legacy: None,
         summary: "a JOC payload whose sequence counter is neither 0 nor the one after the counter of the payload before it: frames are missing, repeated or out of order",
         provenance: [spec(TS_103_420, "6.3.3.3"), measured(CENSUS)],
+    },
+    /// A frame that should carry a JOC payload and does not.
+    JocMissingPayload {
+        id: "joc.missing_payload",
+        severity: Error,
+        legacy: None,
+        summary: "a syncframe of an object programme with an EMDF container and no JOC payload in it, where the stream has not ended its objects: the matrices of the frame before are held in its place",
+        provenance: [spec(TS_103_420, "8.2, Table 55")],
+    },
+    /// The objects end or begin inside the stream, or are laid out anew.
+    JocProgramChange {
+        id: "joc.program_change",
+        severity: Error,
+        legacy: None,
+        summary: "the JOC objects end or begin inside the stream, or the downmix configuration, the channels or the number of objects of the payloads change: a file of objects ends there, and a render plays the channels where the objects end; a decode of the channels keeps its verdict",
+        provenance: [spec(TS_103_420, "6.3.2, 8.3")],
+    },
+    /// JOC in a stream that does not declare it.
+    JocUndeclared {
+        id: "joc.undeclared",
+        severity: Error,
+        legacy: None,
+        summary: "a JOC payload in a syncframe whose addbsi does not declare the JOC extension: a player that goes by the declaration plays the channels alone; a decode keeps its verdict",
+        provenance: [spec(TS_103_420, "8.3.1, 8.3.2.1")],
+    },
+    /// A second container that does not open.
+    EmdfBrokenContainer {
+        id: "emdf.broken_container",
+        severity: Error,
+        legacy: None,
+        summary: "a place in the skip fields where a container stands and does not open, beside one that does: whatever it carried is lost",
+        provenance: [spec(TS_102_366, "H.2.1.1, H.2.2.1")],
     },
     /// An exponent strategy of reuse with nothing to reuse (round 10).
     AudblkExponentReuse {
@@ -552,7 +592,9 @@ impl RuleId {
     /// A frame that ends inside its own tail decodes to audio three decoders
     /// agree on; a payload configuration outside the table and a complexity
     /// index that disagrees with the object total change neither the audio
-    /// nor the metadata. `verify` counts them and exits 7, and a decode of
+    /// nor the metadata; nor does JOC that no `addbsi` declares, and where the
+    /// objects of a programme end or change, an output of them says so itself.
+    /// `verify` counts them and exits 7, and a decode of
     /// the same stream keeps its verdict (`docs/exit-codes.md`). A rule that
     /// fails no stream by default is no fault of a delivery either, and nor
     /// is a disc format the run asked the stream to fit.
@@ -564,6 +606,8 @@ impl RuleId {
                 | Self::SubstreamTailOverrun
                 | Self::EmdfPayloadConfig
                 | Self::BsiComplexityIndex
+                | Self::JocProgramChange
+                | Self::JocUndeclared
                 | Self::DiscBdPrimary
                 | Self::DiscBdSecondary
                 | Self::ProfileAtsc
@@ -629,13 +673,15 @@ mod tests {
                 None => named_first.push(rule.info().id),
             }
         }
-        // the ones that came with their names: what an Object Audio Metadata
+        // the ones that came with their names: a sampling frequency that
+        // changes (round 19), what an Object Audio Metadata
         // payload is read on past, what a container declares of its
         // protection, what round 7 holds a container's syntax to, and the
         // sequence counter of the JOC payloads
         assert_eq!(
             named_first,
             [
+                "program.rate_change",
                 "oamd.version",
                 "oamd.reserved_value",
                 "oamd.unknown_element",
@@ -652,6 +698,10 @@ mod tests {
                 "emdf.protection_truncated",
                 "joc.sequence_restart",
                 "joc.sequence_gap",
+                "joc.missing_payload",
+                "joc.program_change",
+                "joc.undeclared",
+                "emdf.broken_container",
                 "audblk.exponent_reuse",
                 "audblk.parameter_reuse",
                 "audblk.reuse_after_change",
@@ -711,9 +761,14 @@ mod tests {
     /// `--require-disc bd` (`disc.bd_primary`). Round 11 adds three more of
     /// that kind, each asked for by `--require-profile`: Blu-ray Disc's
     /// secondary audio, an ATSC access unit and a CMAF track.
+    ///
+    /// Round 19 adds a sampling frequency that changes in the middle of the
+    /// stream (`program.rate_change`), an error as a change of its channels
+    /// (`program.layout_change`) is.
     #[test]
     fn a_rule_that_came_with_its_name_is_information() {
-        const EXCEPTIONS: [(&str, Severity); 23] = [
+        const EXCEPTIONS: [(&str, Severity); 28] = [
+            ("program.rate_change", Severity::Error),
             ("oamd.version", Severity::Warning),
             ("oamd.reserved_value", Severity::Warning),
             ("oamd.unknown_element", Severity::Warning),
@@ -721,6 +776,10 @@ mod tests {
             ("oamd.padding", Severity::Warning),
             ("emdf.duration_groups", Severity::Warning),
             ("emdf.protection_truncated", Severity::Error),
+            ("joc.missing_payload", Severity::Error),
+            ("joc.program_change", Severity::Error),
+            ("joc.undeclared", Severity::Error),
+            ("emdf.broken_container", Severity::Error),
             ("audblk.exponent_reuse", Severity::Warning),
             ("audblk.parameter_reuse", Severity::Warning),
             ("audblk.reuse_after_change", Severity::Warning),
@@ -754,6 +813,7 @@ mod tests {
         assert_eq!(
             excepted,
             [
+                "program.rate_change",
                 "oamd.version",
                 "oamd.reserved_value",
                 "oamd.unknown_element",
@@ -761,6 +821,10 @@ mod tests {
                 "oamd.padding",
                 "emdf.duration_groups",
                 "emdf.protection_truncated",
+                "joc.missing_payload",
+                "joc.program_change",
+                "joc.undeclared",
+                "emdf.broken_container",
                 "audblk.exponent_reuse",
                 "audblk.parameter_reuse",
                 "audblk.reuse_after_change",
@@ -778,7 +842,7 @@ mod tests {
                 "profile.atsc",
                 "profile.cmaf",
             ],
-            "the exceptions are these twenty-three, and all are in the catalog"
+            "the exceptions are these twenty-eight, and all are in the catalog"
         );
     }
 
@@ -830,6 +894,8 @@ mod tests {
                 "emdf.payload_unparsed",
                 "joc.sequence_restart",
                 "joc.sequence_gap",
+                "joc.program_change",
+                "joc.undeclared",
                 "audblk.exponent_reuse",
                 "audblk.parameter_reuse",
                 "audblk.reuse_after_change",

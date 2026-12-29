@@ -7,11 +7,15 @@ use std::{
 
 use oadec_emdf::{PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_engine::{
-    api::{ObjectOptions, Source, decode_objects},
+    api::{ObjectOptions, Source, VerifyOptions, decode_objects, verify},
     object_stream::{
         CarrierCrc, ObjectCodec, ObjectConfig, ObjectEnd, ObjectError, ObjectEvent, ObjectFinding,
         ObjectSink, ObjectStopReason, ObjectStreamOptions, OnCrcError, SinkResult,
         decode_object_reader,
+    },
+    stream::{
+        LayoutChange, PcmFrame, SinkResult as SinkOf, StreamDecoder, StreamEvent, StreamOptions,
+        StreamSink,
     },
 };
 use oadec_spatial::Timeline;
@@ -24,7 +28,10 @@ use oadec_synth::{
     },
 };
 
-use support::carrier::{self, FIXTURE_71, FIXTURE_512};
+use support::{
+    carrier::{self, FIXTURE_71, FIXTURE_512},
+    joc_writer::{PayloadSpec, Quant, write_joc},
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Capture {
@@ -95,6 +102,14 @@ impl Read for Cut<'_> {
 }
 
 fn read(bytes: &[u8], chunks: &[usize]) -> (ObjectEnd, Capture) {
+    read_with(bytes, chunks, &ObjectStreamOptions::default())
+}
+
+fn read_with(
+    bytes: &[u8],
+    chunks: &[usize],
+    options: &ObjectStreamOptions,
+) -> (ObjectEnd, Capture) {
     let mut out = Capture::default();
     let reader = Cut {
         bytes,
@@ -102,7 +117,7 @@ fn read(bytes: &[u8], chunks: &[usize]) -> (ObjectEnd, Capture) {
         index: 0,
     };
     let reader = io::BufReader::with_capacity(4 << 20, reader);
-    let end = decode_object_reader(reader, &ObjectStreamOptions::default(), &mut out).unwrap();
+    let end = decode_object_reader(reader, options, &mut out).unwrap();
     (end, out)
 }
 
@@ -432,6 +447,31 @@ fn joc_bytes_behind_a_group_are_told_apart_from_its_lost_core() {
             .collect()
     };
     let (cores, carriers) = (of(&cores, 0), of(&carriers, 1));
+    // with the group before the lost core gone, that is a gap of its own
+    let mut bytes = Vec::new();
+    let mut lost = 0;
+    for (i, (core, carrier)) in cores.iter().zip(&carriers).enumerate() {
+        if i == 10 {
+            lost = bytes.len();
+        }
+        if i != 9 {
+            bytes.extend(core);
+            bytes.extend(carrier);
+        }
+    }
+    bytes[lost + 2] |= 0xC0;
+    let (_, out) = read(&bytes, &[4 << 20]);
+    let gaps = out.events.iter().filter(|e| e.starts_with("Finding(Gap"));
+    let gaps: Vec<_> = gaps.collect();
+    let ends = [
+        format!("bytes: {}, samples: None }})", cores[10].len()),
+        "bytes: 0, samples: Some(1536) })".to_string(),
+    ];
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    for (gap, end) in gaps.iter().zip(ends) {
+        assert!(gap.contains(&format!("offset: {lost}, {end}")), "{gaps:?}");
+    }
+
     let mut bytes = Vec::new();
     let mut at = Vec::new();
     for (i, (core, carrier)) in cores.iter().zip(&carriers).enumerate() {
@@ -486,6 +526,103 @@ fn joc_missing_dependents_hold_the_matrices_and_continue() {
         assert!(out.events.iter().any(|e| e == &format!(
             "Finding(Damaged {{ unit: {group}, count: 1, reason: \"E-AC-3 group did not carry the active channel layout\" }})"
         )));
+    }
+}
+
+/// A dependent frame that would not decode is in no group: it is said beside
+/// the group it belonged to, and the metadata carrier it was does not pass
+/// for sound where its checksum failed.
+#[test]
+fn joc_names_a_dependent_frame_that_would_not_decode() {
+    let says = "count: 1, reason: \"E-AC-3 dependent frame could not be decoded\"";
+    let clean = carrier::fixture(FIXTURE_512);
+    let (at, header) = carrier::groups(&clean).unwrap()[3][1].clone();
+    for (policy, crc_holds, status) in [
+        (OnCrcError::Decode, false, CarrierCrc::Failed),
+        (OnCrcError::Decode, true, CarrierCrc::Valid),
+        (OnCrcError::Conceal, false, CarrierCrc::Concealed),
+        (OnCrcError::Conceal, true, CarrierCrc::Valid),
+    ] {
+        let label = format!("{policy:?} {crc_holds}");
+        let mut bytes = clean.clone();
+        let frame = &mut bytes[at..at + header.frame_bytes];
+        frame[header.frame_bytes / 4..header.frame_bytes - 2].fill(0xFF);
+        if crc_holds {
+            oadec_eac3::repair::fix_crcs(frame).unwrap();
+        }
+        let mut options = ObjectStreamOptions::default();
+        options.on_crc_error = Some(policy);
+        let mut out = Capture::default();
+        decode_object_reader(&bytes[..], &options, &mut out).unwrap();
+        let named: Vec<_> = out.events.iter().filter(|e| e.contains(says)).collect();
+        // a withheld frame was not asked to decode
+        if status == CarrierCrc::Concealed {
+            assert!(named.is_empty(), "{label}: {named:?}");
+        } else {
+            assert_eq!(named.len(), 1, "{label}: {:?}", out.events);
+            assert!(
+                named[0].contains("Damaged { unit: 3,"),
+                "{label}: {named:?}"
+            );
+        }
+        for &(unit, told) in &out.groups {
+            let expected = if unit == 3 { status } else { CarrierCrc::Valid };
+            assert_eq!(told, expected, "{label}: group {unit}");
+        }
+    }
+}
+
+/// The core of a group whose carrier would not decode is not the carrier: its
+/// own damage is said beside, and does not pass for the carrier's.
+#[test]
+fn joc_names_the_damage_of_a_core_beside_a_carrier_that_would_not_decode() {
+    let clean = carrier::fixture(FIXTURE_512);
+    let scene = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    // the same dependent frames behind cores of E-AC-3 without metadata
+    let scene = carrier::with_containers(&scene, |_| Some(carrier::emdf_container(&[]))).unwrap();
+    let cores = carrier::groups(&scene).unwrap();
+    let mut enhanced = Vec::new();
+    for (group, core) in carrier::groups(&clean).unwrap().iter().zip(&cores) {
+        for (bytes, (at, header)) in [(&scene, &core[0]), (&clean, &group[1])] {
+            enhanced.extend_from_slice(&bytes[*at..*at + header.frame_bytes]);
+        }
+    }
+    for (label, stream, policy, sound_crc) in [
+        ("AC-3 core", &clean, OnCrcError::Decode, false),
+        ("E-AC-3 core", &enhanced, OnCrcError::Decode, false),
+        ("E-AC-3 core", &enhanced, OnCrcError::Conceal, false),
+        ("E-AC-3 core", &enhanced, OnCrcError::Conceal, true),
+    ] {
+        let label = format!("{label} {policy:?} {sound_crc}");
+        let groups = carrier::groups(stream).unwrap();
+        let mut bytes = stream.clone();
+        let (at, header) = groups[3][0].clone();
+        if sound_crc {
+            let frame = &mut bytes[at..at + header.frame_bytes];
+            frame[header.frame_bytes / 4..header.frame_bytes - 2].fill(0xFF);
+            oadec_eac3::repair::fix_crcs(frame).unwrap();
+        } else {
+            bytes[at + header.frame_bytes - 1] ^= 1;
+        }
+        let (at, header) = groups[3][1].clone();
+        let frame = &mut bytes[at..at + header.frame_bytes];
+        frame[header.frame_bytes / 4..header.frame_bytes - 2].fill(0xFF);
+        oadec_eac3::repair::fix_crcs(frame).unwrap();
+        let mut options = ObjectStreamOptions::default();
+        options.on_crc_error = Some(policy);
+        let mut out = Capture::default();
+        decode_object_reader(&bytes[..], &options, &mut out).unwrap();
+        let said = |reason: &str| {
+            let event = format!("Finding(Damaged {{ unit: 3, count: 1, reason: \"{reason}\" }})");
+            out.events.iter().filter(|e| **e == event).count()
+        };
+        let events = out.events.iter().filter(|e| e.contains("unit: 3,"));
+        let events: Vec<_> = events.collect();
+        assert_eq!(said("damaged E-AC-3 substream"), 1, "{label}: {events:?}");
+        let undecoded = "E-AC-3 dependent frame could not be decoded";
+        assert_eq!(said(undecoded), 1, "{label}");
+        assert_eq!(said("E-AC-3 carrier concealed"), 0, "{label}");
+        assert_eq!(out.groups[3], (3, CarrierCrc::Valid), "{label}");
     }
 }
 
@@ -596,6 +733,253 @@ fn joc_flushes_the_old_configuration_before_stopping() {
     assert_eq!(stats.samples, 3 * 1536 - 256);
     assert!(*out.blocks.last().unwrap() < 1536);
     assert!(out.payloads.iter().all(|p| p.0 < 3));
+}
+
+/// A frame carries one JOC payload (TS 103 420, table 55). Where it carries
+/// two, the objects are those of the first, as `emdf.payload_frequency` says.
+#[test]
+fn the_first_of_two_joc_payloads_makes_the_objects() {
+    let bytes = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let own = carrier::joc_payloads(&bytes)[0].clone().unwrap();
+    let own = oadec_emdf::joc::JocHeader::parse(&own).unwrap();
+    // payloads small enough for a frame to carry two: one gain in one band
+    let of_gain = |gain: f64, g: usize| {
+        let row = |k: usize| {
+            let input = |ch| {
+                if ch == k % own.num_channels {
+                    gain
+                } else {
+                    0.0
+                }
+            };
+            (0..own.num_channels).map(input).collect()
+        };
+        let gains: Vec<Vec<f64>> = (0..own.num_objects).map(row).collect();
+        write_joc(&PayloadSpec::dense_static(
+            own.dmx_config,
+            &gains,
+            Quant::Coarse,
+            0,
+            g as u16,
+        ))
+    };
+    let oamd = payload(own.num_objects);
+    let with = |of: &dyn Fn(usize) -> Vec<Vec<u8>>| {
+        carrier::with_containers(&bytes, |g| {
+            let of = of(g);
+            let mut all = vec![(PAYLOAD_ID_OAMD, &oamd[..])];
+            all.extend(of.iter().map(|p| (PAYLOAD_ID_JOC, &p[..])));
+            Some(carrier::emdf_container(&all))
+        })
+        .unwrap()
+    };
+    let (plain, louder) = (|g| of_gain(0.5, g), |g| of_gain(1.0, g));
+    let (a, b) = (with(&|g| vec![plain(g)]), with(&|g| vec![louder(g)]));
+    let (ab, ba) = (
+        with(&|g| vec![plain(g), louder(g)]),
+        with(&|g| vec![louder(g), plain(g)]),
+    );
+    // the second one reserved in one frame: every way to read the stream uses
+    // the first and calls the other a fault
+    let reserved = with(&|g| {
+        let mut second = louder(g);
+        if g == 3 {
+            // joc_ext_config_idx, the three bits from the tenth
+            second[1] = second[1] & !0x70 | 5 << 4;
+        }
+        vec![plain(g), second]
+    });
+    for (bytes, clean) in [(&ab, true), (&reserved, false)] {
+        let source = || Source::memory("two", bytes.clone());
+        let verified = verify(&source(), &VerifyOptions::default()).unwrap();
+        let mut reserved = 0;
+        verified.visit_diagnostics(|rule, _, _| {
+            reserved += u64::from(rule == "joc.reserved_ext_config");
+        });
+        assert_eq!(reserved, u64::from(!clean));
+        let (end, _) = read(bytes, &[4096]);
+        let ObjectEnd::Complete(stats) = end else {
+            panic!("{end:?}")
+        };
+        assert_eq!(stats.errors, u64::from(!clean));
+        let dir = std::env::temp_dir().join(format!("two-joc-{clean}-{}", std::process::id()));
+        let written = decode_objects(
+            &source(),
+            &dir.join("two"),
+            &ObjectOptions::default(),
+            &mut io::sink(),
+        )
+        .unwrap();
+        let findings = written.findings().unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(findings.is_clean(), clean, "{findings:?}");
+        assert_eq!(
+            findings.first(),
+            (!clean).then_some(
+                "frame 3: joc_ext_config_idx 5 is reserved; the first JOC payload of the frame \
+                 is used"
+            )
+        );
+    }
+    let [a, b, ab, ba, reserved] =
+        [a, b, ab, ba, reserved].map(|bytes| read(&bytes, &[4096]).1.pcm);
+    assert!(!a.is_empty() && a != b);
+    assert!(ab == a && ba == b && reserved == a);
+}
+
+/// The object stream of a JOC programme whose sampling frequency changes ends
+/// there, with what the frames before the change alone give. The change is
+/// said by a frame whose checksum holds: a damaged one that says another rate
+/// ends nothing.
+#[test]
+fn joc_ends_where_the_sampling_frequency_changes() {
+    let whole = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let groups = carrier::groups(&whole).unwrap();
+    let half = groups.len() / 2;
+    let start = groups[half][0].0;
+    let saying_44100 = |frames: &[Vec<(usize, oadec_eac3::FrameHeader)>], sound: bool| {
+        let mut bytes = whole.clone();
+        for (at, header) in frames.iter().flatten() {
+            let frame = &mut bytes[*at..at + header.frame_bytes];
+            frame[4] |= 0x40;
+            if sound {
+                oadec_eac3::repair::fix_crcs(frame).unwrap();
+            }
+        }
+        bytes
+    };
+    let ObjectEnd::Complete(before) = read(&whole[..start], &[4096]).0 else {
+        panic!("the first half ends")
+    };
+    let (_, want) = read(&whole[..start], &[4096]);
+    let (end, out) = read(&saying_44100(&groups[half..], true), &[4096]);
+    let ObjectEnd::Stopped { stats, change } = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(change.reason, ObjectStopReason::SampleRate);
+    assert_eq!(change.unit, half as u64);
+    assert_eq!(stats.samples, before.samples);
+    assert!(out.pcm == want.pcm);
+    assert_eq!(out.payloads, want.payloads);
+
+    let sound = read(&whole, &[4096]).1;
+    let (end, out) = read(&saying_44100(&groups[half..=half], false), &[4096]);
+    assert!(matches!(end, ObjectEnd::Complete(_)), "{end:?}");
+    assert_eq!(out.pcm.len(), sound.pcm.len());
+
+    // a first frame that is decoded although it is damaged opens the stream
+    // at its rate, and what follows at another is not of it
+    let mut options = ObjectStreamOptions::default();
+    options.on_crc_error = Some(OnCrcError::Decode);
+    let mut bytes = saying_44100(&groups[1..], true);
+    let second = groups[1][0].0;
+    bytes[second - 1] ^= 1;
+    let (_, want) = read_with(&bytes[..second], &[4096], &options);
+    for chunks in [&[4096][..], &[17]] {
+        let (end, out) = read_with(&bytes, chunks, &options);
+        let ObjectEnd::Stopped { change, .. } = end else {
+            panic!("{end:?}")
+        };
+        assert_eq!(change.reason, ObjectStopReason::SampleRate);
+        assert_eq!((change.unit, change.offset), (1, second as u64));
+        assert!(!out.pcm.is_empty() && out.pcm == want.pcm);
+    }
+}
+
+/// The objects as samples in memory end at the change too.
+#[test]
+fn joc_pcm_ends_where_the_sampling_frequency_changes() {
+    use oadec_engine::{damf::Options, eac3_objects::joc_pcm};
+    let whole = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let groups = carrier::groups(&whole).unwrap();
+    let start = groups[groups.len() / 2][0].0;
+    let mut bytes = whole.clone();
+    for (at, header) in groups[groups.len() / 2..].iter().flatten() {
+        let frame = &mut bytes[*at..at + header.frame_bytes];
+        frame[4] |= 0x40;
+        oadec_eac3::repair::fix_crcs(frame).unwrap();
+    }
+    let of = |bytes: Vec<u8>| {
+        joc_pcm(&Source::memory("rate", bytes), &Options::default()).expect("the objects decode")
+    };
+    let (got, want) = (of(bytes.clone()), of(whole[..start].to_vec()));
+    assert_eq!(got.rate, 48_000);
+    assert!(got.objects == want.objects && got.core == want.core);
+
+    // and behind a first frame decoded although it is damaged
+    for (at, header) in groups[1..groups.len() / 2].iter().flatten() {
+        let frame = &mut bytes[*at..at + header.frame_bytes];
+        frame[4] |= 0x40;
+        oadec_eac3::repair::fix_crcs(frame).unwrap();
+    }
+    let second = groups[1][0].0;
+    bytes[second - 1] ^= 1;
+    let mut options = Options::default();
+    options.joc.on_crc_error = Some(OnCrcError::Decode);
+    let of = |bytes: &[u8]| {
+        joc_pcm(&Source::memory("rate", bytes.to_vec()), &options).expect("the objects decode")
+    };
+    let (got, want) = (of(&bytes), of(&bytes[..second]));
+    assert_eq!(got.rate, 48_000);
+    assert!(got.objects == want.objects && got.core == want.core);
+}
+
+/// The channels pushed in pieces of any size: under every policy the output
+/// has one sampling frequency, or a new one it is told of, whichever frame
+/// says it, a sound one or the first.
+#[test]
+fn pushed_in_pieces_a_stream_ends_where_the_sampling_frequency_changes() {
+    #[derive(Default)]
+    struct Parts(Vec<(u32, Vec<u8>)>);
+    impl StreamSink for Parts {
+        fn event(&mut self, event: &StreamEvent) -> SinkOf {
+            match event {
+                StreamEvent::Opened { rate, .. }
+                | StreamEvent::ConfigChange {
+                    new: Some(_),
+                    new_rate: Some(rate),
+                    ..
+                } => self.0.push((*rate, Vec::new())),
+                _ => {}
+            }
+            Ok(())
+        }
+        fn pcm(&mut self, frame: PcmFrame<'_>) -> SinkOf {
+            let part = self.0.last_mut().expect("opened");
+            part.1.extend_from_slice(frame.bytes);
+            Ok(())
+        }
+    }
+    let decode = |bytes: &[u8], piece: usize, policy: LayoutChange| {
+        let mut options = StreamOptions::new("pushed");
+        options.pcm.on_crc_error = Some(OnCrcError::Decode);
+        options.on_layout_change = Some(policy);
+        let mut decoder = StreamDecoder::new(options);
+        let mut parts = Parts::default();
+        for piece in bytes.chunks(piece) {
+            decoder.push(piece, &mut parts).unwrap();
+        }
+        decoder.finish(&mut parts).unwrap();
+        parts.0
+    };
+    let fixture =
+        |rate: u32| carrier::fixture(&format!("../oadec-eac3/tests/fixtures/eac3-20-{rate}.ec3"));
+    let (a, b) = (fixture(48_000), fixture(32_000));
+    let second = carrier::groups(&a).unwrap()[1][0].0;
+    let mut first = a[..second].to_vec();
+    *first.last_mut().unwrap() ^= 1;
+    for before in [&a, &first] {
+        let stream = [&before[..], &b].concat();
+        let [one, two] = [before, &b].map(|s| decode(s, 4096, LayoutChange::Stop).remove(0));
+        assert_eq!((one.0, two.0), (48_000, 32_000));
+        for piece in [17, 1000, stream.len()] {
+            for policy in [LayoutChange::Stop, LayoutChange::Fixed] {
+                assert!(decode(&stream, piece, policy) == [one.clone()], "{piece}");
+            }
+            let split = decode(&stream, piece, LayoutChange::Split);
+            assert!(split == [one.clone(), two.clone()], "{piece}");
+        }
+    }
 }
 
 #[test]

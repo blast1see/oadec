@@ -12,7 +12,6 @@
 
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
-use std::path::Path;
 
 /// Bytes per sample of the DAMF audio.
 pub const BYTES_PER_SAMPLE: u64 = 3;
@@ -82,15 +81,6 @@ pub struct CafWriter {
 }
 
 impl CafWriter {
-    /// Creates the audio file of a DAMF set and writes its header.
-    pub fn create(path: &Path, sample_rate: u32, channels: usize) -> io::Result<Self> {
-        let file = crate::create_file(path)?;
-        Self::start(
-            BufWriter::with_capacity(4 << 20, file),
-            &CafFormat::damf(sample_rate, channels as u32),
-        )
-    }
-
     /// Writes the header of a file of `format` to `out`, a file at its start.
     pub fn start(mut out: BufWriter<File>, format: &CafFormat) -> io::Result<Self> {
         out.write_all(b"caff")?;
@@ -202,7 +192,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oadec-caf-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.caf");
-        let mut w = CafWriter::create(&path, 48000, 2).unwrap();
+        let out = BufWriter::new(File::create(&path).unwrap());
+        let mut w = CafWriter::start(out, &CafFormat::damf(48000, 2)).unwrap();
         w.write_samples(&[1, -1, 0x7F_FFFF, -0x80_0000, 0x100_0000, 5])
             .unwrap();
         assert_eq!(w.finish().unwrap(), 3);

@@ -55,18 +55,19 @@ use oadec_eac3::FrameInput;
 use oadec_truehd::{Extractor, Unit};
 
 use crate::api::{
-    CORE_DECODE_IS_AC3, DECORRELATE_IS_AC3_SAMPLES, KEEP_DUPLICATES_IS_TRUEHD, ON_ERROR_IS_TRUEHD,
-    OnError, PRESENTATION_IS_TRUEHD, PROGRAMME_IS_AC3, PcmOptions, START_IS_TRUEHD_SAMPLES,
-    THREADS_ARE_TRUEHD,
+    CORE_DECODE_IS_AC3, DECORRELATE_IS_AC3_SAMPLES, DROP_DELAY_IS_AC3_SAMPLES,
+    KEEP_DUPLICATES_IS_TRUEHD, ON_ERROR_IS_TRUEHD, OnError, PRESENTATION_IS_TRUEHD,
+    PROGRAMME_IS_AC3, PcmOptions, START_IS_TRUEHD_SAMPLES, THREADS_NOTHING_TO_DO,
 };
 use crate::calls::{Format, refusal};
 use crate::decode::{self, ConfigStop, Delivery, Taken, WavSample, WavSpec};
-use crate::eac3::{self, Split, Splitter, Walk};
+use crate::eac3::{self, RateStop, Split, Splitter, Walk};
 use crate::input::PassSummary;
 use crate::integrity::{Findings, Verdict};
 use crate::scan::Scan;
 use crate::source::{Walking, Watcher};
 use crate::threads::{Handed, Sections};
+use crate::vouch::{Ear, Lookout};
 
 /// How many bytes [`decode_reader`] reads at a time, and the size of one
 /// piece in its queue.
@@ -119,6 +120,8 @@ pub enum LayoutChange {
     /// it: an E-AC-3 programme writes silence in the channels a frame group
     /// does not carry, as a decode to a file always has. A TrueHD stream has
     /// no such layout and refuses it. The change is still a fault (exit 7).
+    /// No output holds two sampling frequencies, so that at a change of it an
+    /// AC-3 family stream ends as under `Stop`.
     Fixed,
     /// The samples go on in the layout the stream changed to, and the sink
     /// is told so by [`StreamEvent::ConfigChange`] with the new layout, so
@@ -291,6 +294,9 @@ pub enum StreamEvent {
         /// The WAVE speaker bit of each channel after it, as
         /// [`StreamEvent::Opened`] has them; empty where `new` is `None`.
         new_masks: Vec<u32>,
+        /// The samples left out of the output here, where the decoder begins
+        /// anew with its delay ([`PcmOptions::drop_decoder_delay`]).
+        dropped_delay: u64,
     },
     /// Something found wrong.
     Finding(Finding),
@@ -306,7 +312,8 @@ pub struct PcmFrame<'a> {
     /// The unit they were decoded from, counted from 0.
     pub unit: u64,
     /// Every channel of every sample in turn, little-endian: the bytes a
-    /// headerless file of the decode holds.
+    /// headerless file of the decode holds. Empty where every sample of the
+    /// unit was left out ([`PcmOptions::drop_decoder_delay`]).
     pub bytes: &'a [u8],
 }
 
@@ -391,9 +398,16 @@ enum Told {
     },
     Ac3 {
         report: Box<eac3::Report>,
-        /// The frame group and the byte the output ended at.
-        stopped: Option<(u64, u64)>,
+        stopped: Option<Ended>,
     },
+}
+
+/// Where the output of an AC-3 family stream ended before the stream did.
+#[derive(Debug, Clone, Copy)]
+enum Ended {
+    /// The channels changed at a frame group, at a byte.
+    Channels(u64, u64),
+    Rate(RateStop),
 }
 
 impl StreamEnd {
@@ -426,6 +440,16 @@ impl StreamEnd {
         match &self.told {
             Told::Ac3 { report, .. } => report.decorrelation(),
             Told::TrueHd { .. } => None,
+        }
+    }
+
+    /// The samples of the decoder's delay left out of an AC-3 family output,
+    /// per channel; 0 where none were.
+    #[must_use]
+    pub fn dropped_delay(&self) -> u64 {
+        match &self.told {
+            Told::Ac3 { report, .. } => report.dropped_delay(),
+            Told::TrueHd { .. } => 0,
         }
     }
 
@@ -467,13 +491,15 @@ impl StreamEnd {
                 decode::print_summary(summary, *elapsed, err)
             }
             Told::Ac3 { report, stopped } => {
-                if let Some((group, offset)) = stopped {
-                    writeln!(
+                match stopped {
+                    Some(Ended::Channels(group, offset)) => writeln!(
                         err,
                         "stopped at frame group {group} (byte {offset}): the channels of the \
                          programme changed; {} samples written",
                         self.samples
-                    )?;
+                    )?,
+                    Some(Ended::Rate(stop)) => stop.print(self.samples, err)?,
+                    None => {}
                 }
                 report.print(false, out, err)
             }
@@ -682,7 +708,7 @@ impl StreamDecoder {
             return Ok(());
         }
         let head = std::mem::take(&mut self.head);
-        let codec = self.codec.insert(self.begin(&head[..LOOK_AHEAD])?);
+        let codec = self.codec.insert(self.begin(&head[..LOOK_AHEAD], sink)?);
         feed(codec, &head, &mut self.walking, sink)
     }
 
@@ -714,7 +740,7 @@ impl StreamDecoder {
             Some(codec) => codec,
             None => {
                 let head = std::mem::take(&mut self.head);
-                let mut codec = self.begin(&head)?;
+                let mut codec = self.begin(&head, sink)?;
                 feed(&mut codec, &head, &mut self.walking, sink)?;
                 codec
             }
@@ -740,7 +766,9 @@ impl StreamDecoder {
     /// `verify` is waited for. A caller that is about to wait for more of the
     /// stream says it, so that what was decoded is out before then;
     /// [`decode_reader`] does. Nothing else waits for it: what is told is
-    /// the same whether it is said or not.
+    /// the same whether it is said or not, and the units of a stretch that
+    /// waits for its restart header (`docs/truehd.md`, *After a loss*) go on
+    /// waiting.
     ///
     /// # Errors
     /// What the sink gives, and when a call before this one ended with an
@@ -774,8 +802,11 @@ impl StreamDecoder {
     /// Tells the codec apart by the first bytes of the stream, and refuses
     /// what the options ask that does not apply to it, in the words a decode
     /// of a file refuses it in.
-    fn begin(&self, head: &[u8]) -> Result<Codec> {
+    fn begin(&self, head: &[u8], sink: &mut dyn EverySink) -> Result<Codec> {
         let pcm = &self.options.pcm;
+        if pcm.fills_and_shifts() {
+            return Err(refusal(crate::api::FILL_KEEPS_THE_TIME));
+        }
         Ok(if eac3::is_eac3_head(head) {
             if self.every == Some(Every::Presentations) {
                 return Err(refusal(PRESENTATION_IS_TRUEHD));
@@ -783,17 +814,21 @@ impl StreamDecoder {
             if pcm.on_error.is_some() {
                 return Err(refusal(ON_ERROR_IS_TRUEHD));
             }
+            if pcm.on_burst.is_some() {
+                return Err(refusal(crate::api::ON_BURST_IS_TRUEHD));
+            }
             if pcm.start.is_some() {
                 return Err(refusal(START_IS_TRUEHD_SAMPLES));
             }
             if pcm.keep_duplicates {
                 return Err(refusal(KEEP_DUPLICATES_IS_TRUEHD));
             }
-            if pcm.threads.is_some() {
-                return Err(refusal(THREADS_ARE_TRUEHD));
-            }
             if pcm.presentation.is_some() {
                 return Err(refusal(PRESENTATION_IS_TRUEHD));
+            }
+            if pcm.threads.is_some() && self.every.is_none() {
+                let said = StreamEvent::Remark(THREADS_NOTHING_TO_DO.to_string());
+                sink.event(pcm.programme.unwrap_or(0), &said)?;
             }
             Codec::Ac3(Box::new(Ac3::new(
                 &self.options,
@@ -814,6 +849,9 @@ impl StreamDecoder {
             }
             if pcm.decorrelate {
                 return Err(refusal(DECORRELATE_IS_AC3_SAMPLES));
+            }
+            if pcm.drop_decoder_delay {
+                return Err(refusal(DROP_DELAY_IS_AC3_SAMPLES));
             }
             if self.options.on_layout_change == Some(LayoutChange::Fixed) {
                 return Err(refusal(FIXED_LAYOUT_IS_EAC3));
@@ -1081,8 +1119,10 @@ struct TrueHd {
     split: bool,
     /// The members, once the first unit has said which they are.
     lanes: Vec<ThdLane>,
-    /// The units on their way to the decode, where it has threads.
+    /// The units on their way to the decode: those its threads have, and
+    /// those held back after a late one.
     sections: Option<Sections>,
+    lookout: Lookout,
     checks: Checks,
     waiting: VecDeque<Waiting>,
     /// Units framed so far.
@@ -1120,11 +1160,12 @@ impl ThdLane {
         self.failed.as_ref().is_none_or(|(at, _)| unit < *at)
     }
 
-    /// Decodes `unit`, the `index`th, and gives back what it came to: the
-    /// events, and the samples.
+    /// Decodes `unit`, the `index`th, whose sound is vouched for or not, and
+    /// gives back what it came to: the events, and the samples.
     fn take(
         &mut self,
         unit: &Unit,
+        sound: bool,
         index: u64,
         format: Format,
         spare: &mut Vec<Vec<u8>>,
@@ -1133,7 +1174,7 @@ impl ThdLane {
         self.kept.bytes.clear();
         self.said.clear();
         let opened_before = self.kept.spec.is_some();
-        let taken = delivery.take(unit, &mut self.kept, &mut self.said)?;
+        let taken = delivery.take(unit, sound, &mut self.kept, &mut self.said)?;
         let mut events = Vec::new();
         remarks(&self.said, &mut events);
         if !opened_before && let Some(spec) = self.kept.spec {
@@ -1166,6 +1207,7 @@ impl ThdLane {
                 new_rate: None,
                 new_names: Vec::new(),
                 new_masks: Vec::new(),
+                dropped_delay: 0,
             });
         }
         if let (Taken::Changed | Taken::Gone, Some((old, old_rate))) = (taken, self.opened) {
@@ -1206,6 +1248,7 @@ impl ThdLane {
                 } else {
                     Vec::new()
                 },
+                dropped_delay: 0,
             });
             if let Some(new) = new {
                 self.opened = Some(new);
@@ -1237,6 +1280,8 @@ impl TrueHd {
                 keep_duplicates: pcm.keep_duplicates,
                 start: pcm.start,
                 on_error: pcm.on_error.unwrap_or(OnError::Conceal),
+                on_burst: pcm.on_burst.unwrap_or_default(),
+                fill_missing: pcm.fill_missing,
                 sample_format: None,
                 split_mono: false,
                 bext: false,
@@ -1244,6 +1289,7 @@ impl TrueHd {
             },
             lanes: Vec::new(),
             sections: None,
+            lookout: Lookout::default(),
             checks: Checks::spawn(&options.name, gate.clone()),
             waiting: VecDeque::new(),
             units: 0,
@@ -1364,7 +1410,28 @@ impl TrueHd {
         self.tell(sink, true)
     }
 
+    /// Decodes `unit`, or holds it back for the restart header that says
+    /// whether a late one follows units that are missing.
     fn decode(&mut self, unit: Handed, sink: &mut dyn EverySink) -> Result<()> {
+        let goes_on = |lane: &&ThdLane| lane.failed.is_none();
+        let sessions = self.lanes.iter().filter(goes_on);
+        let late = sessions
+            .map(|lane| &lane.delivery.session)
+            .any(|session| session.is_late(&unit));
+        let copy = |lane: &ThdLane| Some(lane).filter(goes_on)?.delivery.session.copy();
+        let ear = || Ear::of(self.lanes.iter().map(copy).collect());
+        let Some(ready) = self.lookout.hear(&unit, late, ear) else {
+            return self.decode_now(unit, 0, sink);
+        };
+        for (unit, sound) in ready {
+            self.decode_now(Handed::Alone(unit), sound, sink)?;
+        }
+        Ok(())
+    }
+
+    /// Decodes `unit`, whose sound is vouched for in the members `sound`
+    /// says, a bit each.
+    fn decode_now(&mut self, unit: Handed, sound: u8, sink: &mut dyn EverySink) -> Result<()> {
         let index = self.units;
         self.units += 1;
         let mut told = Vec::with_capacity(self.lanes.len());
@@ -1374,7 +1441,13 @@ impl TrueHd {
                 told.push((Vec::new(), Vec::new()));
                 continue;
             }
-            match lane.take(&unit, index, self.format, &mut self.spare) {
+            match lane.take(
+                &unit,
+                sound & 1 << k != 0,
+                index,
+                self.format,
+                &mut self.spare,
+            ) {
                 Ok(made) => told.push(made),
                 Err(e) => {
                     if !self.every {
@@ -1448,6 +1521,10 @@ impl TrueHd {
             self.unit(unit, sink)?;
         }
         self.flush(sink)?;
+        for (unit, sound) in self.lookout.end() {
+            self.decode_now(Handed::Alone(unit), sound, sink)?;
+        }
+        self.tell(sink, true)?;
         let pass = PassSummary {
             stats: self.extractor.stats,
             trailing_bytes,
@@ -1585,11 +1662,14 @@ struct Groups {
     /// The channels of the core of the group it opened with, and how many
     /// substreams that has.
     first: Option<(u8, bool, usize)>,
+    /// The channels of the core of the group before.
+    core: Option<(u8, bool)>,
     /// Where the groups begin of which a frame has damage behind it, or in
     /// its own header, for a stream that ends at a change of the layout: that
     /// one of them lacks a dependent, or has one more, is none.
     damaged: VecDeque<u64>,
-    stopped: Option<(u64, u64)>,
+    stopped: Option<Ended>,
+    delay: eac3::Delay,
     samples: u64,
     groups: u64,
     /// What the groups of the frame being taken came to.
@@ -1628,13 +1708,22 @@ impl Groups {
         self.told.push(Out::Event(event));
     }
 
-    fn group(&mut self, frame: &oadec_eac3::ProgramFrame) -> Result<()> {
+    fn group(&mut self, frame: &eac3::Group<'_>) -> Result<()> {
         self.groups = self.groups.max(frame.index + 1);
+        if matches!(self.stopped, Some(Ended::Rate(_))) {
+            return Ok(());
+        }
         let start = frame.offset;
         while self.damaged.pop_front_if(|at| *at < start).is_some() {}
         let core = &frame.core().header;
         let (acmod, lfeon, substreams) = (core.acmod, core.lfeon, frame.parts.len());
         let first = *self.first.get_or_insert((acmod, lfeon, substreams));
+        // the decoder of the core forgets its overlap there, as at a change
+        // of the sampling frequency; dependents that come or go leave it
+        let core_changed = self
+            .core
+            .replace((acmod, lfeon))
+            .is_some_and(|before| before != (acmod, lfeon));
         let damaged = self.damaged.front() == Some(&start)
             && (acmod, lfeon) == (first.0, first.1)
             && substreams != first.2;
@@ -1669,10 +1758,26 @@ impl Groups {
             });
             (layout, rate)
         };
+        // where the core alone is written, its channels are what may change
+        let layout_changed = if self.core_only {
+            chans != self.channels
+        } else {
+            frame.layout_changed
+        };
+        let rate_stop = RateStop::at(frame);
         if self.policy == LayoutChange::Split {
             // each group has its own channels: a group whose channels differ
-            // from the group before it begins the output anew
-            if frame.layout_changed {
+            // from the group before it begins the output anew, and so does
+            // one of another sampling frequency
+            if layout_changed || rate_stop.is_some() {
+                if rate_stop.is_some() || core_changed {
+                    self.delay.restart();
+                }
+                let what = match (rate_stop, chans != self.channels) {
+                    (None, _) => "the channels of the programme",
+                    (Some(_), false) => "the sampling frequency",
+                    (Some(_), true) => "the channels of the programme and the sampling frequency",
+                };
                 self.order = eac3::output_order(&chans, self.order_kind);
                 let ordered: Vec<_> = self.order.iter().map(|&i| chans[i]).collect();
                 let (mask, warning) = eac3::channel_mask(&ordered);
@@ -1688,7 +1793,7 @@ impl Groups {
                 self.event(StreamEvent::ConfigChange {
                     unit: frame.index,
                     byte_offset: start,
-                    what: "the channels of the programme".to_string(),
+                    what: what.to_string(),
                     policy: LayoutChange::Split,
                     old,
                     old_rate,
@@ -1696,12 +1801,31 @@ impl Groups {
                     new_rate: Some(rate),
                     new_names: ordered.iter().map(|c| c.name().to_string()).collect(),
                     new_masks: ordered.iter().map(|c| c.wave_mask()).collect(),
+                    dropped_delay: self.delay.left(),
                 });
                 self.opened = Some((layout, rate));
                 self.channels.clone_from(&chans);
             }
-        } else if !self.core_only {
-            if frame.layout_changed && !self.changed && !damaged {
+        } else if let Some(stop) = rate_stop {
+            // no layout to keep holds two sampling frequencies
+            if self.stopped.is_none() {
+                self.event(StreamEvent::ConfigChange {
+                    unit: frame.index,
+                    byte_offset: start,
+                    what: "the sampling frequency".to_string(),
+                    policy: LayoutChange::Stop,
+                    old,
+                    old_rate,
+                    new: None,
+                    new_rate: Some(rate),
+                    new_names: Vec::new(),
+                    new_masks: Vec::new(),
+                    dropped_delay: 0,
+                });
+                self.stopped = Some(Ended::Rate(stop));
+            }
+        } else {
+            if layout_changed && !self.changed && !damaged {
                 self.changed = true;
                 let byte_offset = start;
                 self.event(StreamEvent::ConfigChange {
@@ -1715,15 +1839,17 @@ impl Groups {
                     new_rate: Some(rate),
                     new_names: Vec::new(),
                     new_masks: Vec::new(),
+                    dropped_delay: 0,
                 });
                 if self.policy == LayoutChange::Stop && self.stopped.is_none() {
-                    self.stopped = Some((frame.index, byte_offset));
+                    self.stopped = Some(Ended::Channels(frame.index, byte_offset));
                 }
-            } else if !frame.layout_changed {
+            } else if !layout_changed {
                 self.changed = false;
             }
         }
         if self.stopped.is_some() {
+            frame.end_output();
             return Ok(());
         }
         if chans != self.channels && self.silence.len() < frame.samples() {
@@ -1732,13 +1858,21 @@ impl Groups {
         let pcm = eac3::fit_channels(&self.channels, &chans, pcm, &self.silence);
         let mut bytes = Vec::new();
         eac3::interleave(&mut bytes, &pcm, &self.order, frame.samples());
-        self.samples += frame.leading_silence + frame.samples() as u64;
-        self.told.push(Out::Pcm(
-            frame.index,
-            bytes,
-            frame.leading_silence,
-            self.channels.len(),
-        ));
+        // the delay is over before the first place that is filled
+        let mut silent = frame.leading_silence - self.delay.take(frame.leading_silence);
+        let cut = self.delay.take(frame.samples() as u64);
+        if cut > 0 {
+            bytes.drain(..cut as usize * self.channels.len() * size_of::<f32>());
+        }
+        self.samples += silent + frame.samples() as u64 - cut;
+        let channels = self.channels.len();
+        let tail = eac3::tail(frame, self.core_only, &self.channels, &self.order);
+        if let Some((tail, samples)) = tail {
+            self.told.push(Out::Pcm(frame.index, tail, 0, channels));
+            silent -= samples;
+        }
+        self.told
+            .push(Out::Pcm(frame.index, bytes, silent, channels));
         Ok(())
     }
 }
@@ -1806,7 +1940,9 @@ impl Ac3Lane {
                 },
                 pcm.on_crc_error.unwrap_or_default(),
                 Tally::<oadec_eac3::RuleId>::DEFAULT_MAX_PER_RULE,
-            ),
+            )
+            .core_only(pcm.core_only)
+            .fill_missing(pcm.fill_missing),
             groups: Groups {
                 core_only: pcm.core_only,
                 order_kind: pcm.order,
@@ -1819,8 +1955,10 @@ impl Ac3Lane {
                 silence: Vec::new(),
                 changed: false,
                 first: None,
+                core: None,
                 damaged: VecDeque::new(),
                 stopped: None,
+                delay: eac3::Delay::new(pcm.drop_decoder_delay),
                 samples: 0,
                 groups: 0,
                 told: Vec::new(),
@@ -1935,9 +2073,11 @@ impl Ac3Lane {
             id,
             ..
         } = self;
+        let named = walk.config().programme;
         let pass = walk.end(splitter.sync_errors, splitter.skipped, &mut |frame| {
             groups.group(frame)
         })?;
+        eac3::programme_carried(&pass.0, named)?;
         let found = listed.new_in(pass.0.diag(), groups.groups, pushed);
         for f in found {
             sink.event(id, &StreamEvent::Finding(f))?;
@@ -1945,9 +2085,11 @@ impl Ac3Lane {
         for out in groups.told.drain(..) {
             out.tell(id, sink)?;
         }
-        let Some(report) = eac3::Report::delivered(&options.name, pass, elapsed) else {
+        let Some(mut report) = eac3::Report::delivered(&options.name, pass, elapsed) else {
             return Err(crate::info::no_stream_named(&options.name));
         };
+        report.dropped_delay = groups.delay.dropped;
+        report.written = groups.samples;
         let mut unlisted = Vec::new();
         crate::verify::visit_unlisted(report.diagnostics(), |kind, count| {
             unlisted.push((kind, count));
@@ -3224,6 +3366,7 @@ mod tests {
                 &crate::eac3::DecodeOptions {
                     format: crate::decode::Format::Pcm,
                     order: crate::decode::Order::Interchange,
+                    drop_decoder_delay: false,
                     core_only: false,
                     dither: false,
                     tpnp: true,
@@ -3232,6 +3375,7 @@ mod tests {
                     decorrelate: false,
                     aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
                     on_crc_error: None,
+                    fill_missing: false,
                     sample_format: None,
                     split_mono: false,
                     bext: false,

@@ -5,7 +5,7 @@ use oadec_synth::signal::noise;
 use oadec_synth::{
     Above, BlockPlan, Coding, Family, Filter, Layout, Matrix, Sixteen, UnitPlan, write,
 };
-use oadec_truehd::{AccessUnit, DecodeStats, Decoder, Extractor};
+use oadec_truehd::{AccessUnit, ChannelLabel, DecodeStats, Decoder, Extractor};
 
 /// Decodes `stream` at presentation 0, as [`decode_at`] does.
 fn decode(stream: &[u8]) -> (Vec<Vec<i32>>, DecodeStats) {
@@ -643,6 +643,30 @@ fn eight(rate: u32) -> Layout {
     layout
 }
 
+/// The major sync names the channels the substreams have together: without
+/// the LFE where the second has three.
+#[test]
+fn a_second_substream_of_three_channels_has_no_lfe() {
+    for (above, labels) in [
+        (&[4][..], "L R C LFE Ls Rs"),
+        (&[3], "L R C Ls Rs"),
+        (&[4, 2], "L R C LFE Ls Rs Lb Rb"),
+        (&[3, 2], "L R C Ls Rs Lb Rb"),
+    ] {
+        let mut layout = stereo(48_000);
+        layout.above = above.iter().copied().map(Above::new).collect();
+        let plan = |n| UnitPlan::uniform(&[40], &uncoded(n));
+        let plan = above.iter().fold(plan(2), |all, &n| all.over(plan(n)));
+        let pcm = channels_of(layout.total_channels(), 40, 16, 1);
+        let stream = write(&layout, &[plan], &pcm).expect("the stream writes");
+        let (unit, _) = AccessUnit::parse(&stream.bytes, None).expect("a unit");
+        let sync = unit.major_sync.expect("a major sync");
+        let named = ChannelLabel::presentation(&sync, above.len());
+        let named: Vec<_> = named.iter().map(ToString::to_string).collect();
+        assert_eq!(named.join(" "), labels);
+    }
+}
+
 fn uncoded(count: usize) -> Vec<Coding> {
     vec![Coding::default(); count]
 }
@@ -914,11 +938,11 @@ fn substreams_the_writer_cannot_lay_out_are_refused() {
         layout
     };
     // six channels and eight are what the major sync of the writer names
-    let why = "a second substream of four channels and a third of zero or two";
+    let why = "a second substream of three or four channels and a third of zero or two";
     refused(
-        &with(|l| l.above[0].channels = 3),
-        &unit(&[3]),
-        &pcm[..5],
+        &with(|l| l.above[0].channels = 2),
+        &unit(&[2]),
+        &pcm[..4],
         why,
     );
     refused(

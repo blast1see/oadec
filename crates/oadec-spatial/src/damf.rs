@@ -6,19 +6,20 @@
 //! them (Apache-2.0, read for facts), with a full first event per element and
 //! only the changed fields in later events.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use oadec_emdf::oamd::{Balance, BedChannel, Gain, TRIM_CONFIGS, TrimConfig};
 
-use crate::caf::CafWriter;
+use crate::caf::{CafFormat, CafWriter};
 use crate::loss::{LossKind, LossLedger};
 use crate::program::{
     BedState, DAMF_BED_ORDER, ElementState, Event, FIRST_OBJECT_ID, IsfPolicy, ObjectState,
     Program, STANDARD_BED, WarpMode, bed_channel_id, damf_channel_name, written_trim, zones_name,
 };
+use crate::staged::{Closed, Staged, discard_all, settle};
 
 /// DAMF version written.
 pub const DAMF_VERSION: &str = "0.5.1";
@@ -161,17 +162,98 @@ pub enum DamfError {
         "bed channel {0:?} is carried by more than one bed instance, and a Dolby Atmos master file has one channel for it"
     )]
     RepeatedBedChannel(BedChannel),
-    /// A file of the set could not be made, as [`DamfError::Io`] says it,
-    /// and a file made before it could not be taken back: `lines` says
-    /// each such file, as [`crate::remove_taken_back`] returns it, for the
-    /// caller to say before the error. Written as `error` alone.
+    /// A file of the set could not be made, written or closed, as
+    /// [`DamfError::Io`] says it, and a file made for the set could not be
+    /// taken back: `lines` says each such file, as
+    /// [`crate::remove_taken_back`] returns it, for the caller to say before
+    /// the error. Written as `error` alone.
     #[error("{error}")]
     NotTakenBack {
-        /// What making the file failed with.
+        /// What failed.
         error: io::Error,
         /// A line for each file left, in the order they were made.
         lines: Vec<String>,
     },
+}
+
+impl DamfError {
+    /// `error`, after taking back `made`, the files made for the set.
+    fn after_taking_back(error: io::Error, made: Vec<Staged>) -> Self {
+        let lines = discard_all(made);
+        if lines.is_empty() {
+            Self::Io(error)
+        } else {
+            Self::NotTakenBack { error, lines }
+        }
+    }
+}
+
+/// The text of the `.atmos` file but for the names of the other two, which
+/// are those the files have in the end: a partial set names its own.
+#[derive(Debug)]
+pub(crate) struct Header {
+    /// What stands before the names, and what after them.
+    pub(crate) before: String,
+    pub(crate) after: String,
+}
+
+impl Header {
+    /// The text for a set whose files are `names`, the `.atmos` file first.
+    /// An audio file that is not among them has the name that goes with it.
+    pub(crate) fn text(&self, names: &[PathBuf]) -> String {
+        let root = &names[0];
+        let mut audio = root.as_os_str().to_os_string();
+        audio.push(".audio");
+        let audio = names.get(2).cloned().unwrap_or_else(|| audio.into());
+        // a name says a file of the same folder
+        let name = |path: &Path| match path.file_name() {
+            Some(name) if path.parent() == root.parent() => yaml_text(&name.to_string_lossy()),
+            _ => yaml_text(&path.to_string_lossy()),
+        };
+        format!(
+            "{}    metadata: {}\n    audio: {}\n{}",
+            self.before,
+            name(&names[1]),
+            name(&audio),
+            self.after
+        )
+    }
+}
+
+/// `text` as the value of a field: as it is where YAML reads it back so,
+/// which every name without a character of its syntax in the wrong place is,
+/// and otherwise in quotes. ` #` begins a comment there and `: ` a value.
+fn yaml_text(text: &str) -> String {
+    // line breaks of YAML 1.1 among them, and what a stream may not hold
+    let unprintable = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{2028}' | '\u{2029}' | '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}'
+            )
+    };
+    if text.contains(unprintable) {
+        let mut quoted = String::from("\"");
+        for c in text.chars() {
+            match c {
+                '"' | '\\' => quoted.extend(['\\', c]),
+                // all of them are in the first plane
+                c if unprintable(c) => quoted.push_str(&format!("\\u{:04X}", u32::from(c))),
+                c => quoted.push(c),
+            }
+        }
+        return quoted + "\"";
+    }
+    let indicator = |c: char| " ,[]{}#&*!|>'\"%@`".contains(c);
+    let quoted = text.starts_with(indicator)
+        || ["- ", "? "].iter().any(|start| text.starts_with(start))
+        || [" #", ": "].iter().any(|inside| text.contains(inside))
+        || text.ends_with([' ', ':']);
+    if quoted {
+        format!("'{}'", text.replace('\'', "''"))
+    } else {
+        text.to_string()
+    }
 }
 
 /// The bed channels of a set and their ids, in the order they are written,
@@ -216,26 +298,37 @@ pub struct DamfSummary {
     pub losses: LossLedger,
 }
 
-/// Streaming DAMF writer.
+/// Streaming DAMF writer. The files are written beside their names
+/// ([`Staged`]) and take them once the set is whole; a writer that is dropped
+/// leaves nothing, and the set that was there as it was.
 #[derive(Debug)]
 pub struct DamfWriter {
+    header: Header,
+    atmos: File,
     audio: Audio,
     metadata: BufWriter<File>,
+    /// The files made, the `.atmos` file first. They are dropped after their
+    /// writers, which have them open.
+    staged: Vec<Staged>,
     /// Audio channel of each element in stream order.
     slots: Vec<Slot>,
     channels: usize,
     events: u64,
-    /// The `rampLength` last written per element, which a reader holds until
-    /// the next one. An element is here from its first event on.
-    ramps: BTreeMap<u32, u32>,
+    /// Per element, from its first event on: the sample position last written
+    /// (the metadata is streamed, so an earlier event cannot be moved, only
+    /// declared) and the state a reader of the file holds.
+    in_file: BTreeMap<u32, (u64, ElementState)>,
+    /// Events not known to be before the end of the audio yet, as they came.
+    held: VecDeque<Event>,
+    /// Every event before this sample is before the end.
+    reached: u64,
+    /// The end, of a set without audio that was told it.
+    end: Option<u64>,
     frame: Vec<i32>,
     /// The channels of the rows of one call of `write_frames`.
     rows: Vec<i32>,
     paths: [PathBuf; 3],
     losses: LossLedger,
-    /// Last sample position written per element: the metadata is streamed,
-    /// so an earlier event cannot be moved, only declared.
-    last_pos: BTreeMap<u32, u64>,
 }
 
 #[derive(Debug)]
@@ -264,7 +357,8 @@ impl Audio {
 }
 
 impl DamfWriter {
-    /// Creates `<dir>/<base>.atmos{,.metadata,.audio}` for `program`.
+    /// Makes the files of `<dir>/<base>.atmos{,.metadata,.audio}` for
+    /// `program`, each beside its name.
     pub fn create(
         dir: &Path,
         base: &str,
@@ -275,8 +369,9 @@ impl DamfWriter {
         Self::create_files(dir, base, program, sample_rate, options, true)
     }
 
-    /// Creates the DAMF header and metadata files with the same contents as
-    /// a complete set. The audio file is left alone.
+    /// Makes the DAMF header and metadata files with the same contents as
+    /// a complete set. The audio file is left alone, also where one of the two
+    /// names is a link to it: the link is replaced.
     pub fn create_metadata(
         dir: &Path,
         base: &str,
@@ -349,8 +444,7 @@ impl DamfWriter {
         atmos.push_str("presentations:\n");
         atmos.push_str("  - type: home\n");
         atmos.push_str("    simplified: false\n");
-        atmos.push_str(&format!("    metadata: {base}.atmos.metadata\n"));
-        atmos.push_str(&format!("    audio: {base}.atmos.audio\n"));
+        let before = std::mem::take(&mut atmos);
         atmos.push_str("    offset: 0.0\n");
         atmos.push_str(&format!("    fps: {}\n", options.fps));
         let bed_ids: Vec<String> = bed_layout.iter().map(|(id, _)| id.to_string()).collect();
@@ -383,63 +477,62 @@ impl DamfWriter {
         for k in 0..program.dynamic_objects {
             atmos.push_str(&format!("      - ID: {}\n", FIRST_OBJECT_ID + k as u32));
         }
+        let header = Header {
+            before,
+            after: atmos,
+        };
+        let make = if with_audio {
+            Staged::create
+        } else {
+            Staged::create_over_link
+        };
         // a file of the set that cannot be made takes back the ones made
         // before it: the output must contain every file requested
-        let mut made: Vec<&Path> = Vec::new();
-        // and the error names the file that could not be made
+        let mut staged: Vec<Staged> = Vec::new();
+        let mut open = |path: &Path| -> io::Result<File> {
+            let (file, out) = make(path).map_err(|e| crate::making(path, e))?;
+            staged.push(if staged.is_empty() {
+                file.as_root()
+            } else {
+                file
+            });
+            Ok(out)
+        };
         let files = (|| -> io::Result<_> {
-            if with_audio {
-                std::fs::write(&atmos_path, atmos).map_err(|e| crate::making(&atmos_path, e))?;
-                made.push(&atmos_path);
-            } else {
-                let mut file = open_metadata_file(&atmos_path)?;
-                made.push(&atmos_path);
-                file.write_all(atmos.as_bytes())
-                    .map_err(|e| crate::writing(&atmos_path, e))?;
-            }
-            let file = if with_audio {
-                File::create(&metadata_path).map_err(|e| crate::making(&metadata_path, e))?
-            } else {
-                open_metadata_file(&metadata_path)?
-            };
-            let mut metadata = BufWriter::new(file);
-            made.push(&metadata_path);
+            let atmos = open(&atmos_path)?;
+            let mut metadata = BufWriter::new(open(&metadata_path)?);
             writeln!(metadata, "sampleRate: {sample_rate}")?;
             writeln!(metadata, "events:")?;
             let audio = if with_audio {
-                let writer = CafWriter::create(&audio_path, sample_rate, channels)
-                    .map_err(|e| crate::making(&audio_path, e))?;
-                Audio::Caf(writer)
+                let out = BufWriter::with_capacity(4 << 20, open(&audio_path)?);
+                let format = CafFormat::damf(sample_rate, channels as u32);
+                Audio::Caf(CafWriter::start(out, &format)?)
             } else {
                 Audio::Omitted
             };
-            Ok((metadata, audio))
+            Ok((atmos, metadata, audio))
         })();
-        let (metadata, audio) = match files {
+        let (atmos, metadata, audio) = match files {
             Ok(files) => files,
-            Err(error) => {
-                let lines: Vec<String> = made
-                    .into_iter()
-                    .filter_map(crate::remove_taken_back)
-                    .collect();
-                if lines.is_empty() {
-                    return Err(error.into());
-                }
-                return Err(DamfError::NotTakenBack { error, lines });
-            }
+            Err(error) => return Err(DamfError::after_taking_back(error, staged)),
         };
         Ok(Self {
+            staged,
+            header,
+            atmos,
             audio,
             metadata,
             slots,
             channels,
             events: 0,
-            ramps: BTreeMap::new(),
+            in_file: BTreeMap::new(),
+            held: VecDeque::new(),
+            reached: 0,
+            end: None,
             frame: vec![0; channels],
             rows: Vec::new(),
             paths: [atmos_path, metadata_path, audio_path],
             losses,
-            last_pos: BTreeMap::new(),
         })
     }
 
@@ -472,20 +565,28 @@ impl DamfWriter {
         }
         self.audio
             .write_samples(&self.frame)
-            .map_err(|e| crate::writing(&self.paths[2], e))
+            .map_err(|e| crate::writing(&self.paths[2], e))?;
+        self.reach(self.reached + 1)
     }
 
     /// Writes many frames: `rows` holds the element samples of each frame in
-    /// stream order, `elements` of them per row.
+    /// stream order, `elements` of them per row. A set without audio takes
+    /// rows of no elements: they say how far its audio would be, which is what
+    /// the events wait for.
     pub fn write_frames<'a>(
         &mut self,
         rows: impl Iterator<Item = &'a [i32]>,
         elements: usize,
     ) -> io::Result<()> {
+        if elements == 0 && matches!(self.audio, Audio::Omitted) {
+            return self.reach(self.reached + rows.count() as u64);
+        }
         // the channels of every row in one buffer, which is kept from call
         // to call; a channel no element is written to is silence
         self.rows.clear();
+        let mut frames = 0;
         for row in rows {
+            frames += 1;
             let start = self.rows.len();
             self.rows.resize(start + self.channels, 0);
             for (i, &slot) in self.slots.iter().enumerate().take(elements) {
@@ -496,48 +597,100 @@ impl DamfWriter {
         }
         self.audio
             .write_samples(&self.rows)
-            .map_err(|e| crate::writing(&self.paths[2], e))
+            .map_err(|e| crate::writing(&self.paths[2], e))?;
+        self.reach(self.reached + frames)
     }
 
-    /// Writes one event (full on the first occurrence of an element, changed
-    /// fields only afterwards).
+    /// Takes one event. It is written once the audio is past it, in the order
+    /// the events came, and [`DamfWriter::seal`] drops and counts the ones at or
+    /// after the end. A set without audio writes them all unless it is told
+    /// its end ([`DamfWriter::ends_at`]), and holds them until it is closed
+    /// unless it is told its frames as they pass ([`DamfWriter::write_frames`]).
     pub fn push_event(&mut self, event: &Event) -> io::Result<()> {
-        let ramp = match &event.state {
-            ElementState::Bed(s) => s.ramp,
-            ElementState::Object(s) => s.ramp,
+        if self.held.is_empty() && event.sample_pos < self.reached {
+            return self.write_event(event);
+        }
+        self.held.push_back(event.clone());
+        Ok(())
+    }
+
+    /// Says where a set without audio ends, in samples, before it is closed.
+    pub fn ends_at(&mut self, frames: u64) {
+        self.end = Some(frames);
+    }
+
+    /// Writes the events held that are before `sample`, which is before the
+    /// end, up to the first that is not.
+    fn reach(&mut self, sample: u64) -> io::Result<()> {
+        self.reached = self.reached.max(sample);
+        while let Some(event) = self.held.pop_front_if(|e| e.sample_pos < self.reached) {
+            self.write_event(&event)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the events still held, but for those at or after the end.
+    fn write_held(&mut self) -> io::Result<()> {
+        let end = match self.audio {
+            Audio::Caf(_) => self.reached,
+            Audio::Omitted => self.end.unwrap_or(u64::MAX),
         };
-        let in_file = self.ramps.insert(event.id, ramp);
-        let first = in_file.is_none();
-        if let Some(&last) = self.last_pos.get(&event.id)
-            && event.sample_pos < last
+        for event in std::mem::take(&mut self.held) {
+            if event.sample_pos < end {
+                self.write_event(&event)?;
+            } else {
+                self.losses
+                    .note(LossKind::EventBeyondEndDropped, event.id, event.sample_pos);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes one event: full on the first occurrence of an element, the
+    /// fields that are not what the file says afterwards. An update the file
+    /// has no field for is not written, but for one that repeats the state
+    /// before it, which comes only where every update is asked for.
+    fn write_event(&mut self, event: &Event) -> io::Result<()> {
+        let held = self
+            .in_file
+            .get(&event.id)
+            .filter(|_| event.previous.is_some());
+        if event.says_again(held.map(|(_, state)| state)) {
+            return Ok(());
+        }
+        let mut text = format!(
+            "  - ID: {}\n    samplePos: {}\n",
+            event.id, event.sample_pos
+        );
+        let head = text.len();
+        match (&event.state, held) {
+            (ElementState::Bed(s), Some((_, ElementState::Bed(p)))) => {
+                bed_fields(&mut text, s, Some(p));
+            }
+            (ElementState::Bed(s), _) => bed_fields(&mut text, s, None),
+            (ElementState::Object(s), Some((_, ElementState::Object(p)))) => {
+                object_fields(&mut text, s, Some(p));
+            }
+            (ElementState::Object(s), _) => object_fields(&mut text, s, None),
+        }
+        if let ElementState::Object(s) = &event.state
+            && s.size_axes_differ()
         {
+            self.losses
+                .note(LossKind::SizeAxesCollapsed, event.id, event.sample_pos);
+        }
+        let last = self.in_file.get(&event.id).map(|(at, _)| *at);
+        if text.len() == head && event.previous.as_ref() != Some(&event.state) {
+            let at = last.unwrap_or(event.sample_pos);
+            self.in_file.insert(event.id, (at, event.state.clone()));
+            return Ok(());
+        }
+        if last.is_some_and(|last| event.sample_pos < last) {
             self.losses
                 .note(LossKind::OutOfOrderWrittenAsIs, event.id, event.sample_pos);
         }
-        self.last_pos.insert(event.id, event.sample_pos);
-        let mut text = String::new();
-        text.push_str(&format!("  - ID: {}\n", event.id));
-        text.push_str(&format!("    samplePos: {}\n", event.sample_pos));
-        match (&event.state, &event.previous) {
-            (ElementState::Bed(s), prev) => {
-                let p = match prev {
-                    Some(ElementState::Bed(p)) if !first => Some(p),
-                    _ => None,
-                };
-                bed_fields(&mut text, s, p, in_file);
-            }
-            (ElementState::Object(s), prev) => {
-                if s.size_axes_differ() {
-                    self.losses
-                        .note(LossKind::SizeAxesCollapsed, event.id, event.sample_pos);
-                }
-                let p = match prev {
-                    Some(ElementState::Object(p)) if !first => Some(p),
-                    _ => None,
-                };
-                object_fields(&mut text, s, p, in_file);
-            }
-        }
+        self.in_file
+            .insert(event.id, (event.sample_pos, event.state.clone()));
         self.metadata
             .write_all(text.as_bytes())
             .map_err(|e| crate::writing(&self.paths[1], e))?;
@@ -545,43 +698,79 @@ impl DamfWriter {
         Ok(())
     }
 
-    /// Closes the files. A metadata-only writer reports zero audio frames.
-    pub fn finish(mut self) -> io::Result<DamfSummary> {
-        self.metadata
-            .flush()
-            .map_err(|e| crate::writing(&self.paths[1], e))?;
-        let frames = self
-            .audio
-            .finish()
-            .map_err(|e| crate::writing(&self.paths[2], e))?;
-        Ok(DamfSummary {
+    /// Closes the files: they are whole then and not yet under their names
+    /// ([`settle`]). A metadata-only writer
+    /// reports zero audio frames.
+    ///
+    /// # Errors
+    /// When a file cannot be written or closed: every file made is taken back.
+    pub fn seal(mut self) -> Result<(DamfSummary, Closed), DamfError> {
+        let events = self.write_held();
+        let Self {
+            staged,
+            header,
+            mut atmos,
+            audio,
+            mut metadata,
+            paths,
+            ..
+        } = self;
+        let named = |k: usize| {
+            let path = &paths[k];
+            move |e| crate::writing(path, e)
+        };
+        // each file is closed before the set is taken back or moved, which
+        // Windows needs
+        let closed = (|| {
+            events?;
+            let frames = audio.finish().map_err(named(2))?;
+            let flushed = metadata.flush();
+            drop(metadata);
+            flushed.map_err(named(1))?;
+            let written = atmos.write_all(header.text(&paths).as_bytes());
+            drop(atmos);
+            written.map_err(named(0))?;
+            Ok(frames)
+        })();
+        let frames = match closed {
+            Ok(frames) => frames,
+            Err(error) => return Err(DamfError::after_taking_back(error, staged)),
+        };
+        let summary = DamfSummary {
             frames,
             events: self.events,
             channels: self.channels,
             losses: self.losses,
-        })
+        };
+        Ok((summary, Closed::set(staged, header)))
     }
-}
 
-fn open_metadata_file(path: &Path) -> io::Result<File> {
-    // Replace the name, rather than truncating its target. An existing
-    // metadata name may be a link to the audio file of the set.
-    // A file closed to writing, a directory, a pipe or a device stays.
-    let cleared = match std::fs::symlink_metadata(path) {
-        Ok(m) if m.is_file() => File::options()
-            .write(true)
-            .open(path)
-            .and_then(|_| std::fs::remove_file(path)),
-        Ok(m) if m.is_symlink() => std::fs::remove_file(path),
-        Ok(_) => Err(io::Error::other(
-            "the name is taken by something other than a file",
-        )),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    };
-    cleared
-        .and_then(|()| File::create_new(path))
-        .map_err(|e| crate::making(path, e))
+    /// Closes the files and gives them their names. A set that cannot have
+    /// them is kept beside them, and the error says where.
+    ///
+    /// # Errors
+    /// Those of [`DamfWriter::seal`], and where a name cannot be had.
+    pub fn finish(self) -> Result<DamfSummary, DamfError> {
+        let (summary, closed) = self.seal()?;
+        let settled = settle(vec![closed], None, |_| false);
+        match settled.error {
+            Some(error) if settled.lines.is_empty() => Err(error.into()),
+            Some(error) => Err(DamfError::NotTakenBack {
+                error,
+                lines: settled.lines,
+            }),
+            None => Ok(summary),
+        }
+    }
+
+    /// Takes the files made away. Gives a line for each that could not be
+    /// removed.
+    #[must_use]
+    pub fn discard(self) -> Vec<String> {
+        // closed first, which Windows needs
+        drop((self.atmos, self.audio, self.metadata));
+        discard_all(self.staged)
+    }
 }
 
 fn gain_text(g: Gain) -> String {
@@ -619,22 +808,12 @@ macro_rules! field {
     };
 }
 
-/// Writes `rampLength` where the ramp is not the one of the state before, or
-/// not the one the file last gave the element. The two differ after a
-/// restatement without timing, which sets the ramp of the state to 0 and is
-/// no event, so nothing is written of it.
-fn ramp_field(text: &mut String, ramp: u32, prev: Option<u32>, in_file: Option<u32>) {
-    if prev != Some(ramp) || in_file != Some(ramp) {
-        text.push_str(&format!("    rampLength: {ramp}\n"));
-    }
-}
-
-fn bed_fields(text: &mut String, s: &BedState, prev: Option<&BedState>, in_file: Option<u32>) {
+fn bed_fields(text: &mut String, s: &BedState, prev: Option<&BedState>) {
     let p = prev.cloned().unwrap_or_else(|| s.clone());
     field!(text, prev, "active", s.active, p.active, |v: bool| v);
     field!(text, prev, "importance", s.importance, p.importance, num);
     field!(text, prev, "gain", s.gain, p.gain, gain_text);
-    ramp_field(text, s.ramp, prev.map(|p| p.ramp), in_file);
+    field!(text, prev, "rampLength", s.ramp, p.ramp, |v: u32| v);
     field!(
         text,
         prev,
@@ -649,12 +828,7 @@ fn bed_fields(text: &mut String, s: &BedState, prev: Option<&BedState>, in_file:
     }
 }
 
-fn object_fields(
-    text: &mut String,
-    s: &ObjectState,
-    prev: Option<&ObjectState>,
-    in_file: Option<u32>,
-) {
+fn object_fields(text: &mut String, s: &ObjectState, prev: Option<&ObjectState>) {
     let p = prev.cloned().unwrap_or_else(|| s.clone());
     field!(text, prev, "active", s.active, p.active, |v: bool| v);
     field!(text, prev, "pos", s.pos, p.pos, pos_text);
@@ -671,7 +845,7 @@ fn object_fields(
     field!(text, prev, "size", s.uniform_size(), p.uniform_size(), num);
     field!(text, prev, "importance", s.importance, p.importance, num);
     field!(text, prev, "gain", s.gain, p.gain, gain_text);
-    ramp_field(text, s.ramp, prev.map(|p| p.ramp), in_file);
+    field!(text, prev, "rampLength", s.ramp, p.ramp, |v: u32| v);
     field!(
         text,
         prev,
@@ -710,6 +884,23 @@ fn object_fields(
 mod tests {
     use super::*;
 
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("oadec-damf-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The low-frequency channel and one object.
+    fn one_object() -> Program {
+        Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        }
+    }
+
     fn object(pos: [f32; 3], gain: Gain) -> ObjectState {
         ObjectState {
             active: true,
@@ -745,9 +936,8 @@ mod tests {
                 ..DamfOptions::default()
             };
             let w = DamfWriter::create(&dir, "w", &program, 48_000, &options).unwrap();
-            let text = std::fs::read_to_string(dir.join("w.atmos")).unwrap();
             w.finish().unwrap();
-            text
+            std::fs::read_to_string(dir.join("w.atmos")).unwrap()
         };
         let plain = header(None);
         assert!(!plain.contains("warpMode"), "{plain}");
@@ -769,7 +959,7 @@ mod tests {
     }
 
     /// DAMF has one `size`: the width is written, axes that differ are
-    /// counted, and a depth- or height-only change writes no line.
+    /// counted, and a depth- or height-only change is counted and is no event.
     #[test]
     fn size_is_written_from_the_width_and_axes_that_differ_are_counted() {
         use crate::loss::LossKind;
@@ -782,7 +972,8 @@ mod tests {
             dynamic_objects: 1,
         };
         let mut w =
-            DamfWriter::create(&dir, "t", &program, 48000, &DamfOptions::default()).unwrap();
+            DamfWriter::create_metadata(&dir, "t", &program, 48000, &DamfOptions::default())
+                .unwrap();
         let mut first = object([-1.0, 1.0, 0.0], Gain::Db(0));
         first.size = [0.2, 0.5, 0.8];
         let mut second = first.clone();
@@ -805,11 +996,8 @@ mod tests {
         assert_eq!(summary.losses.count(LossKind::SizeAxesCollapsed), 2);
         let md = std::fs::read_to_string(dir.join("t.atmos.metadata")).unwrap();
         assert!(md.contains("    size: 0.2\n"), "{md}");
-        let delta = md.rsplit("  - ID: 10\n").next().unwrap();
-        assert_eq!(
-            delta, "    samplePos: 1536\n",
-            "a depth-only change writes nothing"
-        );
+        assert_eq!(summary.events, 1);
+        assert!(!md.contains("samplePos: 1536"), "{md}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -862,53 +1050,35 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A file of the set made before the one that cannot be made, and that
-    /// cannot be taken back, is handed over with the error, a line for
-    /// each such file in the order they were made; the error is written as
-    /// the one of a set whose files all went. Held open here without
-    /// letting it be deleted, which only Windows refuses a removal for.
+    /// Files of an earlier set that another program holds are no obstacle to
+    /// a set that cannot be made, which leaves them as they are: up to round
+    /// 18 they were emptied, and said to be what could not be taken back.
     #[cfg(windows)]
     #[test]
-    fn r12_p5_a_set_half_made_hands_over_what_it_could_not_take_back() {
+    fn r12_p5_a_set_half_made_leaves_the_files_another_program_holds() {
         use std::os::windows::fs::OpenOptionsExt as _;
-        let dir = std::env::temp_dir().join(format!("oadec-damf-held-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("t.atmos.audio")).unwrap();
-        let hold = |name: &str| {
+        let dir = temp("held");
+        std::fs::create_dir(dir.join("t.atmos.audio")).unwrap();
+        let held = ["t.atmos", "t.atmos.metadata"].map(|name| {
             let path = dir.join(name);
-            std::fs::write(&path, b"").unwrap();
+            std::fs::write(&path, b"held").unwrap();
             let file = std::fs::OpenOptions::new()
                 .read(true)
                 .share_mode(0x1 | 0x2)
                 .open(&path)
                 .unwrap();
             (path, file)
-        };
-        let held = [hold("t.atmos"), hold("t.atmos.metadata")];
-        let program = Program {
-            beds: vec![vec![BedChannel::LFE]],
-            isf_index: None,
-            isf_objects: 0,
-            dynamic_objects: 1,
-        };
-        let Err(made) = DamfWriter::create(&dir, "t", &program, 48000, &DamfOptions::default())
-        else {
-            panic!("the audio file cannot be made")
-        };
-        let DamfError::NotTakenBack { error, lines } = &made else {
-            panic!("nor the others taken back: {made}")
+        });
+        let made = DamfWriter::create(&dir, "t", &one_object(), 48000, &DamfOptions::default());
+        let Err(DamfError::Io(error)) = made else {
+            panic!("the audio file cannot be made, and the others go")
         };
         let named = dir.join("t.atmos.audio").display().to_string();
         assert!(error.to_string().contains(&named), "{error}");
-        assert_eq!(made.to_string(), error.to_string());
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        for (line, (path, _)) in lines.iter().zip(&held) {
-            let want = format!(
-                "warning: {} could not be taken back after the failed write: ",
-                path.display()
-            );
-            assert!(line.starts_with(&want), "{line}");
+        for (path, _) in &held {
+            assert_eq!(std::fs::read(path).unwrap(), b"held");
         }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
         drop(held);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -959,7 +1129,8 @@ mod tests {
             dynamic_objects: 1,
         };
         let mut w =
-            DamfWriter::create(&dir, "t", &program, 48000, &DamfOptions::default()).unwrap();
+            DamfWriter::create_metadata(&dir, "t", &program, 48000, &DamfOptions::default())
+                .unwrap();
         for pos in [0u64, 48_000, 24_000] {
             w.push_event(&Event {
                 id: 10,
@@ -982,6 +1153,38 @@ mod tests {
             .filter_map(|l| l.strip_prefix("    samplePos: "))
             .collect();
         assert_eq!(order, ["0", "48000", "24000"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The events of a set without audio do not wait for its end where it is
+    /// told its frames as they pass, but for those past the frames told.
+    #[test]
+    fn events_without_audio_wait_for_the_frames_told_only() {
+        let dir = temp("told");
+        let program = one_object();
+        let mut w =
+            DamfWriter::create_metadata(&dir, "t", &program, 48_000, &DamfOptions::default())
+                .unwrap();
+        let mut previous = None;
+        let mut event = |sample_pos| {
+            let state = ElementState::Object(object([sample_pos as f32, 0.0, 0.0], Gain::Db(0)));
+            Event {
+                id: 10,
+                sample_pos,
+                previous: previous.replace(state.clone()),
+                state,
+            }
+        };
+        for frame in 0..1000 {
+            for offset in [0, 40, 80] {
+                w.push_event(&event(frame * 40 + offset)).unwrap();
+            }
+            w.write_frames(std::iter::repeat_n(&[][..], 40), 0).unwrap();
+            assert_eq!(w.held.len(), if frame == 0 { 2 } else { 4 }, "{frame}");
+        }
+        w.ends_at(40_000);
+        let summary = w.finish().unwrap();
+        assert_eq!(summary.losses.count(LossKind::EventBeyondEndDropped), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1060,7 +1263,7 @@ mod tests {
         let second = object([0.5, 1.0, 0.0], Gain::Db(-3));
         w.push_event(&Event {
             id: 10,
-            sample_pos: 1536,
+            sample_pos: 2,
             state: ElementState::Object(second),
             previous: Some(ElementState::Object(first)),
         })
@@ -1092,7 +1295,7 @@ mod tests {
         let diff = md.rsplit("  - ID: 10\n").next().unwrap();
         assert_eq!(
             diff,
-            "    samplePos: 1536\n    pos: [0.5, 1, 0]\n    gain: -3\n"
+            "    samplePos: 2\n    pos: [0.5, 1, 0]\n    gain: -3\n"
         );
 
         let audio = std::fs::read(dir.join("t.atmos.audio")).unwrap();
@@ -1240,5 +1443,172 @@ mod tests {
                 assert_eq!(layout, STANDARD_BED, "{coded:?}");
             }
         }
+    }
+    /// What YAML reads of `value`, the text after `name: `: the plain and the
+    /// quoted forms of one line, by the rules of YAML 1.2 (7.3), written here
+    /// apart from what writes them. `None` where it is no such value.
+    fn yaml_read(value: &str) -> Option<String> {
+        if let Some(rest) = value.strip_prefix('\'') {
+            let inner = rest.strip_suffix('\'')?;
+            let halves = inner.replace("''", "");
+            return (!halves.contains('\'')).then(|| inner.replace("''", "'"));
+        }
+        if let Some(rest) = value.strip_prefix('"') {
+            let mut chars = rest.strip_suffix('"')?.chars();
+            let mut read = String::new();
+            while let Some(ch) = chars.next() {
+                read.push(match ch {
+                    '"' => return None,
+                    '\\' => match chars.next()? {
+                        'u' => {
+                            let code: String = chars.by_ref().take(4).collect();
+                            char::from_u32(u32::from_str_radix(&code, 16).ok()?)?
+                        }
+                        ch @ ('"' | '\\') => ch,
+                        _ => return None,
+                    },
+                    ch => ch,
+                });
+            }
+            return Some(read);
+        }
+        let mut start = value.chars();
+        let first = start.next()?;
+        let blank_after = start.next().is_none_or(|ch| ch == ' ');
+        if ",[]{}#&*!|>%@`".contains(first) || "-?:".contains(first) && blank_after {
+            return None;
+        }
+        // a comment ends it, and blanks around it are not of it
+        let plain = value.split(" #").next()?.trim_matches(' ');
+        (!plain.contains(": ") && !plain.ends_with(':')).then(|| plain.to_string())
+    }
+
+    /// The names in the header read back as they are, whatever they hold, and
+    /// one that needs no quotes has none, as before.
+    #[test]
+    fn r19_p2_the_names_in_the_header_read_back_as_they_are() {
+        for (base, quote) in [
+            ("film", ""),
+            ("Bir Dilim Ekmek", ""),
+            (
+                "\u{11f}\u{fc}\u{15f}\u{131}\u{f6}\u{e7} \u{130}ZM\u{130}R",
+                "",
+            ),
+            ("film#1", ""),
+            ("-film", ""),
+            ("film:b", ""),
+            ("it's", ""),
+            ("5\" reel", ""),
+            ("a, [b] {c}", ""),
+            ("film #1", "'"),
+            (" film", "'"),
+            ("#film", "'"),
+            ("film: part one", "'"),
+            ("film: it's #1", "'"),
+            ("- film", "'"),
+            ("? film", "'"),
+            ("'film'", "'"),
+            ("\"film\"", "'"),
+            ("%film", "'"),
+            ("@film", "'"),
+            ("`film", "'"),
+            ("&film", "'"),
+            ("*film", "'"),
+            ("!film", "'"),
+            ("|film", "'"),
+            (">film", "'"),
+            (",film", "'"),
+            ("[film]", "'"),
+            ("]film", "'"),
+            ("{film}", "'"),
+            ("}film", "'"),
+            ("a\tb", "\""),
+            ("a\nb", "\""),
+            ("a\u{85}\"\u{2028}", "\""),
+            ("\u{feff}film", "\""),
+        ] {
+            let folder = Path::new("folder # one");
+            let names =
+                ["", ".metadata", ".audio"].map(|end| folder.join(format!("{base}.atmos{end}")));
+            let header = Header {
+                before: "before\n".into(),
+                after: "after\n".into(),
+            };
+            // without the audio file, the name that goes with the set
+            for files in [&names[..], &names[..2]] {
+                let text = header.text(files);
+                let lines: Vec<&str> = text.split('\n').collect();
+                assert_eq!((lines[0], lines[3], lines.len()), ("before", "after", 5));
+                for (line, (field, file)) in lines[1..].iter().zip([
+                    ("    metadata: ", format!("{base}.atmos.metadata")),
+                    ("    audio: ", format!("{base}.atmos.audio")),
+                ]) {
+                    let value = line.strip_prefix(field).unwrap();
+                    assert_eq!(yaml_read(value), Some(file.clone()), "{value}");
+                    if quote.is_empty() {
+                        assert_eq!(value, file);
+                    } else {
+                        assert!(value.starts_with(quote), "{value}");
+                    }
+                }
+            }
+        }
+        // what no name of a set ends in, and what Windows takes for a folder
+        for (text, want) in [
+            ("film:", "'film:'"),
+            ("film ", "'film '"),
+            ("a\\b", "a\\b"),
+            ("a\\\n", "\"a\\\\\\u000A\""),
+        ] {
+            assert_eq!(yaml_text(text), want);
+            assert_eq!(yaml_read(want).as_deref(), Some(text));
+        }
+    }
+
+    /// The set that was at the names is there, byte for byte, until the new
+    /// one is whole: while it is written, and after a set that was discarded
+    /// or dropped. Of a set without its audio the old audio stays for good.
+    #[test]
+    fn r19_p2_the_old_set_stays_until_the_new_one_is_whole() {
+        let dir = temp("old-set");
+        let path = |end: &str| dir.join(format!("t.atmos{end}"));
+        let ends = ["", ".metadata", ".audio"];
+        let read = || ends.map(|end| std::fs::read(path(end)).unwrap());
+        for with_audio in [true, false] {
+            for end in ["drop", "discard", "finish"] {
+                for end in ends {
+                    std::fs::write(path(end), b"old").unwrap();
+                }
+                let make = if with_audio {
+                    DamfWriter::create
+                } else {
+                    DamfWriter::create_metadata
+                };
+                let mut w =
+                    make(&dir, "t", &one_object(), 48_000, &DamfOptions::default()).unwrap();
+                if with_audio {
+                    w.write_frame(&[1, 2]).unwrap();
+                }
+                assert_eq!(w.written_paths().len(), 2 + usize::from(with_audio));
+                assert_eq!(read(), [b"old"; 3]);
+                match end {
+                    "drop" => drop(w),
+                    "discard" => assert!(w.discard().is_empty()),
+                    _ => {
+                        w.finish().unwrap();
+                        let new = read().map(|bytes| bytes != b"old");
+                        assert_eq!(new, [true, true, with_audio]);
+                        let header = std::fs::read_to_string(path("")).unwrap();
+                        let names = "    metadata: t.atmos.metadata\n    audio: t.atmos.audio\n";
+                        assert!(header.contains(names), "{header}");
+                    }
+                }
+                if end != "finish" {
+                    assert_eq!(read(), [b"old"; 3], "{end}");
+                }
+                assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "{end}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

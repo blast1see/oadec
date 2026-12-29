@@ -585,13 +585,73 @@ fn a_truehd_object_output_is_split_into_sets() {
     );
     assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
     assert!(dir.join("adm.wav").exists() && dir.join("adm.002.wav").exists());
-    // without split: one set, the first part's
+    // without split: one set, the first part's, partial
     let stop = dir.join("stop");
     let ran = decode(&dir, "both", &both, &["--format", "damf"], &stop);
     assert_eq!(ran.status.code(), Some(7), "{}", text(&ran.stderr));
     assert!(!text(&ran.stderr).contains("split at"));
-    assert_eq!(damf_set(&stop), damf_set(&alone));
-    assert!(!dir.join("stop.002.atmos").exists());
+    assert_eq!(damf_set(&dir.join("stop.partial")), damf_set(&alone));
+    assert!(!dir.join("stop.atmos").exists());
+    assert!(!dir.join("stop.002.partial.atmos").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The loss report of the second set may not take the name of a file of the
+/// first, which no run has made yet: that is refused before anything is
+/// opened.
+#[test]
+fn r19_p2_the_loss_report_of_a_part_is_no_file_of_another_set() {
+    let dir = temp("losses-of-a-part");
+    let scene = fixture("authored-scene.mlp");
+    let both = [scene.clone(), fixture("truehd-20-44k.thd"), scene].concat();
+    let split = ["--on-layout-change", "split", "--loss-report"];
+    let out = dir.join("film.002");
+    for (format, losses, refused) in [
+        ("damf", "film.atmos", true),
+        ("adm", "film.wav", true),
+        ("damf", "film.json", false),
+    ] {
+        let losses = dir.join(losses);
+        let mut args = vec!["--format", format];
+        args.extend(split);
+        args.push(losses.to_str().unwrap());
+        let ran = decode(&dir, "both", &both, &args, &out);
+        let said = text(&ran.stderr);
+        let code = if refused { 2 } else { 0 };
+        assert_eq!(ran.status.code(), Some(code), "{format}: {said}");
+        let made = std::fs::read_dir(&dir).unwrap().filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("film")
+        });
+        assert_eq!(made.count(), if refused { 0 } else { 2 * 3 + 2 }, "{said}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The loss reports of the sets are on the disk before one of them takes its
+/// name: where that of the second set cannot get there, the first is not
+/// written either.
+#[test]
+fn r19_p2_the_loss_reports_of_the_parts_take_their_names_once_all_are_on_the_disk() {
+    let dir = temp("losses-no-disk");
+    let scene = fixture("authored-scene.mlp");
+    let both = [scene.clone(), fixture("truehd-20-44k.thd"), scene].concat();
+    let [first, second] =
+        ["l.fails-to-sync.json", "l.fails-to-sync.002.json"].map(|name| dir.join(name));
+    let mut args = vec!["--format", "damf", "--on-layout-change", "split"];
+    args.extend(["--loss-report", first.to_str().unwrap()]);
+    // the one of the first set is new, which nothing is asked of
+    std::fs::write(&second, b"old").unwrap();
+    let ran = decode(&dir, "both", &both, &args, &dir.join("film"));
+    let said = text(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(2), "{said}");
+    assert!(said.contains("l.fails-to-sync.002.json"), "{said}");
+    assert!(!first.exists(), "{said}");
+    assert_eq!(std::fs::read(&second).unwrap(), b"old", "{said}");
+    std::fs::remove_file(&second).unwrap();
+    let ran = decode(&dir, "both", &both, &args, &dir.join("film"));
+    assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
+    assert!(first.exists() && second.exists());
     std::fs::remove_dir_all(&dir).ok();
 }
 

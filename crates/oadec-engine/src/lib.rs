@@ -50,6 +50,7 @@
 
 pub mod api;
 mod behind;
+pub mod burst;
 mod calls;
 pub mod census;
 pub mod damf;
@@ -58,10 +59,13 @@ pub mod eac3;
 pub mod eac3_objects;
 pub mod emdf;
 mod erasure;
+mod fill;
 pub mod hrir;
 pub mod info;
 pub mod input;
 pub mod integrity;
+mod joc_part;
+pub mod missing;
 pub mod oamd;
 pub mod object_stream;
 pub mod output;
@@ -74,6 +78,7 @@ pub mod spool;
 pub mod stream;
 pub mod threads;
 pub mod verify;
+mod vouch;
 
 #[cfg(doctest)]
 #[doc = include_str!("../../../docs/streaming.md")]

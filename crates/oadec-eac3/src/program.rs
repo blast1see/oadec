@@ -495,6 +495,14 @@ pub struct ProgramFrame {
     pub parts: Vec<Part>,
     /// The group followed a CRC failure whose substream could not be resolved.
     pub unresolved_crc: bool,
+    /// Dependent syncframes of the group that would not decode. They are not
+    /// among `parts`.
+    pub undecoded_dependents: u32,
+    /// Whether the checksum holds of the last dependent syncframe of the
+    /// group, where that one would not decode: the frame that carries the
+    /// metadata (TS 103 420 clause 8.2), which [`Self::metadata_part`] then
+    /// is not.
+    pub undecoded_carrier_crc: Option<bool>,
     /// This group carried a different set of channels from the programme's.
     /// Under [`LayoutPolicy::Fixed`] the programme's are the first group's,
     /// and the ones this group did not carry are silent; under
@@ -505,9 +513,65 @@ pub struct ProgramFrame {
     /// layout: the programme's channels materialised, with silence where this
     /// group had nothing.
     filled: Vec<Vec<f32>>,
+    /// See [`Self::tail`].
+    tail: Option<Box<Self>>,
 }
 
 impl ProgramFrame {
+    /// Puts the silence of `groups` missing frame groups before this one, and
+    /// parts what this group shares with the one before the place, where
+    /// each side then is what it is without the other. The decoder has to
+    /// keep the parts ([`ProgramDecoder::keeping_seams`]), and neither group
+    /// may have changed the channels ([`Self::layout_changed`]).
+    pub fn put_silence_before(&mut self, groups: u64) {
+        self.leading_silence += groups * self.samples() as u64;
+        let mut parts = Vec::with_capacity(self.parts.len());
+        for part in &mut self.parts {
+            let samples = part.decoded.header.samples();
+            let mut decoded = Decoded {
+                pcm: Vec::new(),
+                skip_fields: Vec::new(),
+                seams: Vec::new(),
+                ..part.decoded.clone()
+            };
+            let seams = std::mem::take(&mut part.decoded.seams);
+            for (pcm, seam) in part.decoded.pcm.iter_mut().zip(&seams) {
+                pcm[..seam.own.len()].copy_from_slice(&seam.own);
+                let mut tail = seam.before.to_vec();
+                tail.resize(samples, 0.0);
+                decoded.pcm.push(tail);
+            }
+            parts.push(Part {
+                key: part.key,
+                locations: part.locations.clone(),
+                lfe_implied: part.lfe_implied,
+                decoded,
+            });
+        }
+        self.tail = Some(Box::new(Self {
+            index: self.index,
+            offset: self.offset,
+            leading_silence: 0,
+            leading_crc_frames: 0,
+            layout: self.layout.clone(),
+            parts,
+            unresolved_crc: false,
+            undecoded_dependents: 0,
+            undecoded_carrier_crc: None,
+            layout_changed: false,
+            filled: Vec::new(),
+            tail: None,
+        }));
+    }
+
+    /// The first group of the silence [`Self::put_silence_before`] put before
+    /// this one: what the group before the place still had to give, and
+    /// silence after it. [`Self::leading_silence`] counts its samples.
+    #[must_use]
+    pub fn tail(&self) -> Option<&Self> {
+        self.tail.as_deref()
+    }
+
     /// The independent substream of the group.
     #[must_use]
     pub fn core(&self) -> &Decoded {
@@ -687,6 +751,10 @@ struct GroupSlot {
     index: u64,
     offset: u64,
     unresolved_crc: bool,
+    /// See [`ProgramFrame::undecoded_dependents`] and
+    /// [`ProgramFrame::undecoded_carrier_crc`].
+    undecoded_dependents: u32,
+    undecoded_carrier_crc: Option<bool>,
     leading_silence: u64,
     leading_crc_frames: u64,
     /// Substream slots fed this group, in bitstream order.
@@ -1110,6 +1178,8 @@ pub struct ProgramDecoder {
     /// The enhanced coupling model every decoder of the programme is told
     /// ([`Self::with_ecpl_model`]).
     ecpl_model: ecpl::Model,
+    /// See [`Self::keeping_seams`].
+    seams: bool,
 }
 
 impl ProgramDecoder {
@@ -1158,7 +1228,17 @@ impl ProgramDecoder {
             core_scope: ProgrammeScope::Unknown,
             decorrelated: Vec::new(),
             ecpl_model: ecpl::Model::Off,
+            seams: false,
         }
+    }
+
+    /// This decoder, if `on`, so that silence can be put before the groups it
+    /// hands out ([`ProgramFrame::put_silence_before`]). Given before the
+    /// first frame.
+    #[must_use]
+    pub fn keeping_seams(mut self, on: bool) -> Self {
+        self.seams = on;
+        self
     }
 
     /// This decoder, with `model` laid over the amplitude-only reading of
@@ -1212,6 +1292,9 @@ impl ProgramDecoder {
         }
         dec.set_aht_coupling_fill(self.config.aht_coupling_fill);
         dec.set_on_crc_error(self.on_crc_error);
+        if self.seams {
+            dec.keep_seams();
+        }
         dec
     }
 
@@ -1617,6 +1700,8 @@ impl ProgramDecoder {
                 index: self.next_group,
                 offset: input.offset,
                 unresolved_crc: false,
+                undecoded_dependents: 0,
+                undecoded_carrier_crc: None,
                 leading_silence: std::mem::take(&mut self.prefix_silence),
                 leading_crc_frames: std::mem::take(&mut self.prefix_crc_frames),
                 members: Vec::new(),
@@ -1642,6 +1727,7 @@ impl ProgramDecoder {
             return Ok(());
         }
         open.members.push(slot);
+        open.undecoded_carrier_crc = None;
         let scope = if dependent {
             // the first dependent frame of a 7.1 group is the one its core
             // waited for
@@ -1714,6 +1800,8 @@ impl ProgramDecoder {
                     // `pop` waiting for a frame that will never arrive
                     if let Some(open) = self.open.as_mut() {
                         open.members.retain(|&s| s != slot);
+                        open.undecoded_dependents += 1;
+                        open.undecoded_carrier_crc = Some(input.crc_holds());
                     }
                 } else {
                     // The programme is what its independent substream makes
@@ -2069,8 +2157,11 @@ impl ProgramDecoder {
                 layout,
                 parts,
                 unresolved_crc: g.unresolved_crc,
+                undecoded_dependents: g.undecoded_dependents,
+                undecoded_carrier_crc: g.undecoded_carrier_crc,
                 layout_changed,
                 filled: Vec::new(),
+                tail: None,
             });
         }
         let programme = self.layout.get_or_insert_with(|| layout.clone());
@@ -2121,8 +2212,11 @@ impl ProgramDecoder {
             layout,
             parts,
             unresolved_crc: g.unresolved_crc,
+            undecoded_dependents: g.undecoded_dependents,
+            undecoded_carrier_crc: g.undecoded_carrier_crc,
             layout_changed,
             filled,
+            tail: None,
         })
     }
 }
@@ -2612,6 +2706,8 @@ mod tests {
             index: 0,
             offset: 0,
             unresolved_crc: false,
+            undecoded_dependents: 0,
+            undecoded_carrier_crc: None,
             leading_silence: 0,
             leading_crc_frames: 0,
             members: vec![core, dep],
@@ -2667,6 +2763,7 @@ mod tests {
             crc_concealed: false,
             header_lost: false,
             breaches: Vec::new(),
+            seams: Vec::new(),
         }
     }
 
@@ -2719,6 +2816,8 @@ mod tests {
                 index,
                 offset: 0,
                 unresolved_crc: false,
+                undecoded_dependents: 0,
+                undecoded_carrier_crc: None,
                 leading_silence: 0,
                 leading_crc_frames: 0,
                 members,
@@ -2767,6 +2866,8 @@ mod tests {
                 index,
                 offset: 0,
                 unresolved_crc: false,
+                undecoded_dependents: 0,
+                undecoded_carrier_crc: None,
                 leading_silence: 0,
                 leading_crc_frames: 0,
                 members,

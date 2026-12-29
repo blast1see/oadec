@@ -1621,6 +1621,12 @@ impl Report {
         if self.census {
             value["census"] = crate::census::json(&scan.census, carried_substreams(scan));
         }
+        value["missing"] = scan.missing.to_json();
+        value["missing_count"] = json!(scan.missing.count());
+        let suspect = scan.suspect.end();
+        if suspect.count() > 0 {
+            value["suspect"] = suspect.to_json();
+        }
         value["clean"] = serde_json::json!(self.clean);
         value["seconds"] = serde_json::json!(self.elapsed);
         value["realtime_factor"] = serde_json::json!(self.speed());
@@ -1834,6 +1840,11 @@ impl Report {
         match speed {
             Some(x) => writeln!(out, "Speed:             {elapsed:.2} s ({x:.0}x realtime)")?,
             None => writeln!(out, "Speed:             {elapsed:.2} s")?,
+        }
+        scan.suspect.end().print(out)?;
+        scan.missing.print(out)?;
+        if scan.missing.count() > 0 {
+            writeln!(out, "{}", crate::integrity::MISSING_PLACE)?;
         }
         writeln!(
             out,

@@ -33,7 +33,7 @@ use crate::state::{
     SubstreamState,
 };
 use crate::sync::MajorSync;
-use crate::timing::{StreamTiming, TimingModel};
+use crate::timing::{Branch, StreamTiming, TimingModel};
 
 mod section;
 pub use section::Section;
@@ -245,8 +245,22 @@ pub struct Decoded<'a> {
     /// The output is silence standing in for damage
     /// ([`Decoder::decode_concealing`]).
     pub concealed: bool,
+    /// The largest magnitude in each of the `channels` of `pcm`, which the
+    /// decode has at hand; what follows them says nothing. `None` where it has
+    /// not, as of the samples of a [`Section`], or of a unit whose channels
+    /// become more within it.
+    pub peaks: Option<&'a [f32; MAX_CHANNELS]>,
     /// See [`Decoder::output_delta`].
     pub output_delta: Option<u16>,
+    /// The timing jump judged at a restart header of the unit, if any.
+    pub branch: Option<Branch>,
+    /// Access units are missing right before this one, which has no restart
+    /// header ([`TimingModel::late_arrival`]).
+    pub lost_before: bool,
+    /// The samples rest on access units that are missing: a substream of the
+    /// presentation has had no restart header since `lost_before`. They may
+    /// be anything, the right ones among them.
+    pub suspect: bool,
 }
 
 /// What a decoder does at a major sync that changes the configuration it was
@@ -417,7 +431,12 @@ impl SubstreamDecoder {
     }
 
     /// Loads the scaled matrix and delta coefficients after a `matrixing()` block.
-    fn update_matrices(&mut self, ss: &SubstreamState, m: Matrixing) {
+    ///
+    /// A matrix coefficient of `frac_bits + 2` bits always fits: scaled, it is
+    /// at most `2^(19 + cf_shift_code)`. A delta has its own size, and one
+    /// that does not fit the 32 bits it is kept in is refused: what is left
+    /// of it would move the matrix somewhere else.
+    fn update_matrices(&mut self, ss: &SubstreamState, m: Matrixing) -> Result<()> {
         let mmc = ss.max_matrix_chan;
         match ss.sync_word {
             SYNC_A | SYNC_B => {
@@ -446,7 +465,13 @@ impl SubstreamDecoder {
                                 - i32::from(ss.frac_bits[pmi])
                                 - i32::from(ss.delta_precision[pmi]);
                             for ch in 0..=mmc {
-                                self.d[pmi][ch] = shift_left(ss.delta_cf[pmi][ch], shift);
+                                let delta = i64::from(ss.delta_cf[pmi][ch]) << shift;
+                                self.d[pmi][ch] = i32::try_from(delta).map_err(|_| {
+                                    Error::malformed(format!(
+                                        "matrix {pmi} channel {ch}: delta {} out of range",
+                                        ss.delta_cf[pmi][ch]
+                                    ))
+                                })?;
                             }
                         }
                     }
@@ -455,6 +480,7 @@ impl SubstreamDecoder {
                 }
             }
         }
+        Ok(())
     }
 
     /// Recorrelates channel `ch` for samples `n0..n1` of `buf`.
@@ -637,26 +663,110 @@ fn shifted_in(hist: &[i32; FILTER_ORDER], value: i32) -> [i32; FILTER_ORDER] {
     core::array::from_fn(|k| if k == 0 { value } else { hist[k - 1] })
 }
 
-/// Remaps the first `w` channels of a rematrixed `row` to `out` by their
-/// output shifts and assignment; returns the row's lossless check word and
-/// the bits it uses.
-#[inline(always)]
-fn remap(
-    row: &[i32; REMATRIX_COLUMNS],
-    out: &mut [i32; MAX_CHANNELS],
-    w: usize,
-    output_shift: &[i8; MAX_CHANNELS],
-    ch_assign: &[u8; MAX_CHANNELS],
-) -> (u32, u32) {
-    let mut check = 0u32;
-    let mut bits = 0u32;
-    for chi in 0..w {
-        let v = shift_left(row[chi], i32::from(output_shift[chi]));
-        out[usize::from(ch_assign[chi])] = v;
-        check ^= (v as u32 & 0xFF_FFFF) << (chi & 7);
-        bits |= (v ^ (v >> 31)) as u32;
+/// What the samples of a channel come to over some rows: the largest and the
+/// smallest, or nought, and all of them folded by exclusive or.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Extent {
+    most: i32,
+    least: i32,
+    folded: i32,
+}
+
+/// The [`Extent`] of each of the first `w` channels of `rows`; the others are
+/// not to be read.
+///
+/// Every sample of a stream comes here, once: `f32` is what every x86-64 has
+/// a largest and a smallest of for several at a time. It holds a sample of 24
+/// bits as it is; where one is wider the rows are gone over again.
+fn extents(rows: &[[i32; REMATRIX_COLUMNS]], w: usize) -> [Extent; MAX_CHANNELS] {
+    fn of<const N: usize>(rows: &[[i32; REMATRIX_COLUMNS]], w: usize) -> [Extent; MAX_CHANNELS] {
+        let (mut most, mut least, mut folded) = ([0f32; N], [0f32; N], [0i32; N]);
+        for row in rows {
+            for c in 0..N {
+                folded[c] ^= row[c];
+                let v = row[c] as f32;
+                most[c] = if v > most[c] { v } else { most[c] };
+                least[c] = if v < least[c] { v } else { least[c] };
+            }
+        }
+        core::array::from_fn(|c| {
+            if c >= w.min(N) {
+                return Extent {
+                    most: 0,
+                    least: 0,
+                    folded: 0,
+                };
+            }
+            let folded = folded[c];
+            let (most, least) = if most[c].max(-least[c]) < EXACT {
+                (most[c] as i32, least[c] as i32)
+            } else {
+                rows.iter().fold((0, 0), |(most, least), row| {
+                    (row[c].max(most), row[c].min(least))
+                })
+            };
+            Extent {
+                most,
+                least,
+                folded,
+            }
+        })
     }
-    (check, bits)
+    /// Every whole number under it is one an `f32` holds.
+    const EXACT: f32 = (1 << 24) as f32;
+    match w {
+        0..=2 => of::<2>(rows, w),
+        3..=6 => of::<6>(rows, w),
+        7..=8 => of::<8>(rows, w),
+        9..=12 => of::<12>(rows, w),
+        _ => of::<16>(rows, w),
+    }
+}
+
+/// Writes channel `chi` of `rows` to column `ch` of `out`, shifted.
+fn remap(
+    rows: &[[i32; REMATRIX_COLUMNS]],
+    out: &mut [[i32; MAX_CHANNELS]],
+    (chi, ch): (usize, usize),
+    shift: i32,
+) {
+    let rows = rows.iter().zip(out);
+    if shift == 0 {
+        rows.for_each(|(row, out)| out[ch] = row[chi]);
+    } else {
+        rows.for_each(|(row, out)| out[ch] = shift_left(row[chi], shift));
+    }
+}
+
+/// The bits `v` needs, the lowest ones of the result: it is folded to `2v`,
+/// or `-2v - 1` below nought, and fits a two's complement number of `n` bits,
+/// the sign one of them, exactly where nothing is left of the fold above bit
+/// `n`; with `n = 0` nought alone does. This is what `max_bits` counts
+/// (`docs/truehd.md`, *Restart header*).
+const fn needs(v: i32) -> u32 {
+    ((v << 1) ^ (v >> 31)) as u32
+}
+
+/// Writes channel `chi` of `rows` to column `ch` of `out`, where its shift,
+/// which is above nought, takes a sample past 32 bits: it is the nearest
+/// value there is, as every writer makes of one past 24, and not the low bits
+/// left of it, which may be any value.
+#[cold]
+fn hold_to_32_bits(
+    rows: &[[i32; REMATRIX_COLUMNS]],
+    out: &mut [[i32; MAX_CHANNELS]],
+    (chi, ch): (usize, usize),
+    shift: i32,
+) {
+    for (row, out) in rows.iter().zip(out) {
+        out[ch] = held(row[chi], shift);
+    }
+}
+
+/// `v` shifted by `shift`, which is above nought, or the nearest value.
+fn held(v: i32, shift: i32) -> i32 {
+    let wide = i64::from(v) << shift;
+    wide.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
 /// Shifts left by a possibly negative amount (a negative amount shifts right).
@@ -816,7 +926,8 @@ struct Lane {
     lossless_accum: u32,
     /// Lossless check word of the previous access unit.
     lossless_prev: u32,
-    /// Sign-folded OR of every output of the access unit.
+    /// The bits the outputs of the access unit need ([`needs`]): the highest
+    /// is the one of all of them, and is all that is read.
     output_bits: u32,
     /// Part of the section since the restart header of `top` was concealed,
     /// so its lossless check word cannot hold.
@@ -848,6 +959,16 @@ struct Lane {
     silent: bool,
     /// The first fault of this unit.
     fault: Option<usize>,
+    /// The peak of each output over the rows of the access unit rematrixed so
+    /// far, and how many they are.
+    peaks: [f32; MAX_CHANNELS],
+    measured: usize,
+    /// The fewest channels a block of the access unit was rematrixed to.
+    narrowest: usize,
+    /// See [`Decoded::lost_before`].
+    lost_before: bool,
+    /// The substreams [`Decoded::suspect`] is said for, a bit each.
+    suspect: u8,
     outcome: Outcome,
 }
 
@@ -904,6 +1025,11 @@ impl Lane {
             damaged: [false; 4],
             silent: false,
             fault: None,
+            peaks: [0.; MAX_CHANNELS],
+            measured: 0,
+            narrowest: MAX_CHANNELS,
+            lost_before: false,
+            suspect: 0,
             outcome: Outcome::Pending,
         })
     }
@@ -932,6 +1058,7 @@ impl Lane {
         self.timing.begin_again(timing);
         self.unit_open = false;
         self.output_delta = None;
+        self.suspect = 0;
         self.damaged = [false; 4];
     }
 
@@ -1007,16 +1134,24 @@ impl Lane {
         self.spoiled = false;
     }
 
-    /// The end of the access unit in `top`: the `max_bits` check and
-    /// duplicate detection.
-    fn end_of_top(&mut self, i: usize, max_bits: u8) {
-        if self.output_bits >> max_bits != 0 {
-            self.stats.max_bits_violations += 1;
+    /// Whether the outputs of the access unit so far need more than
+    /// `max_bits` bits, which is noted. A unit that is silent for the damage
+    /// of a substream under `top` has no outputs of its own to hold to it.
+    fn exceeds(&mut self, i: usize, max_bits: u8) -> bool {
+        let over = !self.silent && self.output_bits >> max_bits != 0;
+        if over {
             let unit = self.unit_index;
             self.stats.note(|| {
                 format!("access unit {unit}: substream {i}: outputs exceed max_bits {max_bits}")
             });
         }
+        over
+    }
+
+    /// The end of the access unit in `top`: the `max_bits` check and
+    /// duplicate detection.
+    fn end_of_top(&mut self, i: usize, max_bits: u8) {
+        self.stats.max_bits_violations += u64::from(self.exceeds(i, max_bits));
         if self.duplicate_timing && self.lossless_au == self.lossless_prev {
             self.duplicate_samples = true;
         }
@@ -1031,9 +1166,12 @@ impl Lane {
     /// before it wrote into that sample's row, a chain that two samples side
     /// by side run at once, and no sample reads another's row. The sums are
     /// of integers, the dither and the delta are those of each sample's own
-    /// index, and the check words fold by exclusive or and the bits by or,
-    /// so the result is the one of a sample at a time (round 10). Without it
-    /// every sample goes alone, which the tests hold the pairs to.
+    /// index, so the result is the one of a sample at a time (round 10).
+    /// Without it every sample goes alone, which the tests hold the pairs to.
+    ///
+    /// The table of dither is drawn at the start of the unit, and again where
+    /// the block opens with a restart header (`restarted`), whose seed it is
+    /// drawn from.
     #[allow(
         clippy::needless_range_loop,
         reason = "matrix rows, coefficients and bypassed bits share one index"
@@ -1048,6 +1186,7 @@ impl Lane {
         n0: usize,
         n1: usize,
         spa: usize,
+        restarted: bool,
         pairs: bool,
     ) {
         // Union of the recorrelated channels of every substream in the presentation.
@@ -1073,9 +1212,9 @@ impl Lane {
         if n0 == 0 {
             self.lossless_au = 0;
             self.output_bits = 0;
-            if sd.sync_word != SYNC_A {
-                fill_table_bc(&mut self.dither_seed, &mut self.dither_table[..table_len]);
-            }
+        }
+        if (n0 == 0 || restarted) && sd.sync_word != SYNC_A {
+            fill_table_bc(&mut self.dither_seed, &mut self.dither_table[..table_len]);
         }
         let recip = (1i64 << 16) / spa as i64;
         // A `0x31EC` matrix is interpolated over the access unit by a delta
@@ -1092,11 +1231,12 @@ impl Lane {
         let output = &mut *self.output;
         let dither_table = &self.dither_table;
         let mut dither_seed = self.dither_seed;
-        let mut lossless_au = self.lossless_au;
-        let mut lossless_accum = self.lossless_accum;
-        let mut output_bits = self.output_bits;
         let mut matrix_bypass_outputs = 0;
         let pairs = pairs && sd.sync_word != SYNC_A && sd.sync_word != SYNC_B;
+        // A delta may take all of its 32 bits, and so may a coefficient, which
+        // the delta is added to at the end of every unit: the sum of the
+        // samples by either may take more than 64. It wraps, and what is added
+        // to it does.
         let w = mmc + 1;
         let mut n = n0;
         while pairs && n + 1 < n1 {
@@ -1112,37 +1252,33 @@ impl Lane {
                     let d = &sd.d[pmi][..w];
                     for ch in 0..w {
                         let (a, b) = (i64::from(row_a[ch]), i64::from(row_b[ch]));
-                        acc_a += a * i64::from(m[ch]);
-                        acc_b += b * i64::from(m[ch]);
-                        delta_a += a * i64::from(d[ch]);
-                        delta_b += b * i64::from(d[ch]);
+                        acc_a = acc_a.wrapping_add(a * i64::from(m[ch]));
+                        acc_b = acc_b.wrapping_add(b * i64::from(m[ch]));
+                        delta_a = delta_a.wrapping_add(a * i64::from(d[ch]));
+                        delta_b = delta_b.wrapping_add(b * i64::from(d[ch]));
                     }
                 } else {
                     for ch in 0..w {
-                        acc_a += i64::from(row_a[ch]) * i64::from(m[ch]);
-                        acc_b += i64::from(row_b[ch]) * i64::from(m[ch]);
+                        acc_a = acc_a.wrapping_add(i64::from(row_a[ch]) * i64::from(m[ch]));
+                        acc_b = acc_b.wrapping_add(i64::from(row_b[ch]) * i64::from(m[ch]));
                     }
                 }
                 let scale = ss.dither_scale[pmi];
                 if scale != 0 {
                     let at = |n: usize| (matrices - pmi) * (2 * n + 1) + n;
-                    acc_a += i64::from(dither_table[at(n) & table_mask]) << (11 + scale);
-                    acc_b += i64::from(dither_table[at(n + 1) & table_mask]) << (11 + scale);
+                    let noise = |n| i64::from(dither_table[at(n) & table_mask]) << (11 + scale);
+                    acc_a = acc_a.wrapping_add(noise(n));
+                    acc_b = acc_b.wrapping_add(noise(n + 1));
                 }
-                acc_a += (delta_a >> MATRIX_FRAC) * n as i64 * (recip << 2);
-                acc_b += (delta_b >> MATRIX_FRAC) * (n + 1) as i64 * (recip << 2);
+                acc_a = acc_a.wrapping_add((delta_a >> MATRIX_FRAC) * n as i64 * (recip << 2));
+                acc_b =
+                    acc_b.wrapping_add((delta_b >> MATRIX_FRAC) * (n + 1) as i64 * (recip << 2));
                 let qss = ss.quant_step_size[out_ch];
                 let uncut = ss.lsb_bypass_bit_count[pmi] != 0;
                 row_a[out_ch] =
                     object_matrix_output(acc_a, qss, lsb_a[pmi], uncut, &mut matrix_bypass_outputs);
                 row_b[out_ch] =
                     object_matrix_output(acc_b, qss, lsb_b[pmi], uncut, &mut matrix_bypass_outputs);
-            }
-            for (k, row) in [(n, &*row_a), (n + 1, &*row_b)] {
-                let (check, bits) = remap(row, &mut output[k], w, &ss.output_shift, &sd.ch_assign);
-                lossless_au ^= check;
-                lossless_accum ^= check;
-                output_bits |= bits;
             }
             n += 2;
         }
@@ -1196,20 +1332,23 @@ impl Lane {
                         if moving[pmi] {
                             for ch in 0..=mmc {
                                 let v = i64::from(row[ch]);
-                                acc += v * i64::from(sd.m[pmi][ch]);
-                                acc_delta += v * i64::from(sd.d[pmi][ch]);
+                                acc = acc.wrapping_add(v * i64::from(sd.m[pmi][ch]));
+                                acc_delta = acc_delta.wrapping_add(v * i64::from(sd.d[pmi][ch]));
                             }
                         } else {
                             for ch in 0..=mmc {
-                                acc += i64::from(row[ch]) * i64::from(sd.m[pmi][ch]);
+                                let v = i64::from(row[ch]);
+                                acc = acc.wrapping_add(v * i64::from(sd.m[pmi][ch]));
                             }
                         }
                         let scale = ss.dither_scale[pmi];
                         if scale != 0 {
                             let index = (matrices - pmi) * (2 * n + 1) + n;
-                            acc += i64::from(dither_table[index & table_mask]) << (11 + scale);
+                            let noise = i64::from(dither_table[index & table_mask]);
+                            acc = acc.wrapping_add(noise << (11 + scale));
                         }
-                        acc += (acc_delta >> MATRIX_FRAC) * n as i64 * (recip << 2);
+                        let moved = (acc_delta >> MATRIX_FRAC) * n as i64 * (recip << 2);
+                        acc = acc.wrapping_add(moved);
                         row[out_ch] = object_matrix_output(
                             acc,
                             ss.quant_step_size[out_ch],
@@ -1220,16 +1359,48 @@ impl Lane {
                     }
                 }
             }
-            let (check, bits) = remap(row, &mut output[n], w, &ss.output_shift, &sd.ch_assign);
-            lossless_au ^= check;
-            lossless_accum ^= check;
-            output_bits |= bits;
         }
+        // The outputs: the shift and the assignment of each channel, and what
+        // the check word, `max_bits` and the peaks take of its samples. Shifts
+        // go through an exclusive or, and leave the largest the largest.
+        let (rows, out) = (&rematrix[n0..n1], &mut output[n0..n1]);
+        let extents = extents(rows, w);
+        let mut check = 0;
+        for (chi, extent) in extents[..w].iter().enumerate() {
+            let ch = usize::from(sd.ch_assign[chi]);
+            let shift = i32::from(ss.output_shift[chi]);
+            let bits = needs(extent.most) | needs(extent.least);
+            let (most, least);
+            if shift > 0 && bits >> (32 - shift) != 0 {
+                hold_to_32_bits(rows, out, (chi, ch), shift);
+                (most, least) = (held(extent.most, shift), held(extent.least, shift));
+                // more bits than any `max_bits` states
+                self.output_bits = u32::MAX;
+            } else {
+                remap(rows, out, (chi, ch), shift);
+                most = shift_left(extent.most, shift);
+                least = shift_left(extent.least, shift);
+                self.output_bits |= needs(most) | needs(least);
+            }
+            check ^= (shift_left(extent.folded, shift) as u32 & 0xFF_FFFF) << (chi & 7);
+            self.peaks[ch] = self.peaks[ch].max(most as f32).max(-(least as f32));
+        }
+        self.measured += n1 - n0;
+        self.narrowest = self.narrowest.min(w);
+        self.lossless_au ^= check;
+        self.lossless_accum ^= check;
         self.dither_seed = dither_seed;
-        self.lossless_au = lossless_au;
-        self.lossless_accum = lossless_accum;
-        self.output_bits = output_bits;
         self.matrix_bypass_outputs += matrix_bypass_outputs;
+    }
+
+    /// The peaks of the access unit that came to `out`, where they are those
+    /// of its channels: each row was rematrixed in this unit, to the channels
+    /// `out` has or more. Else a channel has samples of a unit before in some
+    /// of the rows, which the peaks were not taken of, and there are none to
+    /// tell.
+    fn told(&self, out: &UnitOut) -> Option<&[f32; MAX_CHANNELS]> {
+        let whole = !out.concealed && self.measured == out.len;
+        (whole && self.narrowest >= out.channels).then_some(&self.peaks)
     }
 
     /// Marks substream `from` and every substream of the presentation after
@@ -1273,7 +1444,7 @@ impl Lane {
             // length and the input timing keep the input clock in step.
             let length_words = u32::from(u16::from_be_bytes([unit[0], unit[1]]) & 0x0FFF);
             let input_timing = u16::from_be_bytes([unit[2], unit[3]]);
-            self.timing.begin_unit(input_timing, length_words);
+            self.timing.begin_unread_unit(input_timing, length_words);
             self.unit_open = true;
         }
         if self.unit_open {
@@ -1301,7 +1472,13 @@ fn on_block(
     if let Some(rh) = &block.restart {
         for (k, lane) in lanes.iter_mut().enumerate() {
             if (reading >> k) & 1 == 1 {
+                // samples of this unit before the header are held to the
+                // `max_bits` in force up to it
+                let over = lane.top == i && sub[i].decoded > 0 && lane.exceeds(i, sub[i].max_bits);
                 lane.restart_header(i, rh);
+                if over {
+                    lane.output_bits = u32::MAX;
+                }
             }
         }
         sub[i].restart(ss, rh.output_timing);
@@ -1314,7 +1491,7 @@ fn on_block(
     }
     if let Some(header) = &block.header {
         if let Some(m) = header.matrixing {
-            sd.update_matrices(ss, m);
+            sd.update_matrices(ss, m)?;
         }
         for ch in ss.min_chan..=ss.max_chan {
             if let Some(cp) = header.channel[ch]
@@ -1335,7 +1512,8 @@ fn on_block(
     sd.recorrelate_block(ss, n0, n1, buf)?;
     for (k, lane) in lanes.iter_mut().enumerate() {
         if (reading >> k) & 1 == 1 && lane.top == i {
-            lane.rematrix_block(sub, i, state, buf, n0, n1, spa, true);
+            let restarted = block.restart.is_some();
+            lane.rematrix_block(sub, i, state, buf, n0, n1, spa, restarted, true);
         }
     }
     let sd = &mut sub[i];
@@ -1549,6 +1727,21 @@ impl Engine {
         &self.lanes[lane].stats
     }
 
+    pub(crate) fn timing(&self, lane: usize) -> &TimingModel {
+        &self.lanes[lane].timing
+    }
+
+    /// Whether access units are missing before `unit`, the next, for all
+    /// its header says ([`TimingModel::would_be_late`]).
+    pub(crate) fn would_be_late(&self, unit: &[u8]) -> bool {
+        let Some(&[_, _, a, b]) = unit.first_chunk() else {
+            return false;
+        };
+        let at = u16::from_be_bytes([a, b]);
+        let mut lanes = self.lanes.iter().filter(|lane| lane.live());
+        lanes.any(|lane| lane.timing.would_be_late(at))
+    }
+
     fn channels(&self, lane: usize) -> usize {
         self.sub[self.lanes[lane].top].max_matrix_chan + 1
     }
@@ -1615,6 +1808,10 @@ impl Engine {
         self.given += 1;
         for lane in &mut self.lanes {
             lane.output_delta = None;
+            lane.lost_before = false;
+            lane.peaks = [0.; MAX_CHANNELS];
+            lane.measured = 0;
+            lane.narrowest = MAX_CHANNELS;
             lane.silent = false;
             lane.fault = None;
             lane.outcome = match lane.stopped {
@@ -1722,6 +1919,7 @@ impl Engine {
                 counted_before[k] = Some(lane.stats.before_unit());
             }
         }
+        let restarts = au.directory.iter().any(|e| !e.restart_nonexistent);
         for lane in &mut self.lanes {
             if lane.stopped.is_some() {
                 continue;
@@ -1743,6 +1941,15 @@ impl Engine {
                 .begin_unit(au.header.input_timing, u32::from(au.header.length_words))
             {
                 lane.stats.input_jumps += 1;
+            }
+            lane.lost_before = !restarts && lane.timing.late_arrival().is_some();
+            if lane.lost_before {
+                lane.suspect = lane.substream_mask;
+            }
+            for (i, entry) in au.directory.iter().enumerate() {
+                if !entry.restart_nonexistent {
+                    lane.suspect &= !(1 << i);
+                }
             }
             lane.unit_open = true;
         }
@@ -2037,6 +2244,14 @@ impl Engine {
             duplicate: out.duplicate,
             concealed: out.concealed,
             output_delta: lane.output_delta,
+            peaks: if self.lent.is_none() {
+                lane.told(&out)
+            } else {
+                None
+            },
+            branch: lane.timing.unit_branch(),
+            lost_before: lane.lost_before,
+            suspect: lane.suspect != 0,
         }
     }
 
@@ -2223,6 +2438,14 @@ impl Decoder {
     #[must_use]
     pub fn timing(&self) -> &TimingModel {
         &self.lane().timing
+    }
+
+    /// Whether `unit`, the next access unit, begins to arrive so late that
+    /// others are missing before it: if it has no restart header it is
+    /// [`Decoded::lost_before`]. Nothing is decoded.
+    #[must_use]
+    pub fn would_be_late(&self, unit: &[u8]) -> bool {
+        self.engine.would_be_late(unit)
     }
 
     /// Decodes one access unit.
@@ -2775,7 +2998,8 @@ mod tests {
                 new_matrix_config: true,
                 ..Matrixing::default()
             },
-        );
+        )
+        .unwrap();
         assert_eq!(sd.m[0][0], 3 << 16);
         assert_eq!(sd.m[0][1], -1 << 16);
 
@@ -2793,7 +3017,8 @@ mod tests {
                 new_delta: true,
                 new_delta_config: true,
             },
-        );
+        )
+        .unwrap();
         assert_eq!(sd.m[0][0], 3 << 18);
         assert_eq!(sd.d[0][1], 5 << 17);
         // interpolation switched off clears the deltas but keeps the matrix
@@ -2803,9 +3028,42 @@ mod tests {
                 new_matrix: false,
                 ..Matrixing::default()
             },
-        );
+        )
+        .unwrap();
         assert_eq!(sd.d[0][1], 0);
         assert_eq!(sd.m[0][0], 3 << 18);
+    }
+
+    /// A delta that does not fit the 32 bits it is kept in once scaled is
+    /// refused, and the largest that fits is taken as it is.
+    #[test]
+    fn r19_p11_a_delta_that_does_not_fit_is_refused() {
+        let mut ss = SubstreamState {
+            sync_word: SYNC_C,
+            restart_seen: true,
+            max_matrix_chan: 1,
+            primitive_matrices: 1,
+            ..SubstreamState::default()
+        };
+        ss.cf_shift_code[0] = 6;
+        ss.delta_bits[0] = 15;
+        for (delta, fits) in [
+            (127, true),
+            (-128, true),
+            (128, false),
+            (-129, false),
+            (256, false),
+        ] {
+            ss.delta_cf[0][1] = delta;
+            let mut sd = SubstreamDecoder::default();
+            let m = Matrixing {
+                interpolation_used: true,
+                new_delta: true,
+                ..Matrixing::default()
+            };
+            assert_eq!(sd.update_matrices(&ss, m).is_ok(), fits, "{delta}");
+            assert_eq!(sd.d[0][1], if fits { delta << 24 } else { 0 }, "{delta}");
+        }
     }
 
     /// A small generator for the tests that hold a faster path to the plain
@@ -2915,6 +3173,43 @@ mod tests {
         );
     }
 
+    /// What outputs come to that are shifted, assigned and measured a sample
+    /// at a time: the outputs, the check word, the bits and the peaks.
+    fn outputs_of(
+        rows: &[[i32; REMATRIX_COLUMNS]],
+        shifts: &[i8; MAX_CHANNELS],
+        assign: &[u8],
+    ) -> (
+        Vec<[i32; MAX_CHANNELS]>,
+        u32,
+        Option<u32>,
+        [f32; MAX_CHANNELS],
+    ) {
+        let (mut check, mut bits, mut peaks) = (0, Some(0), [0f32; MAX_CHANNELS]);
+        let out = rows.iter().map(|row| {
+            let mut out = [0; MAX_CHANNELS];
+            for (chi, &ch) in assign.iter().enumerate() {
+                // eight bits below nought are room for a shift down
+                let wide = i128::from(row[chi]) << 8 >> (8 - shifts[chi]);
+                let v = wide.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+                out[usize::from(ch)] = v;
+                check ^= (wide as u32 & 0xFF_FFFF) << (chi & 7);
+                // the fewest bits, the sign one of them, that hold it
+                let fits = |n: &u32| *n > 0 && wide >> (n - 1) == wide >> 127;
+                let needs = if wide == 0 {
+                    Some(0)
+                } else {
+                    (0..=32).find(fits)
+                };
+                bits = bits.zip(needs).map(|(a, b): (u32, u32)| a.max(b));
+                let peak = &mut peaks[usize::from(ch)];
+                *peak = peak.max((v as f32).abs());
+            }
+            out
+        });
+        (out.collect(), check, bits, peaks)
+    }
+
     /// The matrices of a `0x31EC` substream over two samples at once come
     /// to what they come to a sample at a time: the rows, the output, the
     /// check words and the bits, block after block of an access unit, over
@@ -2929,6 +3224,7 @@ mod tests {
         let (first, config) = AccessUnit::parse(&units[0], None).unwrap();
         let major_sync = first.major_sync.as_ref().unwrap();
         let mut draw = Draw(0xD1B5_4A32_D192_ED03);
+        let (mut held, mut wide, mut narrow) = (0, 0, 0);
         for trial in 0..600 {
             let mmc = draw.below(MAX_CHANNELS);
             let matrices = draw.below(MAX_MATRICES + 1);
@@ -2988,12 +3284,22 @@ mod tests {
             lane.top = 0;
             lane.substream_mask = 1;
             lane.dither_seed = draw.below(1 << 23) as u32;
+            // what is told of samples past 24 bits, and of small ones
+            let small = draw.below(3) == 0;
+            if small {
+                for row in sub[0].recorrelated.iter_mut() {
+                    row.iter_mut().for_each(|v| *v >>= 21);
+                }
+            }
             let (mut pairs, mut alone) = (lane.clone(), lane);
+            let shifts = state.substream[0].output_shift;
+            let assign = &sub[0].ch_assign[..=mmc];
+            let (mut check, mut bits, mut peaks) = (0, Some(0), [0f32; MAX_CHANNELS]);
             let mut n0 = 0;
             while n0 < spa {
                 let n1 = (n0 + 1 + draw.below(41)).min(spa);
-                pairs.rematrix_block(&sub, 0, &state, &buf, n0, n1, spa, true);
-                alone.rematrix_block(&sub, 0, &state, &buf, n0, n1, spa, false);
+                pairs.rematrix_block(&sub, 0, &state, &buf, n0, n1, spa, false, true);
+                alone.rematrix_block(&sub, 0, &state, &buf, n0, n1, spa, false, false);
                 assert!(
                     pairs.rematrix == alone.rematrix,
                     "trial {trial}, {n0}..{n1}"
@@ -3016,7 +3322,473 @@ mod tests {
                     ),
                     "trial {trial}, {n0}..{n1}"
                 );
+                let told = outputs_of(&pairs.rematrix[n0..n1], &shifts, assign);
+                for (row, want) in pairs.output[n0..n1].iter().zip(&told.0) {
+                    for &ch in assign {
+                        let ch = usize::from(ch);
+                        assert_eq!(row[ch], want[ch], "trial {trial}, {n0}..{n1}, {ch}");
+                    }
+                }
+                check ^= told.1;
+                bits = bits.zip(told.2).map(|(a, b): (u32, u32)| a.max(b));
+                peaks = core::array::from_fn(|ch| peaks[ch].max(told.3[ch]));
+                assert_eq!(pairs.lossless_au, check, "trial {trial}, {n0}..{n1}");
+                let highest = 32 - pairs.output_bits.leading_zeros();
+                // an output lost to its shift is past them all
+                assert_eq!(highest, bits.unwrap_or(32), "trial {trial}, {n0}..{n1}");
+                assert_eq!(pairs.peaks, peaks, "trial {trial}, {n0}..{n1}");
+                assert_eq!(pairs.measured, n1);
+                held += usize::from(bits.is_none());
+                wide += usize::from(peaks.iter().any(|&p| p > 16_777_216.0));
+                narrow += usize::from(peaks.iter().all(|&p| p < 1024.0));
                 n0 = n1;
+            }
+        }
+        assert!(
+            held > 50 && wide > 500 && narrow > 100,
+            "{held} held, {wide} wide, {narrow} narrow"
+        );
+    }
+
+    /// The peaks a unit is lent with are those of its samples, for units of
+    /// several blocks one after the other, and there are none for silence that
+    /// stands in for a unit, nor where the unit ends before its last row.
+    #[test]
+    fn a_unit_is_lent_with_the_peaks_of_its_samples() {
+        for name in ["truehd-51-88k.thd", "truehd-20-44k.thd"] {
+            let units = fixture_units(name);
+            let (first, config) = AccessUnit::parse(&units[0], None).unwrap();
+            let spa = usize::from(config.samples_per_au);
+            let top = first.directory.len() - 1;
+            let major_sync = first.major_sync.as_ref().unwrap();
+            let mut decoder = Decoder::new(major_sync, top).unwrap();
+            let (mut told, mut silent, mut short) = (0, 0, 0);
+            for (k, unit) in units.iter().enumerate() {
+                let mut unit = unit.clone();
+                if k == units.len() / 2 {
+                    let end = unit.len() - 1;
+                    unit[end - 8] ^= 0x55;
+                }
+                let (decoded, _) = decoder.decode_concealing(&unit).unwrap();
+                silent += usize::from(decoded.concealed);
+                short += usize::from(!decoded.concealed && decoded.pcm.len() < spa);
+                let Some(peaks) = decoded.peaks else {
+                    assert!(decoded.concealed || decoded.pcm.len() < spa, "{name} {k}");
+                    continue;
+                };
+                assert!(!decoded.concealed && decoded.pcm.len() == spa, "{name} {k}");
+                told += 1;
+                for (ch, &peak) in peaks[..decoded.channels].iter().enumerate() {
+                    let of = decoded.pcm.iter().map(|row| row[ch].unsigned_abs()).max();
+                    assert_eq!(peak, of.unwrap() as f32, "{name} {k} {ch}");
+                }
+            }
+            assert!(
+                told > units.len() / 4 && silent > 0 && short > 0,
+                "{told} {silent} {short}"
+            );
+        }
+    }
+
+    /// What is told of the peaks is what a walk over the rows finds in every
+    /// channel of the unit, or nothing: the channels go or come between units
+    /// and within one, and the rows a block does not write are as loud as they
+    /// were. Each unit is its blocks, of so many channels and so loud, in one
+    /// part, two or three, and whether its peaks are told.
+    #[test]
+    fn peaks_are_told_of_channels_written_in_every_row() {
+        const LOUD: i32 = 400_000;
+        type Units<'a> = &'a [(&'a [(usize, i32)], bool)];
+        let cases: [(&str, Units<'_>); 7] = [
+            (
+                "one width",
+                &[(&[(6, 9), (6, LOUD)], true), (&[(6, 9)], true)],
+            ),
+            (
+                "6 to 2 within",
+                &[(&[(6, LOUD), (2, 9)], true), (&[(2, 9)], true)],
+            ),
+            ("6 to 2 between", &[(&[(6, LOUD)], true), (&[(2, 9)], true)]),
+            (
+                "6 to 5 between",
+                &[(&[(6, LOUD)], true), (&[(5, 9), (5, 9)], true)],
+            ),
+            (
+                "2 to 6 within",
+                &[
+                    (&[(2, LOUD)], true),
+                    (&[(2, 9), (6, 9)], false),
+                    (&[(6, 9)], true),
+                ],
+            ),
+            (
+                "6 to 2 to 6 within",
+                &[
+                    (&[(6, LOUD)], true),
+                    (&[(6, 9), (2, 9), (6, 9)], false),
+                    (&[(6, 9)], true),
+                ],
+            ),
+            ("5 to 6 between", &[(&[(5, LOUD)], true), (&[(6, 9)], true)]),
+        ];
+        let units = fixture_units("truehd-51-88k.thd");
+        let (first, config) = AccessUnit::parse(&units[0], None).unwrap();
+        let major_sync = first.major_sync.as_ref().unwrap();
+        let (state, buf) = (ParserState::new(&config), SampleBuffer::default());
+        let spa = 48;
+        for (name, units) in cases {
+            let mut lane = Lane::new(0, &config, StreamTiming::new(major_sync, &config)).unwrap();
+            (lane.top, lane.substream_mask) = (0, 1);
+            for (k, &(blocks, tells)) in units.iter().enumerate() {
+                (lane.peaks, lane.measured) = ([0.; MAX_CHANNELS], 0);
+                lane.narrowest = MAX_CHANNELS;
+                let size = spa / blocks.len();
+                for (j, &(channels, peak)) in blocks.iter().enumerate() {
+                    let mut sub: [SubstreamDecoder; 4] = Default::default();
+                    sub[0].active = true;
+                    sub[0].sync_word = SYNC_B;
+                    sub[0].max_chan = channels - 1;
+                    sub[0].max_matrix_chan = channels - 1;
+                    sub[0].ch_assign = core::array::from_fn(|ch| ch as u8);
+                    sub[0].recorrelated.fill([-peak; MAX_CHANNELS]);
+                    let (n0, n1) = (j * size, (j + 1) * size);
+                    lane.rematrix_block(&sub, 0, &state, &buf, n0, n1, spa, j > 0, false);
+                }
+                let mut out = UnitOut {
+                    len: spa,
+                    channels: blocks[blocks.len() - 1].0,
+                    duplicate: false,
+                    concealed: false,
+                };
+                assert_eq!(lane.told(&out).is_some(), tells, "{name}, unit {k}");
+                let most = |ch: usize| lane.output[..spa].iter().map(|row| row[ch].abs()).max();
+                let walked: Vec<_> = (0..out.channels)
+                    .map(|ch| most(ch).unwrap() as f32)
+                    .collect();
+                assert!(
+                    lane.told(&out).is_none_or(|p| p[..out.channels] == walked),
+                    "{name}, unit {k}"
+                );
+                out.concealed = true;
+                assert!(lane.told(&out).is_none(), "{name}, unit {k}");
+            }
+        }
+    }
+
+    /// `units` with every restart header of `substream` that opens a segment
+    /// stating `max_bits`, its checks made good.
+    fn stating_max_bits(units: &[Vec<u8>], substream: usize, max_bits: u8) -> Vec<Vec<u8>> {
+        let mut config = None;
+        let mut repairer = crate::repair::Repairer::new();
+        units
+            .iter()
+            .map(|unit| {
+                let mut unit = unit.clone();
+                let (au, now) = AccessUnit::parse(&unit, config.as_ref()).unwrap();
+                let range = au.segment_range(substream);
+                if RestartHeader::peek(&unit[range.clone()], &now, substream).is_some() {
+                    // the ten bits of `max_bits` and its repeat, behind two
+                    // flags and 78 bits of the header
+                    let at = range.start + 10;
+                    let word = u16::from_be_bytes([unit[at], unit[at + 1]]);
+                    let stated = u16::from(max_bits) << 11 | u16::from(max_bits) << 6;
+                    unit[at..at + 2].copy_from_slice(&(word & 0x3F | stated).to_be_bytes());
+                }
+                repairer.repair(&mut unit);
+                config = Some(now);
+                unit
+            })
+            .collect()
+    }
+
+    /// Units over their `max_bits` in `units`, and the bits a two's
+    /// complement number needs for every sample.
+    fn over_max_bits(units: &[Vec<u8>], presentation: usize) -> (u64, u8) {
+        let (first, _) = AccessUnit::parse(&units[0], None).unwrap();
+        let mut decoder = Decoder::new(first.major_sync.as_ref().unwrap(), presentation).unwrap();
+        let mut needs = 0;
+        for unit in units {
+            let decoded = decoder.decode(unit).unwrap();
+            for &v in decoded.pcm.iter().flat_map(|row| &row[..decoded.channels]) {
+                let fits =
+                    |n: u8| n > 0 && (-(1i64 << (n - 1))..1 << (n - 1)).contains(&i64::from(v));
+                while v != 0 && !fits(needs) {
+                    needs += 1;
+                }
+            }
+        }
+        assert_eq!(decoder.stats().segment_problems, 0);
+        (decoder.stats().max_bits_violations, needs)
+    }
+
+    /// `max_bits` counts the sign: a stream that states the bits its samples
+    /// need as two's complement numbers passes, and one bit less does not.
+    #[test]
+    fn r19_p11_max_bits_counts_the_sign() {
+        for (name, presentation) in [
+            ("truehd-51-88k.thd", 0),
+            ("truehd-51-88k.thd", 1),
+            ("truehd-20-44k.thd", 0),
+            ("mlp-stereo-44k.mlp", 0),
+        ] {
+            let units = fixture_units(name);
+            let (over, needs) = over_max_bits(&units, presentation);
+            assert_eq!(over, 0, "{name}");
+            let exact = stating_max_bits(&units, presentation, needs);
+            assert_eq!(over_max_bits(&exact, presentation), (0, needs), "{name}");
+            let short = stating_max_bits(&units, presentation, needs - 1);
+            assert!(over_max_bits(&short, presentation).0 > 0, "{name}: {needs}");
+        }
+    }
+
+    /// Two channels, and a unit for each entry of `units`: for each block
+    /// of it whether a restart header opens it, and the four-bit samples of
+    /// both channels.
+    fn small_units(units: &[&[(bool, &[u64])]]) -> Vec<Vec<u8>> {
+        use crate::block::tests::push_plain_block_header;
+        use crate::restart::tests::push_restart_header_saying;
+        use crate::testutil::{BitWriter, build_au, fbb_major_sync};
+        let sync = fbb_major_sync();
+        let mut out = Vec::new();
+        for (k, blocks) in units.iter().enumerate() {
+            let mut w = BitWriter::default();
+            for (b, (restart, samples)) in blocks.iter().enumerate() {
+                if b > 0 {
+                    w.push(1, 0); // not the last block
+                }
+                w.push(2, if *restart { 0b11 } else { 0b10 });
+                if *restart {
+                    push_restart_header_saying(&mut w, SYNC_A, [0, 1, 1], false, 1000, 0);
+                }
+                push_plain_block_header(&mut w, samples.len() as u16, 0, 1, 4);
+                for &v in *samples {
+                    w.push(4, v);
+                    w.push(4, v);
+                }
+            }
+            w.push(1, 1);
+            while !w.len.is_multiple_of(16) {
+                w.push(1, 0);
+            }
+            let sync = (k == 0).then_some(&sync[..]);
+            out.push(build_au(sync, &[&w.bytes], &[], 40 * k as u16));
+        }
+        out
+    }
+
+    /// No bits at all leave a sample no value but nought. Plain samples of
+    /// four bits: 8 is nought, 7 is -1.
+    #[test]
+    fn r19_p11_no_bits_leave_no_sample_but_nought() {
+        let silent = small_units(&[&[(true, &[8; 40])]]);
+        assert_eq!(over_max_bits(&stating_max_bits(&silent, 0, 0), 0), (0, 0));
+        let mut one = [8; 40];
+        one[39] = 7;
+        let minus = small_units(&[&[(true, &one)]]);
+        assert_eq!(over_max_bits(&stating_max_bits(&minus, 0, 0), 0), (1, 1));
+        assert_eq!(over_max_bits(&stating_max_bits(&minus, 0, 1), 0), (0, 1));
+    }
+
+    /// A restart header behind the first block of a unit does not make the
+    /// samples before it forgotten: they are held to the `max_bits` before
+    /// it, and the unit counts once.
+    #[test]
+    fn r19_p11_the_samples_before_a_late_restart_are_held_to_max_bits() {
+        let (loud, still) = ([0u64; 16], [8u64; 24]);
+        for (first, second, over) in [
+            (&loud[..], &still[..], 1),
+            (&still[..16], &still[..], 0),
+            (&loud[..], &[0; 24][..], 1),
+        ] {
+            let units = small_units(&[&[(true, &[8; 40])], &[(false, first), (true, second)]]);
+            let units = stating_max_bits(&units, 0, 3);
+            let (first, _) = AccessUnit::parse(&units[0], None).unwrap();
+            let mut decoder = Decoder::new(first.major_sync.as_ref().unwrap(), 0).unwrap();
+            for unit in &units {
+                decoder.decode(unit).unwrap();
+            }
+            assert_eq!(decoder.stats().max_bits_violations, over);
+        }
+    }
+
+    /// The dither of a `0x31EB` or `0x31EC` substream after a restart header
+    /// is drawn from the seed the header states, in whatever block of the
+    /// unit it stands; the samples before it keep the dither they had.
+    #[test]
+    fn r19_p11_a_late_restart_draws_its_dither_from_its_seed() {
+        let units = fixture_units("truehd-51-88k.thd");
+        let (first, config) = AccessUnit::parse(&units[0], None).unwrap();
+        let sync = first.major_sync.as_ref().unwrap();
+        let mut header =
+            RestartHeader::peek(&units[0][first.segment_range(0)], &config, 0).unwrap();
+        for sync_word in [SYNC_B, SYNC_C] {
+            let mut sub: [SubstreamDecoder; 4] = Default::default();
+            sub[0].sync_word = sync_word;
+            let mut state = ParserState::new(&config);
+            state.substream[0].sync_word = sync_word;
+            state.substream[0].primitive_matrices = 1;
+            state.substream[0].dither_scale[0] = 7;
+            let buf = SampleBuffer::default();
+            let mut lane = Lane::new(0, &config, StreamTiming::new(sync, &config)).unwrap();
+            let run = |lane: &mut Lane, n0, n1, restarted| {
+                lane.rematrix_block(&sub, 0, &state, &buf, n0, n1, 40, restarted, true);
+                lane.output[n0..n1]
+                    .iter()
+                    .map(|row| row[0])
+                    .collect::<Vec<_>>()
+            };
+            header.dither_seed = 0x2A_BCDE;
+            lane.restart_header(0, &header);
+            let old = run(&mut lane, 0, 40, true);
+            header.dither_seed = 0x13_5791;
+            lane.restart_header(0, &header);
+            let new = run(&mut lane, 0, 40, true);
+            let after = run(&mut lane, 0, 40, false);
+            assert!(old != new && old[16..] != new[16..]);
+            header.dither_seed = 0x2A_BCDE;
+            lane.restart_header(0, &header);
+            assert_eq!(run(&mut lane, 0, 16, true), old[..16]);
+            header.dither_seed = 0x13_5791;
+            lane.restart_header(0, &header);
+            assert_eq!(run(&mut lane, 16, 24, true), new[16..24], "{sync_word:#x}");
+            assert_eq!(run(&mut lane, 24, 40, false), new[24..], "{sync_word:#x}");
+            assert_eq!(run(&mut lane, 0, 40, false), after, "{sync_word:#x}");
+        }
+    }
+
+    /// The widest delta that is taken, on the widest samples there are, sums
+    /// past 64 bits from the second channel on. No stream means that, and what
+    /// it comes to is the low 64 bits, however the decoder was built.
+    #[test]
+    fn r19_p11_the_widest_sums_of_a_matrix_wrap() {
+        let units = fixture_units("truehd-51-88k.thd");
+        let (first, config) = AccessUnit::parse(&units[0], None).unwrap();
+        let major_sync = first.major_sync.as_ref().unwrap();
+        let low = |v: i128| v as i64;
+        for channels in 1..=MAX_CHANNELS {
+            let mut state = ParserState::new(&config);
+            let ss = &mut state.substream[0];
+            ss.sync_word = SYNC_C;
+            ss.max_matrix_chan = channels - 1;
+            ss.primitive_matrices = 1;
+            ss.cf_shift_code[0] = 6;
+            ss.delta_bits[0] = 8;
+            ss.delta_cf[0][..channels].fill(-128);
+            let mut sub: [SubstreamDecoder; 4] = Default::default();
+            sub[0].sync_word = SYNC_C;
+            sub[0].max_chan = channels - 1;
+            sub[0].max_matrix_chan = channels - 1;
+            let m = Matrixing {
+                interpolation_used: true,
+                new_delta: true,
+                ..Matrixing::default()
+            };
+            sub[0].update_matrices(ss, m).unwrap();
+            assert_eq!(sub[0].d[0][0], i32::MIN);
+            for row in sub[0].recorrelated.iter_mut() {
+                row[..channels].fill(i32::MIN);
+            }
+            // a coefficient is what the unit before left of it: the delta is
+            // added to it at the end of every one, and wraps as well
+            let widest = [-1 << 25, (1 << 25) - 1, i32::MIN, i32::MIN + 1, i32::MAX];
+            for (coefficient, moves, scale) in widest
+                .into_iter()
+                .flat_map(|m| [(m, true, 0), (m, true, 15), (m, false, 0), (m, false, 15)])
+            {
+                sub[0].m[0][..channels].fill(coefficient);
+                let delta = if moves { i32::MIN } else { 0 };
+                sub[0].d[0][..channels].fill(delta);
+                state.substream[0].dither_scale[0] = scale;
+                let sum = |by: i32| i128::from(i32::MIN) * i128::from(by) * channels as i128;
+                let buf = SampleBuffer::default();
+                for pairs in [true, false] {
+                    let timing = StreamTiming::new(major_sync, &config);
+                    let mut lane = Lane::new(0, &config, timing).unwrap();
+                    lane.top = 0;
+                    lane.dither_seed = 0x2A_BCDE;
+                    lane.rematrix_block(&sub, 0, &state, &buf, 0, 40, 40, false, pairs);
+                    for n in 0..40 {
+                        let step = i128::from(low(sum(delta)) >> MATRIX_FRAC);
+                        let moved = step * n as i128 * (((1 << 16) / 40) << 2);
+                        let noise = i128::from(lane.dither_table[(3 * n + 1) & 63]) << 26;
+                        let noise = if scale == 0 { 0 } else { noise };
+                        let want = low(sum(coefficient) + noise + moved) >> MATRIX_FRAC;
+                        assert_eq!(
+                            lane.output[n][0], want as i32,
+                            "{channels} channels by {coefficient}, {moves}, {scale}, {n}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// An output shifted past 32 bits is an output past every `max_bits`, not
+    /// the low bits that are left of it; its check word is taken as it was.
+    #[test]
+    fn r19_p11_an_output_shifted_past_32_bits_is_not_a_small_one() {
+        let units = fixture_units("truehd-51-88k.thd");
+        let (first, config) = AccessUnit::parse(&units[0], None).unwrap();
+        let major_sync = first.major_sync.as_ref().unwrap();
+        for (value, shift, want, lost) in [
+            (1 << 26, 7, i32::MAX, true),
+            (-(1 << 26), 7, i32::MIN, true),
+            (1 << 24, 7, i32::MAX, true),
+            ((1 << 24) - 1, 7, i32::MAX - 127, false),
+            (-(1 << 24), 7, i32::MIN, false),
+            (-(1 << 24) - 1, 7, i32::MIN, true),
+            (1 << 30, 1, i32::MAX, true),
+            ((1 << 30) - 1, 1, i32::MAX - 1, false),
+            (i32::MIN, 0, i32::MIN, false),
+            (i32::MIN, -7, -(1 << 24), false),
+        ] {
+            let mut sub: [SubstreamDecoder; 4] = Default::default();
+            sub[0] = SubstreamDecoder {
+                active: true,
+                sync_word: SYNC_C,
+                max_chan: 2,
+                max_matrix_chan: 2,
+                ch_assign: [0, 2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+                ..SubstreamDecoder::default()
+            };
+            // in the second of two blocks, beside a small sample
+            sub[0].recorrelated[26][1] = value;
+            sub[0].recorrelated[27][1] = -3;
+            let mut state = ParserState::new(&config);
+            let ss = &mut state.substream[0];
+            ss.sync_word = SYNC_C;
+            ss.max_matrix_chan = 2;
+            ss.output_shift[1] = shift;
+            let buf = SampleBuffer::default();
+            for pairs in [true, false] {
+                let timing = StreamTiming::new(major_sync, &config);
+                let mut lane = Lane::new(0, &config, timing).unwrap();
+                lane.top = 0;
+                lane.rematrix_block(&sub, 0, &state, &buf, 0, 24, 40, false, pairs);
+                assert_eq!(lane.output_bits, 0);
+                lane.rematrix_block(&sub, 0, &state, &buf, 24, 40, 40, false, pairs);
+                let scaled = |v: i32| (i128::from(v) << 7 >> (7 - shift)) as i64;
+                assert_eq!(lane.output[26][2], want, "{value} by {shift}");
+                assert_eq!(i64::from(lane.output[27][2]), scaled(-3), "{shift}");
+                let fold = |v: i64| ((v << 1) ^ (v >> 63)) as u32;
+                let bits = if lost {
+                    u32::MAX
+                } else {
+                    fold(want.into()) | fold(scaled(-3))
+                };
+                // the highest bit is what is read
+                let highest = |bits: u32| bits.leading_zeros();
+                assert_eq!(
+                    highest(lane.output_bits),
+                    highest(bits),
+                    "{value} by {shift}"
+                );
+                assert_eq!(
+                    lane.peaks[2],
+                    (want as f32).abs().max(scaled(-3).abs() as f32)
+                );
+                let check = (scaled(value) ^ scaled(-3)) as u32 & 0xFF_FFFF;
+                assert_eq!(lane.lossless_au, check << 1, "{value} by {shift}");
             }
         }
     }

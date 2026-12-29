@@ -4,6 +4,9 @@
 //! stream by the length field of every access-unit header. Whenever a header looks
 //! wrong (zero length, failed nibble parity, a major sync whose CRC fails) it drops
 //! bytes until the next verified major sync and reports how many were skipped.
+//! Where the stream ends before the length of its last header is reached, that
+//! unit is one the stream was cut in, unless a whole unit with a verified major
+//! sync lies in the bytes left: then the length is what is wrong.
 //!
 //! Once locked, only the sync pattern of the stream's own format is a major sync.
 //! The pattern of the other format is four bytes like any other: met at the
@@ -14,6 +17,7 @@
 
 use crate::au::AuHeader;
 use crate::error::Result;
+use crate::presentation::MAX_PRESENTATIONS;
 use crate::sync::MajorSync;
 
 /// Bytes handed to the caller: one access unit.
@@ -102,6 +106,29 @@ impl Default for Extractor {
 /// Bytes needed at a candidate major sync before it can be parsed (the largest
 /// possible major sync is 28 + 32 bytes).
 const MAJOR_SYNC_PROBE: usize = 64;
+
+/// Whether a major sync can be locked onto: its CRC holds, and it states a
+/// number of substreams there are presentations for.
+fn is_usable(sync: &MajorSync) -> bool {
+    sync.crc_ok && (1..=MAX_PRESENTATIONS).contains(&usize::from(sync.substreams))
+}
+
+/// Checks the nibble parity of the header plus directory of the unit `au`.
+fn header_parity_ok(au: &[u8], major_sync_len: usize, substreams: u8) -> bool {
+    let dir_start = 4 + major_sync_len;
+    let mut off = dir_start;
+    for _ in 0..substreams {
+        let Some(&first) = au.get(off) else {
+            return false;
+        };
+        off += if first & 0x80 != 0 { 4 } else { 2 };
+    }
+    if off > au.len() {
+        return false;
+    }
+    let parity = oadec_bits::xor_bytes(&au[..4]) ^ oadec_bits::xor_bytes(&au[dir_start..off]);
+    oadec_bits::fold_nibble(parity) == 0xF
+}
 
 impl Extractor {
     /// Creates an empty extractor.
@@ -223,7 +250,7 @@ impl Extractor {
                 continue;
             }
             match (MajorSync::parse(&self.buf[sync_at..]), unit_at) {
-                (Ok(ms), Some(at)) if ms.crc_ok => {
+                (Ok(ms), Some(at)) if is_usable(&ms) => {
                     self.skip_to(at);
                     self.locked = true;
                     self.substreams = Some(ms.substreams);
@@ -232,8 +259,9 @@ impl Extractor {
                     self.format_sync = Some(pattern);
                     return Ok(true);
                 }
-                // it verifies, and its unit begins before the search does
-                (Ok(ms), None) if ms.crc_ok => self.skip_to(sync_at + 1),
+                // it verifies, and its unit begins before the search does, or
+                // it states substreams no stream has
+                (Ok(ms), _) if ms.crc_ok => self.skip_to(sync_at + 1),
                 (Ok(_), _) => {
                     self.note_crc_failure();
                     self.skip_to(sync_at + 1);
@@ -243,25 +271,26 @@ impl Extractor {
         }
     }
 
-    /// Checks the nibble parity of the header plus directory of the unit at `pos`.
-    fn header_parity_ok(&self, pos: usize, len: usize, major_sync_len: usize) -> bool {
-        let Some(substreams) = self.substreams else {
-            return false;
-        };
-        let au = &self.buf[pos..pos + len];
-        let dir_start = 4 + major_sync_len;
-        let mut off = dir_start;
-        for _ in 0..substreams {
-            let Some(&first) = au.get(off) else {
-                return false;
-            };
-            off += if first & 0x80 != 0 { 4 } else { 2 };
+    /// Whether a whole access unit with a verified major sync begins in the
+    /// bytes behind the unit at the current position.
+    fn a_unit_follows(&self) -> bool {
+        let mut from = self.pos + 5;
+        while from < self.buf.len()
+            && let Some(sync_at) = self.find_sync(from)
+        {
+            from = sync_at + 1;
+            let unit = &self.buf[sync_at - 4..];
+            if MajorSync::pattern_at(&unit[4..]) == self.format_sync
+                && let Ok(header) = AuHeader::parse(unit)
+                && let Some(unit) = unit.get(..header.length_bytes())
+                && let Some(Ok(sync)) = unit.get(4..).map(MajorSync::parse)
+                && is_usable(&sync)
+                && header_parity_ok(unit, sync.len_bytes, sync.substreams)
+            {
+                return true;
+            }
         }
-        if off > au.len() {
-            return false;
-        }
-        let parity = oadec_bits::xor_bytes(&au[..4]) ^ oadec_bits::xor_bytes(&au[dir_start..off]);
-        oadec_bits::fold_nibble(parity) == 0xF
+        false
     }
 
     /// Returns the next access unit, or `Ok(None)` when more data is needed.
@@ -295,6 +324,11 @@ impl Extractor {
                 continue;
             }
             if self.pending() < len {
+                if at_end && self.a_unit_follows() {
+                    self.locked = false;
+                    self.skip_to(self.pos + 1);
+                    continue;
+                }
                 return Ok(None);
             }
             let start = self.pos;
@@ -309,7 +343,7 @@ impl Extractor {
             // it here as well counted it twice.
             if has_major_sync {
                 match MajorSync::parse(&self.buf[start + 4..start + len]) {
-                    Ok(ms) if ms.crc_ok => {
+                    Ok(ms) if is_usable(&ms) => {
                         major_sync_len = ms.len_bytes;
                         self.substreams = Some(ms.substreams);
                     }
@@ -320,7 +354,11 @@ impl Extractor {
                     }
                 }
             }
-            if !self.header_parity_ok(start, len, major_sync_len) {
+            let au = &self.buf[start..start + len];
+            if !self
+                .substreams
+                .is_some_and(|n| header_parity_ok(au, major_sync_len, n))
+            {
                 self.locked = false;
                 self.skip_to(start + 1);
                 continue;
@@ -349,11 +387,17 @@ impl Extractor {
     /// number of trailing bytes that did not form an access unit.
     pub fn finish(&mut self) -> Result<(Vec<Unit>, u64)> {
         let mut units = Vec::new();
-        while let Some(unit) = self.next_unit_inner(true)? {
-            units.push(unit);
-        }
-        let trailing = self.pending() as u64;
+        let trailing = self.finish_with(|unit| units.push(unit))?;
         Ok((units, trailing))
+    }
+
+    /// [`Extractor::finish`], where each unit is handed to `on_unit` and none
+    /// is kept.
+    pub fn finish_with(&mut self, mut on_unit: impl FnMut(Unit)) -> Result<u64> {
+        while let Some(unit) = self.next_unit_inner(true)? {
+            on_unit(unit);
+        }
+        Ok(self.pending() as u64)
     }
 }
 
@@ -775,5 +819,127 @@ mod tests {
         let (rest, trailing) = ex.finish().unwrap();
         assert!(rest.is_empty());
         assert_eq!(trailing, (units[2].len() - 3) as u64);
+    }
+
+    /// A length damaged so near the end of the stream that the bytes it asks
+    /// for never come does not take the units behind the next major sync
+    /// with it, however the reads fall.
+    #[test]
+    fn r19_p11_a_length_past_the_end_does_not_hide_the_units_behind_it() {
+        let (bytes, units) = long_stream();
+        for damaged in 0..units.len() {
+            let mut data = [&bytes[..], &bytes[..]].concat();
+            let at: usize = units[..damaged].iter().map(Vec::len).sum();
+            data[at] |= 0x0F; // 7680 bytes and more
+            let whole = extract(&data, data.len());
+            let (got, trailing, stats) = &whole;
+            assert_eq!(got.len(), damaged + units.len(), "unit {damaged}");
+            assert_eq!(*trailing, 0);
+            let found = &got[damaged];
+            assert_eq!(found.offset, bytes.len() as u64);
+            assert_eq!(found.gap_before.unwrap().bytes, (bytes.len() - at) as u64);
+            // nothing was locked onto before the first unit
+            assert_eq!(stats.resyncs, 1);
+            assert!(found.resynced);
+            for chunk in [1, 7, 64, 1000] {
+                assert_eq!(extract(&data, chunk), whole, "in reads of {chunk} bytes");
+            }
+        }
+    }
+
+    /// Only the end of the stream says that the bytes a length asks for never
+    /// come: how much of it has been read so far does not. A damaged length
+    /// that passes the check of its header takes the bytes it states.
+    #[test]
+    fn r19_p11_a_long_length_waits_for_its_bytes_however_the_reads_fall() {
+        let (bytes, units) = long_stream();
+        let mut data = bytes.repeat(8200 / bytes.len() + 3);
+        let at = units[0].len();
+        let nibble = data[at] & 0x0F ^ 0x0F;
+        data[at] ^= nibble;
+        data[at + 2] ^= nibble;
+        let len = AuHeader::parse(&data[at..]).unwrap().length_bytes();
+        assert!(len > 2 * bytes.len() && at + len < data.len());
+        let whole = extract(&data, data.len());
+        assert_eq!(whole.0[1].bytes.len(), len);
+        for chunk in [1, 64, 1000] {
+            assert_eq!(extract(&data, chunk), whole, "in reads of {chunk} bytes");
+        }
+    }
+
+    /// Where no whole unit follows, what is left of a stream is the unit it
+    /// was cut in: trailing bytes, all of them, and no loss of sync.
+    #[test]
+    fn r19_p11_a_cut_unit_stays_the_end_of_the_stream() {
+        let (bytes, units) = long_stream();
+        let two = [&bytes[..], &bytes[..]].concat();
+        // cut inside a unit with a major sync, and inside one without
+        for (left, whole) in [(units[0].len() - 2, 3), (90, 3), (units[0].len() + 40, 4)] {
+            let (got, trailing, stats) = extract(&two[..bytes.len() + left], 64);
+            assert_eq!(got.len(), whole);
+            assert_eq!(trailing as usize, if whole == 3 { left } else { 40 });
+            assert_eq!((stats.resyncs, stats.skipped_bytes), (0, 0));
+        }
+        // a damaged length, and behind it a major sync whose unit is cut, or
+        // whose directory fails the check of its header
+        let mut data = two[..bytes.len() + 90].to_vec();
+        data[units[0].len()] |= 0x0F;
+        let (got, trailing, stats) = extract(&data, 64);
+        assert_eq!((got.len(), stats.resyncs), (1, 0));
+        assert_eq!(trailing as usize, data.len() - units[0].len());
+        let mut data = two[..bytes.len() + units[0].len()].to_vec();
+        data[units[0].len()] |= 0x0F;
+        data[bytes.len() + 3] ^= 0x01;
+        let (got, trailing, stats) = extract(&data, 64);
+        assert_eq!((got.len(), stats.resyncs), (1, 0));
+        assert_eq!(trailing as usize, data.len() - units[0].len());
+    }
+
+    /// Nor does a whole unit of the other format make it a loss of sync: the
+    /// stream is locked on one, and goes on with none of the other.
+    #[test]
+    fn r19_p11_a_unit_of_the_other_format_is_none_of_the_stream() {
+        let (bytes, units) = long_stream();
+        let segment = [0x5A; 60];
+        let sync = fbb_major_sync();
+        let substreams = usize::from(MajorSync::parse(&sync).unwrap().substreams);
+        let other = build_au(Some(&sync), &vec![&segment[..]; substreams], &[], 0x0100);
+        // it is one to lock onto by itself
+        assert_eq!(extract(&other, 64).0.len(), 1);
+        let mut data = [&bytes[..], &other[..]].concat();
+        let at = units[0].len();
+        data[at] |= 0x0F;
+        let (got, trailing, stats) = extract(&data, 64);
+        assert_eq!((got.len(), stats.resyncs, stats.foreign_syncs), (1, 0, 0));
+        assert_eq!(trailing as usize, data.len() - at);
+    }
+
+    /// A major sync that states no substreams, or more than there are
+    /// presentations, is none to lock onto, whatever its CRC says; it is no
+    /// CRC failure either.
+    #[test]
+    fn r19_p11_a_major_sync_without_a_possible_substream_count_is_passed_over() {
+        let (bytes, units) = long_stream();
+        for substreams in [0u8, 5, 15] {
+            let mut sync = atmos_major_sync();
+            sync[16] = sync[16] & 0x0F | substreams << 4;
+            let end = sync.len() - 2;
+            let crc = oadec_bits::CRC16_MAJOR_SYNC.update_bytes(0, &sync[..end]);
+            sync[end..].copy_from_slice(&crc.to_be_bytes());
+            let parsed = MajorSync::parse(&sync).unwrap();
+            assert!(parsed.crc_ok && parsed.substreams == substreams);
+            let segment = [0x5A; 60];
+            let segments = vec![&segment[..]; usize::from(substreams)];
+            let odd = build_au(Some(&sync), &segments, &[0; 100], 0x0100);
+            let (got, trailing, stats) = extract(&[&odd[..], &bytes[..]].concat(), 64);
+            assert_eq!((got.len(), trailing), (3, 0), "{substreams}");
+            assert_eq!(got[0].offset, odd.len() as u64);
+            assert_eq!((stats.resyncs, stats.major_sync_crc_failures), (0, 0));
+            // and in a stream that is locked it is damage like any other
+            let (got, _, stats) = extract(&[&bytes[..], &odd[..], &bytes[..]].concat(), 64);
+            assert_eq!(got.len(), 2 * units.len(), "{substreams}");
+            assert_eq!((stats.resyncs, stats.major_sync_crc_failures), (1, 0));
+            assert_eq!(stats.skipped_bytes, odd.len() as u64);
+        }
     }
 }

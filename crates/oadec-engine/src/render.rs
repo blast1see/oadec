@@ -27,7 +27,7 @@ use oadec_spatial::{ElementState, Event, LossKind, LossLedger, Program, WarpMode
 
 use crate::decode::{PcmSink, WavSample, WavSpec};
 use crate::hrir::Hrir;
-use crate::output::{PcmFile, PcmForm};
+use crate::output::{Clipping, PcmFile, PcmForm};
 
 /// The timing of a TrueHD object render. E-AC-3 JOC uses stream timing in
 /// either mode.
@@ -40,7 +40,16 @@ pub enum RenderTiming {
 }
 
 impl RenderTiming {
-    const DEFAULT: Self = Self::Stream;
+    const DEFAULT: Self = Self::Player;
+
+    /// Its name in `--render-timing` and in a report.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Stream => "stream",
+            Self::Player => "player",
+        }
+    }
 }
 
 /// What `--render` asks for.
@@ -54,7 +63,7 @@ pub struct RenderTo {
     pub form: PcmForm,
     /// A binaural render: the layout folded to two ears.
     pub binaural: Option<Arc<Headphones>>,
-    /// The timing of a TrueHD render, [`RenderTiming::Stream`] by default.
+    /// The timing of a TrueHD render, [`RenderTiming::Player`] by default.
     pub timing: RenderTiming,
 }
 
@@ -344,6 +353,9 @@ pub(crate) struct RenderWriter {
     path: PathBuf,
     /// The feeds are written as integers.
     integers: bool,
+    /// The dialogue level the presentation states, in dB; `None` where it was
+    /// not told, and where it is the -31 dB a decoder levels to.
+    dialogue_level: Option<i32>,
     /// Element samples of the frames not yet rendered, `elements` a frame.
     input: Vec<f32>,
     output: Vec<f32>,
@@ -428,12 +440,14 @@ impl RenderWriter {
             )
         };
         out.channel_names(&names, &masks);
+        // the files made before one that cannot be go with the error
         out.begin(WavSpec {
             channels,
             rate,
             mask,
             sample: WavSample::Float32,
-        })?;
+        })
+        .map_err(|e| crate::output::carrying(e.into(), out.given_up()))?;
         let unnamed: Vec<&str> = to
             .layout
             .speakers
@@ -463,6 +477,7 @@ impl RenderWriter {
                 path.to_path_buf()
             },
             integers: to.integers(),
+            dialogue_level: None,
             input: Vec::with_capacity(BLOCK * program.elements()),
             output: Vec::with_capacity(BLOCK * to.layout.channels()),
             bytes: Vec::with_capacity(BLOCK * to.layout.channels() * 4),
@@ -719,6 +734,23 @@ impl RenderWriter {
         Ok(())
     }
 
+    /// Adds `channels` behind the elements ([`Renderer::add_channels`]), from
+    /// the next frame on.
+    pub(crate) fn add_channels(
+        &mut self,
+        channels: &[oadec_emdf::oamd::BedChannel],
+    ) -> io::Result<()> {
+        self.flush()?;
+        self.renderer.add_channels(channels);
+        Ok(())
+    }
+
+    /// The objects are those of another programme from sample `from` on
+    /// ([`Renderer::begin_anew`]).
+    pub(crate) fn begin_anew(&mut self, from: u64) {
+        self.renderer.begin_anew(from);
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         let n = self.renderer.elements();
         let frames = self.input.len().checked_div(n).unwrap_or(0);
@@ -791,16 +823,29 @@ impl RenderWriter {
         self.out.write(&self.bytes)
     }
 
-    /// The name the summary gives the output: its file, or the pattern of
-    /// its mono files (`name.*.wav`), which is no file.
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
+    /// The input of the render: its files are partial where it ends inside a
+    /// unit.
+    pub(crate) fn of_input(&mut self, input: &crate::output::OutputGuard) {
+        self.out.of_input(input);
     }
 
-    /// The files the render made: its file, or the mono file of each
-    /// channel; what a refused stream takes away.
-    pub(crate) fn paths(&self) -> &[PathBuf] {
-        self.out.paths()
+    /// Takes the dialogue level of the presentation as the stream codes it, a
+    /// number of dB under full scale; 0 is reserved and read as 31.
+    pub(crate) fn dialogue_level(&mut self, code: u8) {
+        self.dialogue_level = (1..31).contains(&code).then_some(-i32::from(code));
+    }
+
+    /// The render ends before the stream does, and `why`: it is partial.
+    pub(crate) fn ends_early(&mut self, why: crate::output::Cut) {
+        self.out.ends_early(why);
+    }
+
+    /// The decode could not go on: what was rendered is kept as partial
+    /// ([`PcmFile::given_up`]).
+    pub(crate) fn given_up(mut self) -> Vec<String> {
+        self.ends_early(crate::output::Cut::Decode);
+        let said = self.close().ok().and_then(|_| self.out.partial_said());
+        said.into_iter().chain(self.out.given_up()).collect()
     }
 
     /// Closes the file and says what was rendered. A close that fails
@@ -815,7 +860,6 @@ impl RenderWriter {
     }
 
     pub(crate) fn discard(mut self) -> Vec<String> {
-        let _ = self.close();
         self.out.nothing();
         self.out.given_up()
     }
@@ -841,6 +885,16 @@ impl RenderWriter {
         self.out.finish()?;
         let rf64 = self.out.rf64();
         said.extend(self.out.files_said());
+        said.extend(self.out.partial_said());
+        self.path = match self.out.delivered() {
+            [file] if !self.out.form().split => file.path.clone(),
+            [file, ..] if file.partial.is_some() => {
+                // `film.*.wav`, or `film.*` of a name without an extension
+                let at_the_end = self.path.extension().is_some_and(|e| e == "*");
+                oadec_spatial::staged::partial_name(&self.path, at_the_end)
+            }
+            _ => std::mem::take(&mut self.path),
+        };
         let layout = self.renderer.layout();
         if let Some(mode) = self.mode {
             said.push(warp_said(layout, mode));
@@ -872,7 +926,7 @@ impl RenderWriter {
         }
         if self.isf_objects > 0 {
             said.push(format!(
-                "render: {} intermediate-spatial-format objects are not rendered: no public source gives their positions",
+                "render: {} intermediate-spatial-format objects are not rendered: the matrices ETSI publishes for AC-4 are not applied (docs/oamd.md)",
                 self.isf_objects
             ));
         }
@@ -882,15 +936,32 @@ impl RenderWriter {
                 self.renderer.late_events()
             ));
         }
-        if self.integers {
+        let over = Clipping {
+            samples: self.over,
+            peak: self.peak,
+            // the gain that 24-bit integers of the same render would need
+            bits: 24,
+        };
+        let level = if self.integers {
             // an integer render never clips without saying so (round 10, K45)
-            if let Some(line) = self.out.clipping().and_then(|c| c.said()) {
-                said.push(line);
+            let clipping = self.out.clipping();
+            said.extend(clipping.and_then(|c| c.said()));
+            clipping.map(Level::Clipped)
+        } else {
+            if let Some((peak, gain)) = over.peak_dbfs().zip(over.gain_db()) {
+                said.push(format!(
+                    "render: {} samples above full scale, kept in the float output (peak \
+                     {peak:+.2} dBFS); a gain of {gain:.2} dB or lower would bring them under it",
+                    self.over
+                ));
             }
-        } else if self.over > 0 {
+            Some(Level::AboveFullScale(over))
+        };
+        if let Some(db) = self.dialogue_level {
             said.push(format!(
-                "render: {} samples above full scale, kept in the float output",
-                self.over
+                "render: the presentation states a dialogue level of {db} dB; the gain of {} dB \
+                 that a player levels it to -31 dB with is not applied",
+                -31 - db
             ));
         }
         if self.left_out > 0 {
@@ -908,9 +979,13 @@ impl RenderWriter {
             events: self.events,
             rf64,
             files: self.out.form().split.then(|| self.out.paths().len()),
+            paths: self.out.paths().to_vec(),
+            path: self.path.clone(),
             losses,
             said,
             directions,
+            level,
+            dialogue_level: self.dialogue_level,
         })
     }
 }
@@ -1011,11 +1086,28 @@ pub(crate) struct Rendered {
     pub(crate) rf64: bool,
     /// The files of a split output.
     pub(crate) files: Option<usize>,
+    /// Where the files are.
+    pub(crate) paths: Vec<PathBuf>,
+    /// The name the summary gives the output: its file, or the pattern of
+    /// its mono files (`name.*.wav`), which is no file.
+    pub(crate) path: PathBuf,
     pub(crate) losses: LossLedger,
     pub(crate) said: Vec<String>,
     /// The measured direction each virtual loudspeaker of a binaural render
     /// took; empty for loudspeakers.
     pub(crate) directions: Vec<Choice>,
+    pub(crate) level: Option<Level>,
+    /// See [`RenderWriter::dialogue_level`].
+    pub(crate) dialogue_level: Option<i32>,
+}
+
+/// How far a render went over full scale.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Level {
+    /// Of integers, which end there.
+    Clipped(Clipping),
+    /// Of floats, which are kept.
+    AboveFullScale(Clipping),
 }
 
 #[cfg(test)]
@@ -1621,6 +1713,34 @@ mod tests {
         assert_eq!(f32::from_le_bytes(pcm[i..i + 4].try_into().unwrap()), 0.375);
     }
 
+    /// ETSI publishes matrices that render intermediate spatial format for
+    /// AC-4; the notice says why they are not applied, and not that there
+    /// are none.
+    #[test]
+    fn r19_the_notice_of_silent_isf_objects_gives_the_reason_that_holds() {
+        let path =
+            std::env::temp_dir().join(format!("oadec-render-isf-{}.pcm", std::process::id()));
+        let program = Program {
+            beds: Vec::new(),
+            isf_index: Some(0),
+            isf_objects: 4,
+            dynamic_objects: 0,
+        };
+        let layout = oadec_render::layout("7.1.4").unwrap();
+        let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
+        let mut writer = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+        writer
+            .write_frames([&[1 << 20; 4][..]].into_iter(), 4)
+            .unwrap();
+        let said = writer.finish().unwrap().said;
+        let pcm = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(pcm.iter().all(|&b| b == 0));
+        let line = "render: 4 intermediate-spatial-format objects are not rendered: \
+                    the matrices ETSI publishes for AC-4 are not applied (docs/oamd.md)";
+        assert!(said.iter().any(|s| s == line), "{said:?}");
+    }
+
     #[test]
     fn bed_distribution_payloads_without_trim_reach_the_writer() {
         use crate::behind::{Behind, Joined, Target};
@@ -1833,11 +1953,18 @@ mod tests {
         let over = output.iter().filter(|v| v.abs() > 1.0).count();
         assert!(over > 0);
         assert!(
-            done.said.iter().any(|l| l
-                == &format!("render: {over} samples above full scale, kept in the float output")),
+            done.said.iter().any(|l| l.starts_with(&format!(
+                "render: {over} samples above full scale, kept in the float output (peak +"
+            ))),
             "{:?}",
             done.said
         );
+        let Some(Level::AboveFullScale(level)) = done.level else {
+            panic!("{:?}", done.level);
+        };
+        let gain = 10f32.powf(level.gain_db().unwrap() as f32 / 20.0);
+        assert!(output.iter().all(|v| (v * gain).abs() < 1.0));
+        assert!(output.iter().any(|v| (v * gain).abs() > 0.998));
         // 2.0 is a downmix, and says of which warp mode
         assert!(
             done.said
@@ -2166,8 +2293,9 @@ second line"
         }
         assert_eq!(w.frames, 1);
         drop(w);
+        assert!(!path.exists());
         assert_eq!(
-            std::fs::read(&path).unwrap().len(),
+            std::fs::read(dir.join("n.partial.pcm")).unwrap().len(),
             8,
             "the first frame alone"
         );

@@ -17,7 +17,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use oadec_engine::api::{PcmFile, PcmOptions, PcmSink, Verdict};
-use oadec_engine::output::{Clipping, Converter, PcmForm};
+use oadec_engine::integrity::{OutputFile, Reason, Record, WrittenOutput};
+use oadec_engine::output::{Clipping, Converter, Cut, NewFile, PcmForm};
 use oadec_engine::source::{STDIN, STDIN_NAME, Watcher, piped_stdin};
 use oadec_engine::stream::{
     LayoutChange, PcmFrame, StreamEnd, StreamEvent, StreamOptions, StreamSink, decode_reader,
@@ -74,10 +75,13 @@ struct Parts {
     form: PcmForm,
     input: oadec_engine::output::OutputGuard,
     file: Option<PcmFile>,
+    /// The parts closed, which take their names together once the last is
+    /// ([`Parts::finish`]).
+    closed: Vec<PcmFile>,
     /// The parts opened.
     opened: usize,
-    /// The files made, in order: each part's, or a split output's file of
-    /// each channel.
+    /// The files, in order, once they have their names: each part's, or a
+    /// split output's file of each channel.
     made: Vec<PathBuf>,
     /// What the parts said of themselves once closed.
     said: Vec<String>,
@@ -137,6 +141,7 @@ impl Parts {
             form,
             file: Some(PcmFile::deferred(name, form, input.clone())),
             input,
+            closed: Vec::new(),
             opened: 1,
             made: Vec::new(),
             said: Vec::new(),
@@ -169,7 +174,11 @@ impl Parts {
 
     /// Writes samples of the part being written.
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        self.file()?.write(bytes)?;
+        let file = self.file()?;
+        if bytes.is_empty() {
+            file.left_out();
+        }
+        file.write(bytes)?;
         self.written += (bytes.len() / self.frame_bytes.max(1)) as u64;
         Ok(())
     }
@@ -177,13 +186,12 @@ impl Parts {
     /// The part being written ends.
     fn close(&mut self) -> Result<()> {
         if let Some(mut file) = self.file.take() {
-            if let Err(e) = file.finish() {
+            if let Err(e) = file.seal() {
                 self.failed = true;
                 // it took itself back
                 self.not_taken_back.extend(file.given_up());
                 return Err(e.into());
             }
-            self.made.extend_from_slice(file.paths());
             if let Some(c) = file.clipping() {
                 self.clipped = Some(match self.clipped {
                     Some(all) => Clipping {
@@ -194,30 +202,57 @@ impl Parts {
                     None => c,
                 });
             }
-            self.said.extend(file.files_said());
+            self.closed.push(file);
         }
         Ok(())
     }
 
+    /// Every sample is in: the parts take their names together, or are all
+    /// kept as partial, where the decode was cut or the input ends inside a
+    /// unit: a part alone is no whole programme.
+    fn finish(&mut self) -> Result<()> {
+        self.close()?;
+        let mut parts: Vec<&mut PcmFile> = self.closed.iter_mut().collect();
+        let finished = PcmFile::finish_together(&mut parts);
+        for part in &mut self.closed {
+            self.made.extend_from_slice(part.paths());
+            self.said.extend(part.files_said());
+            self.not_taken_back.extend(part.given_up());
+        }
+        self.said
+            .extend(self.closed.iter().filter_map(PcmFile::partial_said));
+        self.failed |= self.closed.iter().any(PcmFile::failed);
+        Ok(finished?)
+    }
+
+    /// The decode stops before the stream ends, and `why`.
+    fn ends_early(&mut self, why: Cut) {
+        if let Some(file) = self.file.as_mut().or(self.closed.last_mut()) {
+            file.ends_early(why);
+        }
+    }
+
     /// The next part begins, shaped as `spec`, its channels named `names`
-    /// and marked `masks`: what the files of a split part are named by.
+    /// and marked `masks`: what the files of a split part are named by. The
+    /// decode left out `dropped` samples between the two.
     fn next(
         &mut self,
         spec: oadec_engine::api::WavSpec,
         names: &[String],
         masks: &[u32],
+        dropped: u64,
     ) -> Result<()> {
         self.close()?;
         self.opened += 1;
         let name = part_name(&self.name, self.opened);
         // where the samples before it end, at its rate: exact where the
         // rate stays, rounded to the nearest sample where it changes
-        let end = u128::from(self.first + self.written);
+        let end = self.first + self.written + dropped;
         let first = if self.rate == 0 || self.rate == spec.rate {
-            self.first + self.written
+            end
         } else {
             let (old, new) = (u128::from(self.rate), u128::from(spec.rate));
-            ((end * new + old / 2) / old) as u64
+            ((u128::from(end) * new + old / 2) / old) as u64
         };
         (self.first, self.rate, self.frame_bytes, self.written) =
             (first, spec.rate, frame_bytes(spec), 0);
@@ -240,12 +275,15 @@ impl Parts {
 
     /// The decode failed. A refusal, and a stream that holds nothing
     /// (`gone`), leave no file. Where a write failed, every part goes.
-    /// Where the stream failed, the part being written is closed with what
-    /// it holds; a close that fails is a failed write, and takes back every
-    /// part, those closed before too (docs/output.md).
+    /// Where the stream failed, the parts are kept as partial; a close that
+    /// fails is a failed write, and takes back every part (docs/output.md).
+    /// Parts that are finished stay as they are.
     fn end_failed(&mut self, gone: bool) {
-        if !gone && !self.failed() {
-            let _ = self.close();
+        if !gone && !self.failed() && self.made.is_empty() {
+            self.ends_early(Cut::Decode);
+            if self.finish().is_ok() {
+                self.not_taken_back.append(&mut self.said);
+            }
         }
         if gone || self.failed() {
             self.take_back();
@@ -258,9 +296,9 @@ impl Parts {
             file.nothing();
             self.not_taken_back.extend(file.given_up());
         }
-        for path in self.made.drain(..) {
-            self.not_taken_back
-                .extend(oadec_spatial::remove_taken_back(&path));
+        for mut file in self.closed.drain(..) {
+            file.nothing();
+            self.not_taken_back.extend(file.given_up());
         }
     }
 
@@ -292,6 +330,41 @@ impl Drop for Parts {
     }
 }
 
+/// The samples that went to standard output.
+#[derive(Default)]
+struct Streamed {
+    /// 0 until the output opened.
+    rate: u32,
+    frame_bytes: u64,
+    /// Bytes of the samples, as the decode handed them over.
+    taken: u64,
+    /// Whether the decode came to samples, written or left out as was asked.
+    sampled: bool,
+    cut: Option<Reason>,
+}
+
+impl Streamed {
+    /// Records the output as that of a file is: one that did not open, or was
+    /// cut before its first sample, is none.
+    fn record(&self, record: &Record) {
+        if self.rate == 0 || (!self.sampled && self.cut.is_some()) {
+            return;
+        }
+        let file = OutputFile {
+            asked: pipe::STDOUT.into(),
+            path: pipe::STDOUT.into(),
+            partial: None,
+        };
+        let output = WrittenOutput {
+            files: vec![file],
+            samples: self.taken / self.frame_bytes.max(1),
+            rate: self.rate,
+            cut: self.cut,
+        };
+        record.written(None, output);
+    }
+}
+
 /// What the samples and the events of a decode are written to.
 struct Sink<'a> {
     target: Target,
@@ -304,6 +377,8 @@ struct Sink<'a> {
     events: Vec<StreamEvent>,
     /// Bytes written to standard output.
     written: u64,
+    /// The samples of standard output, as they are recorded.
+    streamed: Streamed,
     /// The fill of a hybrid-transform coupling channel, where given, and the
     /// dither, until the stream has told what it is and the fill is said
     /// ([`crate::args::aht_coupling_fill_said`]).
@@ -318,7 +393,7 @@ impl Sink<'_> {
     /// Every sample is in.
     fn finish(&mut self) -> Result<()> {
         match &mut self.target {
-            Target::File(parts) => parts.close()?,
+            Target::File(parts) => parts.finish()?,
             Target::Stdout(out, _) => out.flush().map_err(Self::stdout_error)?,
         }
         Ok(())
@@ -379,6 +454,8 @@ impl StreamSink for Sink<'_> {
                     Target::Stdout(out, converter) => {
                         let written = self.form.written(spec);
                         *converter = Converter::new(spec.sample, written.sample);
+                        self.streamed.rate = spec.rate;
+                        self.streamed.frame_bytes = frame_bytes(spec) as u64;
                         if self.form.container.states_the_channels() {
                             let header = stream_wave_header(written);
                             out.write_all(&header).map_err(Self::stdout_error)?;
@@ -394,21 +471,31 @@ impl StreamSink for Sink<'_> {
                 new_rate,
                 new_names,
                 new_masks,
+                dropped_delay,
                 ..
             } => {
                 crate::events::warning("layout_change", what, None);
                 if let Target::File(parts) = &mut self.target {
                     match (new, new_rate) {
                         (Some(layout), Some(rate)) => {
-                            parts.next(layout.spec(*rate), new_names, new_masks)?;
+                            let spec = layout.spec(*rate);
+                            parts.next(spec, new_names, new_masks, *dropped_delay)?;
                         }
                         _ => parts.close()?,
                     }
                 }
             }
             StreamEvent::Finding(f) => crate::events::finding(f, None),
-            StreamEvent::ConfigChange { what, .. } => {
-                crate::events::warning("layout_change", what, None)
+            StreamEvent::ConfigChange { what, policy, .. } => {
+                crate::events::warning("layout_change", what, None);
+                if *policy == LayoutChange::Stop {
+                    match &mut self.target {
+                        Target::File(parts) => parts.ends_early(Cut::Layout),
+                        Target::Stdout(..) => {
+                            self.streamed.cut = Some(Reason::Cut(Cut::Layout));
+                        }
+                    }
+                }
             }
         }
         self.events.push(event.clone());
@@ -429,6 +516,8 @@ impl StreamSink for Sink<'_> {
                 };
                 out.write_all(bytes).map_err(Self::stdout_error)?;
                 self.written += bytes.len() as u64;
+                self.streamed.taken += frame.bytes.len() as u64;
+                self.streamed.sampled = true;
             }
         }
         Ok(())
@@ -478,6 +567,10 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         asked.report.as_deref(),
         asked.pipeline_stats.as_deref(),
     )?;
+    crate::outcome::recorded_in(input.record());
+    // the guard of an output to a file looks at the end of a file input; the
+    // samples of a pipe have none
+    let reader = input.follow(reader);
     let target = if to_stdout {
         Target::Stdout(BufWriter::with_capacity(1 << 20, io::stdout().lock()), None)
     } else {
@@ -507,12 +600,26 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         err,
         events: Vec::new(),
         written: 0,
+        streamed: Streamed::default(),
         aht_coupling_fill: Some((asked.fill_given, asked.pcm.dither)),
     };
     let decoded = decode_reader(reader, options, &mut sink).and_then(|end| {
         sink.finish()?;
+        if sink.streamed.cut.is_none() && input.input_is_cut() {
+            sink.streamed.cut = Some(Reason::Cut(Cut::Input));
+        }
         Ok(end)
     });
+    if to_stdout {
+        if let Err(e) = &decoded {
+            sink.streamed.cut = Some(if pipe::receiver_closed(e) {
+                Reason::ReceiverClosed
+            } else {
+                Reason::Cut(Cut::Decode)
+            });
+        }
+        sink.streamed.record(input.record());
+    }
     let end = match decoded {
         Ok(end) => end,
         Err(e) if to_stdout && pipe::receiver_closed(&e) => {
@@ -521,6 +628,8 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
                 "stopped: the receiver closed standard output after {} bytes",
                 sink.written
             )?;
+            let chain = [pipe::RECEIVER_CLOSED.to_owned()];
+            crate::outcome::failed("receiver_closed", &chain, EXIT_RECEIVER_CLOSED);
             return Ok(ExitCode::from(EXIT_RECEIVER_CLOSED));
         }
         Err(e) => {
@@ -541,6 +650,8 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
             return Err(oadec_engine::output::carrying(e, lines));
         }
     };
+    input.record().found(None, &end.findings);
+    input.record().dropped_delay(None, end.dropped_delay());
     let parts = match &sink.target {
         Target::File(parts) => parts.made.clone(),
         Target::Stdout(..) => Vec::new(),
@@ -571,10 +682,15 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     if let Some(c) = clipped {
         report["clipped"] = clipped_json(&c);
     }
+    report["delivery"] = input.record().delivery().to_json();
+    let printed = asked
+        .report
+        .as_ref()
+        .is_some_and(|path| path.as_os_str() == pipe::STDOUT);
     if let Some(path) = &asked.report {
         let text = format!("{report:#}\n");
-        if path.as_os_str() == pipe::STDOUT {
-            io::stdout().write_all(text.as_bytes())?;
+        if printed {
+            crate::outcome::document(text);
         } else {
             write_report(&input, path, text.as_bytes())?;
         }
@@ -585,18 +701,13 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         for line in &said {
             writeln!(err, "{line}")?;
         }
-        let line = format!("{report}\n");
-        if to_stdout {
-            err.write_all(line.as_bytes())?;
-        } else {
-            io::stdout().write_all(line.as_bytes())?;
-        }
+        crate::outcome::document(format!("{report}\n"));
         return Ok(ExitCode::from(verdict.exit_code()));
     }
     // what a decode to a file prints on stdout goes to stderr when the
-    // samples take stdout
+    // samples, the log or the report take stdout
     let mut stdout = io::stdout();
-    if to_stdout || crate::events::stdout() {
+    if to_stdout || printed || crate::events::stdout() {
         let mut out = Vec::new();
         end.print_summary(&mut out, &mut *err)?;
         err.write_all(&out)?;
@@ -624,7 +735,7 @@ pub(crate) fn check_reports(
         .chain(stats)
     {
         input
-            .check_sidecar(path)
+            .check_new_file(path)
             .with_context(|| format!("writing {}", path.display()))?;
     }
     Ok(())
@@ -635,9 +746,12 @@ pub(crate) fn write_report(
     path: &Path,
     text: &[u8],
 ) -> Result<()> {
-    input
-        .create(path)
-        .and_then(|mut file| file.write_all(text))
+    NewFile::create(path, input.clone())
+        .and_then(|mut file| {
+            file.write_all(text)?;
+            file.finish(None)
+        })
+        .map(|_| ())
         .with_context(|| format!("writing {}", path.display()))
 }
 
@@ -747,11 +861,7 @@ pub(crate) fn report(
 
 /// What `--json` and `--report` say a conversion to integers clipped.
 pub(crate) fn clipped_json(c: &Clipping) -> Value {
-    json!({
-        "samples": c.samples,
-        "peak_dbfs": c.peak_dbfs(),
-        "gain_db": c.gain_db(),
-    })
+    c.to_json()
 }
 
 pub(crate) fn sample_name(sample: oadec_engine::api::WavSample) -> &'static str {
@@ -777,101 +887,122 @@ mod tests {
         assert_eq!(name("dir/out", 1000), Path::new("dir/out.1000"));
     }
 
-    /// The parts a failed write takes back that cannot be removed are
-    /// handed over once, for the error: the part being written, whose close
-    /// failed, then the part closed before it. Held open here without
-    /// letting them be deleted, which only Windows refuses a removal for.
+    /// Two parts of a mono output, the second named so that it fails where
+    /// `failing`.
+    fn two_parts(dir: &Path, failing: bool) -> Parts {
+        use oadec_engine::api::{WavSample, WavSpec};
+        let spec = WavSpec {
+            channels: 1,
+            rate: 48_000,
+            mask: 0,
+            sample: WavSample::Int24,
+        };
+        let names = ["C".to_string()];
+        let form = PcmForm::of(oadec_engine::output::Container::Wav);
+        let mut parts = Parts::new(&dir.join("out.wav"), form, Default::default());
+        parts.open(spec, &names, &[0x4], 0).unwrap();
+        parts.write(&[1, 2, 3]).unwrap();
+        if failing {
+            // the parts after the first are named by it
+            parts.name = dir.join("out.fails-to-write.wav");
+        }
+        parts.next(spec, &names, &[0x4], 0).unwrap();
+        parts.write(&[4, 5, 6]).unwrap();
+        parts
+    }
+
+    /// A new file that a program holds as the parts are taken back stays, and
+    /// each is said: that of the part whose close failed, and the others'.
     #[cfg(windows)]
     #[test]
-    fn r12_p5_parts_hand_over_what_they_could_not_take_back() {
-        use oadec_engine::api::{WavSample, WavSpec};
-        use oadec_engine::output::Container;
+    fn r19_p1_the_new_files_of_parts_that_cannot_be_removed_are_said() {
         use std::os::windows::fs::OpenOptionsExt as _;
         let dir = std::env::temp_dir().join(format!("oadec-parts-held-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let hold = |path: &Path| {
-            std::fs::write(path, b"").unwrap();
-            std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(0x1 | 0x2)
-                .open(path)
-                .unwrap()
-        };
-        let spec = WavSpec {
-            channels: 1,
-            rate: 48_000,
-            mask: 0,
-            sample: WavSample::Int24,
-        };
-        let names = ["C".to_string()];
-        let first = dir.join("out.wav");
-        let second = dir.join("out.fails-to-write.002.wav");
-        let held = [hold(&first), hold(&second)];
-        let mut parts = Parts::new(&first, PcmForm::of(Container::Wav), Default::default());
-        parts.open(spec, &names, &[0x4], 0).unwrap();
-        parts.write(&[1, 2, 3]).unwrap();
-        parts.name = dir.join("out.fails-to-write.wav");
-        parts.next(spec, &names, &[0x4]).unwrap();
-        parts.write(&[4, 5, 6]).unwrap();
+        let mut parts = two_parts(&dir, true);
+        let held: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let mut options = std::fs::OpenOptions::new();
+                let hold = options.read(true).share_mode(0x1 | 0x2).open(&path);
+                (hold.unwrap(), path)
+            })
+            .collect();
+        assert_eq!(held.len(), 2);
+        assert!(parts.finish().is_err());
         parts.end_failed(false);
         let lines = parts.given_up();
         assert_eq!(lines.len(), 2, "{lines:?}");
-        for (line, path) in lines.iter().zip([&second, &first]) {
-            let want = format!(
-                "warning: {} could not be taken back after the failed write: ",
-                path.display()
-            );
-            assert!(line.starts_with(&want), "{line}");
+        for (_, path) in &held {
+            let name = path.display().to_string();
+            let said = |l: &String| l.contains(&name) && l.contains("could not be taken back");
+            assert!(lines.iter().any(said), "{lines:?}");
         }
-        assert!(parts.given_up().is_empty());
-        drop((parts, held));
+        drop(held);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A decode that fails on its stream closes the part being written with
-    /// what it holds, and keeps every part; where that close fails, it is a
-    /// failed write, and the part closed before goes too. A refusal leaves
-    /// no part.
+    /// The parts take their names together once the last is whole. A decode
+    /// that fails on its stream keeps every part as partial, closed with what
+    /// it holds, and says so once; where a close fails, it is a failed write,
+    /// and every part goes. A refusal leaves no part. The files that were
+    /// there stay in all three.
     #[test]
-    fn a_part_whose_close_fails_after_the_stream_did_takes_back_every_part() {
-        use oadec_engine::api::{WavSample, WavSpec};
-        use oadec_engine::output::Container;
+    fn r19_p1_the_parts_of_a_decode_are_whole_or_partial_together() {
         let dir = std::env::temp_dir().join(format!("oadec-parts-close-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let spec = WavSpec {
-            channels: 1,
-            rate: 48_000,
-            mask: 0,
-            sample: WavSample::Int24,
-        };
-        let names = ["C".to_string()];
-        for (failing, gone) in [(false, false), (true, false), (false, true)] {
-            let first = dir.join("out.wav");
-            let mut parts = Parts::new(&first, PcmForm::of(Container::Wav), Default::default());
-            parts.open(spec, &names, &[0x4], 0).unwrap();
-            parts.write(&[1, 2, 3]).unwrap();
-            if failing {
-                // the parts after the first are named by it
-                parts.name = dir.join("out.fails-to-write.wav");
+        for (failing, end, whole, kept) in [
+            (false, "finish", true, false),
+            (false, "stream", false, true),
+            (true, "stream", false, false),
+            (true, "finish", false, false),
+            (false, "gone", false, false),
+        ] {
+            let second = if failing {
+                "out.fails-to-write.002.wav"
+            } else {
+                "out.002.wav"
+            };
+            for old in ["out.wav", second] {
+                std::fs::write(dir.join(old), b"old").unwrap();
             }
-            parts.next(spec, &names, &[0x4]).unwrap();
-            parts.write(&[4, 5, 6]).unwrap();
-            let second = parts.file.as_ref().unwrap().paths()[0].clone();
-            parts.end_failed(gone);
+            let mut parts = two_parts(&dir, failing);
+            let case = format!("failing {failing}, {end}");
+            if end == "finish" {
+                assert_eq!(parts.finish().is_ok(), whole, "{case}");
+                if !whole {
+                    parts.end_failed(false);
+                }
+            } else {
+                parts.end_failed(end == "gone");
+            }
+            let lines = parts.given_up();
+            assert!(parts.given_up().is_empty(), "{case}");
+            let made = parts.made.clone();
             drop(parts);
-            let kept = !failing && !gone;
-            let case = format!("failing {failing} gone {gone}");
-            assert_eq!(first.exists(), kept, "the first part, {case}");
-            assert_eq!(second.exists(), kept, "the second part, {case}");
+            let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+            for old in ["out.wav", second] {
+                assert_eq!(read(old) != b"old", whole, "{case}: {old}");
+            }
+            let partial = ["out.partial.wav", "out.002.partial.wav"];
+            for name in partial {
+                assert_eq!(dir.join(name).exists(), kept, "{case}: {name}");
+            }
             if kept {
-                // closed, with the sizes of what it holds
-                let bytes = std::fs::read(&second).unwrap();
+                assert_eq!(made, partial.map(|name| dir.join(name)), "{case}");
+                assert_eq!(lines.len(), 2, "{case}: {lines:?}");
+                let bytes = read(partial[1]);
                 assert_eq!(bytes[bytes.len() - 8..bytes.len() - 4], 3u32.to_le_bytes());
+            } else {
+                assert!(lines.is_empty(), "{case}: {lines:?}");
             }
             for entry in std::fs::read_dir(&dir).unwrap() {
-                std::fs::remove_file(entry.unwrap().path()).unwrap();
+                let name = entry.unwrap().file_name().into_string().unwrap();
+                assert!(!name.starts_with(".oadec-"), "{case}: {name}");
+                std::fs::remove_file(dir.join(name)).unwrap();
             }
         }
         std::fs::remove_dir_all(&dir).unwrap();

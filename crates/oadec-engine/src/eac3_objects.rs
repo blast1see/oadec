@@ -28,14 +28,18 @@ use oadec_joc::{
     Analysis, BANDS, Carry, Complex, DELAY, JocDecoder, LOW_DELAY, LOW_TAPS, MATRIX_ALIGN,
     Quadrature, SteepReading, Synthesis,
 };
-use oadec_spatial::{LossLedger, Program, Timeline, declared_warp};
+use oadec_spatial::program::BLOCK_OFFSET_STEP;
+use oadec_spatial::{LossKind, LossLedger, Program, Timeline, WarpMode, declared_warp};
 use serde_json::{Value, json};
 
 use crate::behind::{Behind, Joined};
 use crate::damf::{Options, TimedOamd, Warp, note_no_warp_mode_for, open_sink_for};
 use crate::decode::format_duration;
-use crate::eac3::{Cut, for_each_cut, for_each_cut_read};
-use crate::integrity::{Findings, Verdict};
+use crate::eac3::{Cut, Rate, RateStop, for_each_cut, for_each_cut_read};
+use crate::fill::{self, Fill, Filler};
+use crate::integrity::{Findings, JOC_TAIL, Missing, MissingBasis, Verdict};
+use crate::joc_part::{JocChange, JocGroup, JocWatch, Stop, bed_channels, stands_after};
+use crate::missing::{JocCounter, JocSeq, MissingList};
 use crate::object_stream::{
     CarrierCrc, Delivery, ObjectCodec, ObjectError, ObjectFinding, ObjectStopReason,
     ObjectStreamOptions, Payload,
@@ -284,7 +288,14 @@ enum Source {
     Core(usize),
     /// A JOC object.
     Object(usize),
+    /// A coded core channel, heard where the programme has no objects.
+    Channel(usize),
 }
+
+/// Samples over which the objects and the channels take each other's place:
+/// the overlap of the transform at a splice of the core, in which the core
+/// itself goes from the one programme to the other.
+const CROSSFADE: u64 = DECODER_DELAY as u64;
 
 /// Objects from which a frame's objects are shared with [`Helpers`].
 const OBJECTS_TO_SHARE: usize = 4;
@@ -494,6 +505,27 @@ struct Pipeline {
     /// Where the clip gain of the first frame starts from
     /// ([`TapOptions::clip_gain_start`]).
     clip_gain_start: ClipGainStart,
+    /// The programme has no objects now: the channels are heard.
+    flat: bool,
+    /// The next payload is the first after such a part.
+    joined: bool,
+    /// Samples of the core taken in, and rows given out.
+    fed: u64,
+    taken: u64,
+    /// Where the channels or the objects come in, in the order they were made.
+    turns: Vec<Turn>,
+    /// Payloads come again, and nothing has said yet where the objects are:
+    /// the channels play on.
+    unplaced: bool,
+}
+
+/// The channels or the objects come in over the [`CROSSFADE`] rows from `at`
+/// on, from the part the channels have there.
+#[derive(Debug, Clone, Copy)]
+struct Turn {
+    at: u64,
+    from: f64,
+    to: f64,
 }
 
 /// `--joc-low-band`: how the lowest subband of a channel that carries the
@@ -913,6 +945,7 @@ impl Pipeline {
             .map(|s| match s {
                 Source::Core(_) => DECODER_DELAY,
                 Source::Object(_) => DECODER_DELAY + DELAY + low_delay,
+                Source::Channel(_) => unreachable!("a programme has objects first"),
             })
             .collect();
         let mut joc_decoder = JocDecoder::new(joc.num_channels, joc.num_objects);
@@ -957,7 +990,85 @@ impl Pipeline {
             splice: SpliceRule::default(),
             gap: GapRule::default(),
             clip_gain_start: ClipGainStart::One,
+            flat: false,
+            joined: false,
+            fed: 0,
+            taken: 0,
+            turns: Vec::new(),
+            unplaced: false,
         })
+    }
+
+    /// The objects end with the frame fed last: from the next one on the
+    /// channels `chans` of the core are heard, each at its own place. Gives
+    /// what the rows have more from here on, in the order of the columns:
+    /// nothing where the channels have been heard before.
+    fn objects_end(&mut self, chans: &[ChannelLoc]) -> Vec<BedChannel> {
+        self.flat = true;
+        self.unplaced = false;
+        self.turn(self.fed.saturating_sub(DECODER_DELAY as u64), 1.0);
+        let heard = |s: &Source| matches!(s, Source::Channel(_));
+        if self.sources.iter().any(heard) {
+            return Vec::new();
+        }
+        let beds = bed_channels(chans).expect("the watch lets no other channels through");
+        let given = self.fed.saturating_sub(DECODER_DELAY as u64);
+        let mut added = Vec::new();
+        for (ch, bed) in beds.into_iter().enumerate() {
+            self.sources.push(Source::Channel(ch));
+            self.queues
+                .push(std::iter::repeat_n(0.0, (given - self.taken) as usize).collect());
+            self.to_drop
+                .push((DECODER_DELAY as u64).saturating_sub(self.fed) as usize);
+            added.push(bed);
+        }
+        added
+    }
+
+    /// Objects begin again with the next frame. The channels play on until
+    /// [`Self::objects_placed`] says from where the objects have a place.
+    fn objects_begin(&mut self) {
+        if std::mem::take(&mut self.flat) {
+            self.joined = true;
+            self.unplaced = true;
+        }
+    }
+
+    /// The objects that began again have their first place at row `at`: they
+    /// come in from there on.
+    fn objects_placed(&mut self, at: u64) {
+        self.unplaced = false;
+        self.turn(at, 0.0);
+    }
+
+    /// The channels go to the part `to` of the rows from row `at` on, whatever
+    /// was to come there: the turn made last holds.
+    fn turn(&mut self, at: u64, to: f64) {
+        let from = self.channels_at(at);
+        self.turns.push(Turn { at, from, to });
+    }
+
+    /// The part the channels have in row `row`; the objects have the rest.
+    fn channels_at(&self, row: u64) -> f64 {
+        let Some(turn) = self.turns.iter().rev().find(|turn| turn.at <= row) else {
+            return 0.0;
+        };
+        let way = ((row - turn.at) as f64 + 0.5) / CROSSFADE as f64;
+        turn.from + (turn.to - turn.from) * way.min(1.0)
+    }
+
+    /// How many of the rows given out, counted from the last, were made with
+    /// silence after the end of the stream: those the filter banks held back
+    /// ([`JOC_TAIL`]), from the first on that has objects in it. The channels
+    /// are decoded to their end.
+    fn flushed_tail(&self) -> u64 {
+        if self.turns.is_empty() {
+            return JOC_TAIL;
+        }
+        (1..=JOC_TAIL.min(self.taken))
+            .rev()
+            .find(|back| self.channels_at(self.taken - back) < 1.0)
+            .unwrap_or(0)
     }
 
     /// Follows the three rules of `compat`: where the first frame starts
@@ -971,10 +1082,6 @@ impl Pipeline {
     /// Feeds one frame of core PCM (per coded channel) and its JOC payload.
     fn frame(&mut self, pcm: &[&[f32]], joc: Option<&Joc>) {
         self.frame_tapped(pcm, joc, None);
-    }
-
-    fn advance_concealed_sequence(&mut self) {
-        self.next_seq = self.next_seq.map(Joc::seq_count_after);
     }
 
     /// [`Self::frame`], telling `tap` what every time slot held.
@@ -997,6 +1104,18 @@ impl Pipeline {
         let mut reset = false;
         let mut mute = false;
         match joc {
+            Some(j) if self.joined => {
+                // no splice of `--joc-compat`: the channels play up to here,
+                // and silence or a ramp from zero would be a hole in the sound
+                self.joc.adopt(j);
+                self.joc.update(j, num_ts);
+                self.next_seq = Some(Joc::seq_count_after(j.seq_count));
+                self.clip_gain = if self.apply_clip_gain {
+                    j.clipgain
+                } else {
+                    1.0
+                };
+            }
             Some(j) => {
                 // Clause 6.3.3.3: the sequence counter increments every frame
                 // and wraps to 1 at 1 023; zero means the first frame of the
@@ -1041,8 +1160,19 @@ impl Pipeline {
                     1.0
                 };
             }
-            None => self.joc.hold(num_ts),
+            None => {
+                self.joc.hold(num_ts);
+                // the frame is there and had its number, though its payload is
+                // not: only a frame that is missing leaves a gap
+                self.next_seq = self.next_seq.map(Joc::seq_count_after);
+                if self.flat {
+                    // the level of the channels is as coded
+                    self.clip_gain = 1.0;
+                    self.next_seq = None;
+                }
+            }
         }
+        self.joined &= joc.is_none();
         // Clause 6.3.3.2 gives the clip gain and never says what to do with
         // it. Encoding the same master at two levels shows the encoder
         // divides the whole downmix, LFE included, by it: the coded core came
@@ -1061,7 +1191,7 @@ impl Pipeline {
             self.objects(pcm, num_ts, &gain, joc, tap, reset, before, of_the_frame);
         }
         for (e, source) in self.sources.iter().enumerate() {
-            if let Source::Core(ch) = *source {
+            if let Source::Core(ch) | Source::Channel(ch) = *source {
                 queue_up(
                     &mut self.queues[e],
                     &mut self.to_drop[e],
@@ -1073,6 +1203,7 @@ impl Pipeline {
             }
         }
         self.frames += 1;
+        self.fed += samples as u64;
     }
 
     /// The objects of a frame, a time slot at a time: analysis, matrix and
@@ -1268,16 +1399,52 @@ impl Pipeline {
     /// Takes `n` rows of the output into `rows`, and says how many elements
     /// a row has.
     fn take_rows(&mut self, n: usize, rows: &mut Vec<i32>) -> usize {
+        if !self.turns.is_empty() {
+            let channels: Vec<f64> = (0..n as u64)
+                .map(|row| self.channels_at(self.taken + row))
+                .collect();
+            for (source, queue) in self.sources.iter().zip(&mut self.queues) {
+                let weigh = |c: f64| match source {
+                    // the LFE of the programme has the gain of its metadata,
+                    // that of the channels has none
+                    Source::Core(_) | Source::Object(_) => 1.0 - c,
+                    Source::Channel(_) => c,
+                };
+                for (sample, &c) in queue.iter_mut().zip(&channels) {
+                    *sample *= weigh(c);
+                }
+            }
+        }
+        self.taken += n as u64;
         rows_off(&mut self.queues, n, rows);
         self.queues.len()
     }
 
-    fn feed_group(&mut self, frame: &ProgramFrame, joc: Option<&Joc>, crc_concealed: bool) {
-        let channels: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
-        if crc_concealed {
-            self.advance_concealed_sequence();
+    fn feed_group(&mut self, frame: &ProgramFrame, joc: Option<&Joc>) {
+        if self.flat && frame.layout_changed {
+            // the channels of the programme alone would be a part of these:
+            // the independent substream has the whole sound in the fewest
+            let core = &frame.parts[0];
+            let silence = vec![0.0; frame.samples()];
+            let of = |loc| core.locations.iter().position(|l| l == loc);
+            let channels: Vec<&[f32]> = (frame.layout.channels.iter())
+                .map(|loc| of(loc).map_or(&silence[..], |ch| &core.decoded.pcm[ch]))
+                .collect();
+            return self.frame(&channels, joc);
         }
+        let channels: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
         self.frame(&channels, joc);
+    }
+
+    /// A frame group that is missing before `frame`, of silence: the matrices
+    /// hold and the counter moves on, as at a concealed one. The `first` has
+    /// what the group before the place still had to give.
+    fn feed_silence(&mut self, frame: &ProgramFrame, first: bool) {
+        if let Some(tail) = frame.tail().filter(|_| first) {
+            return self.feed_group(tail, None);
+        }
+        let zeros = vec![0.0; frame.samples()];
+        self.frame(&vec![zeros.as_slice(); frame.channels()], None);
     }
 
     fn flush_rows(&mut self, core_samples: u64, rows_written: u64) -> usize {
@@ -1297,32 +1464,46 @@ impl Pipeline {
 
 /// What the skip fields of one substream carried for the object path.
 #[derive(Debug, Default)]
-struct FramePayloads {
+pub(crate) struct FramePayloads {
     /// Every Object Audio Metadata payload that parsed, with its sample offset.
-    oamd: Vec<Payload>,
+    pub(crate) oamd: Vec<Payload>,
     /// The JOC payload, when one parsed.
-    joc: Option<Joc>,
+    pub(crate) joc: Option<Joc>,
+    /// How many JOC payloads there are, and the counters of those that parsed.
+    pub(crate) joc_seq: JocSeq,
     /// Payloads that would not parse.
     errors: u64,
     /// JOC payloads that parsed but whose declared size is not what their
     /// syntax consumed.
     joc_size_mismatches: u64,
+    /// The first JOC payload is one of those. Its fields were read from the
+    /// wrong bits, or the bits after them are not what they say: it is not
+    /// used, and the matrices of the frame before hold.
+    joc_refused: bool,
     /// The header of a JOC payload whose `joc_ext_config_idx` is reserved
     /// (TS 103 420 table 49): the payload was read through and refused, so its
     /// matrices are not used, and the header is all that is known of it.
     joc_reserved: Option<JocHeader>,
+    /// Every JOC payload with a reserved `joc_ext_config_idx`, and that of
+    /// the first of them.
+    joc_reserved_ext: u64,
+    first_reserved: Option<u8>,
     /// The skip fields held no EMDF container that opens, so whatever metadata
     /// the frame carried is lost; `verify` counts the same frame.
     container_failed: bool,
+    /// Sync words that stand where a container does, beside one that opens,
+    /// and open nothing.
+    broken_containers: u64,
 }
 
 impl FramePayloads {
-    fn joc_header(&self) -> Option<JocHeader> {
+    pub(crate) fn joc_header(&self) -> Option<JocHeader> {
         self.joc.as_ref().map(Joc::header).or(self.joc_reserved)
     }
 
     fn wait_for_programme(&self, frame: &ProgramFrame, leading: bool) -> bool {
         frame.metadata_part().decoded.crc_concealed
+            || self.joc_refused
             || ((frame.unresolved_crc || leading)
                 && (self.oamd.is_empty() || self.joc_header().is_none()))
     }
@@ -1334,6 +1515,37 @@ fn programme_payloads(frame: &ProgramFrame, sparse: SparseReading) -> FramePaylo
         sparse,
         !frame.unresolved_crc && declares_joc(&frame.metadata_part().decoded),
     )
+}
+
+/// The sequence counters of the JOC payloads of a frame group, and the header
+/// of the one that is used.
+pub(crate) type JocPlace = (JocSeq, Option<JocHeader>);
+
+/// The [`JocPlace`] of the skip fields of a frame group, as its decode reads
+/// it.
+pub(crate) fn joc_place(skip_fields: &[Vec<u8>]) -> JocPlace {
+    let payloads = frame_payloads(skip_fields, SparseReading::Measured, false);
+    (payloads.joc_seq, payloads.joc_header())
+}
+
+/// [`joc_place`] without a look at the matrices, for every group of a
+/// stream. It is another one only where a payload does not read to its end, is
+/// not as long as it says or has a reserved extension.
+pub(crate) fn joc_place_at_a_glance(skip_fields: &[Vec<u8>]) -> JocPlace {
+    let data = container::joined(skip_fields);
+    let mut seq = JocSeq::default();
+    let mut used = None;
+    for (c, _) in container::candidates(&data).filter_map(|(_, candidate)| candidate.ok()) {
+        for p in c.payloads.iter().filter(|p| p.id == PAYLOAD_ID_JOC) {
+            seq.payloads += 1;
+            let Ok((header, count)) = JocHeader::parse_with_count(&p.data) else {
+                continue;
+            };
+            used.get_or_insert(header);
+            seq.add(count);
+        }
+    }
+    (seq, used)
 }
 
 /// Extracts the OAMD and JOC payloads of one substream's skip fields.
@@ -1358,8 +1570,15 @@ fn frame_payloads(
     let data = container::joined(skip_fields);
     let mut opened = false;
     let mut ordinal = 0;
-    // a sync word that opens nothing is no container, as `verify` reads it
-    for (c, _) in container::candidates(&data).filter_map(|(_, candidate)| candidate.ok()) {
+    let (mut end, mut broken) = (0, 0);
+    for (place, candidate) in container::candidates(&data) {
+        // a sync word that opens nothing is no container, as `verify` reads it
+        let Ok((c, declared)) = candidate else {
+            broken += u64::from(stands_after(&data, end, place));
+            continue;
+        };
+        // the length counts neither the sync word nor itself
+        end = place + declared + 4;
         opened = true;
         for p in &c.payloads {
             if p.id == PAYLOAD_ID_OAMD {
@@ -1373,17 +1592,31 @@ fn frame_payloads(
                 }
                 ordinal += 1;
             } else if p.id == PAYLOAD_ID_JOC {
+                // a frame carries one (TS 103 420, table 55); of more, the
+                // first is used, and the others are only checked
+                let first = out.joc.is_none() && out.joc_reserved.is_none() && !out.joc_refused;
+                out.joc_seq.payloads += 1;
                 match Joc::parse(&p.data, sparse) {
+                    // the check verify and the PCM path make
+                    Ok(j) if !j.size_ok(p.data.len()) => {
+                        out.joc_size_mismatches += 1;
+                        out.joc_refused |= first;
+                    }
                     Ok(j) => {
-                        // the check verify and the PCM path make
-                        if !j.size_ok(p.data.len()) {
-                            out.joc_size_mismatches += 1;
+                        out.joc_seq.add(j.seq_count);
+                        if first {
+                            out.joc = Some(j);
                         }
-                        out.joc = Some(j);
                     }
                     // read through and refused, so the header is intact
                     Err(JocError::ExtConfig(_)) => match JocHeader::parse(&p.data) {
-                        Ok(h) => out.joc_reserved = Some(h),
+                        Ok(h) => {
+                            out.joc_reserved_ext += 1;
+                            out.first_reserved.get_or_insert(h.ext_config);
+                            if first {
+                                out.joc_reserved = Some(h);
+                            }
+                        }
                         Err(_) => out.errors += 1,
                     },
                     Err(_) => out.errors += 1,
@@ -1392,6 +1625,7 @@ fn frame_payloads(
         }
     }
     out.container_failed = !opened;
+    out.broken_containers = if opened { broken } else { 0 };
     out
 }
 
@@ -1415,28 +1649,30 @@ struct Tally {
     payload_errors: u64,
     /// JOC payloads that parsed but declared a size their syntax did not fill.
     joc_size_mismatches: u64,
-    /// JOC payloads whose `joc_ext_config_idx` is reserved; the matrices of
-    /// the previous frame were held in their place.
+    /// JOC payloads whose `joc_ext_config_idx` is reserved, none of them used;
+    /// the matrices of the previous frame were held in the place of one that
+    /// was the first of its frame.
     joc_reserved_ext: u64,
     /// Frames whose skip fields held no EMDF container that opens; the matrices
     /// of the previous frame were held in their place.
     container_errors: u64,
     first_error: Option<String>,
-    /// A render stopped where the sampling frequency changed.
+    /// Where the sampling frequency changed. The rest of the stream is not
+    /// decoded, as a TrueHD decode ends at a configuration change
+    /// ([`crate::decode::ConfigStop`]): a DAMF set, an ADM file and a render
+    /// have one frequency, and a binaural render goes through responses of
+    /// one.
     rate_stop: Option<RateStop>,
-}
-
-/// Where a render stopped: the frame group whose sampling frequency was not
-/// the one the output was opened at, and the two frequencies. The rest of
-/// the stream is not rendered, as a TrueHD decode ends at a configuration
-/// change ([`crate::decode::ConfigStop`]): the render, a WAVE file of one
-/// rate, and a binaural render, through responses of one rate, cannot
-/// follow it.
-#[derive(Debug, Clone, Copy)]
-struct RateStop {
-    group: u64,
-    from: u32,
-    to: u32,
+    /// Where the objects end or are others, and why no output of one layout
+    /// goes on there: the group before which it ends.
+    layout_stop: Option<(u64, Stop)>,
+    /// Frames without the JOC payload the programme carries; the matrices of
+    /// the previous frame were held.
+    joc_missing: u64,
+    /// EMDF containers that did not open beside one that did.
+    broken_containers: u64,
+    /// Where the sequence counter shows that frame groups are missing.
+    missing: MissingList,
 }
 
 impl Tally {
@@ -1461,7 +1697,7 @@ impl Tally {
         );
         f.note(
             self.joc_reserved_ext,
-            "JOC payloads with a reserved joc_ext_config_idx, matrices held from the previous frame",
+            "JOC payloads with a reserved joc_ext_config_idx, not used",
         );
         f.note(
             self.container_errors,
@@ -1495,7 +1731,25 @@ impl Tally {
                 "mid-stream configuration change (the sampling frequency); the output ends there",
             );
         }
+        if let Some((_, stop)) = &self.layout_stop {
+            let what = match stop {
+                Stop::Layout(_) => {
+                    "mid-stream configuration change (the JOC layout); the output ends there"
+                }
+                Stop::Programme(_) => {
+                    "mid-stream configuration change (the object programme); the output ends there"
+                }
+                Stop::Ends(_) => {
+                    "mid-stream configuration change (the JOC objects end); the output ends there"
+                }
+            };
+            f.note(1, what);
+        }
+        f.note(self.joc_missing, crate::eac3::JOC_MISSING);
+        f.note(self.broken_containers, crate::eac3::BROKEN_CONTAINERS);
+        f.note(self.missing.filled(), "gaps filled with silence");
         f.first_problem(self.first_error.as_deref().or(stats.first_error.as_deref()));
+        self.missing.tell(&mut f);
         f
     }
 }
@@ -1601,8 +1855,18 @@ pub(crate) struct JocStream {
     gaps: VecDeque<Skipped>,
     /// Where the last independent syncframe began.
     independent: u64,
+    rate: Rate,
+    policy: OnCrcError,
+    /// What the decoder before the sampling frequency last changed had
+    /// numbered, and its orphans and repeated frames; and whether the group
+    /// that comes next is the first after the change.
+    groups_before: u64,
+    counted_before: (u64, u64),
+    rate_changed: bool,
     fade_start: Option<u64>,
     rows: Vec<i32>,
+    joc_counter: JocCounter,
+    watch: JocWatch,
 }
 
 /// Bytes skipped and not yet told.
@@ -1615,27 +1879,34 @@ struct Skipped {
 
 struct JocProgramme {
     pipeline: Pipeline,
-    metadata: Program,
-    rate: u32,
-    header: JocHeader,
 }
 
 impl JocStream {
     pub(crate) fn new(options: &ObjectStreamOptions) -> Self {
-        let defaults = Options::default();
-        let decoder = ProgramDecoder::with_config(defaults.core, core_config(&defaults))
-            .with_crc_policy(options.on_crc_error.unwrap_or_default());
+        let policy = options.on_crc_error.unwrap_or_default();
         Self {
-            decoder,
+            decoder: Self::new_decoder(policy),
             compat: options.joc_compat,
             programme: None,
             core_samples: 0,
             last_group: None,
             gaps: VecDeque::new(),
             independent: 0,
+            rate: Rate::default(),
+            policy,
+            groups_before: 0,
+            counted_before: (0, 0),
+            rate_changed: false,
             fade_start: None,
             rows: Vec::new(),
+            joc_counter: JocCounter::default(),
+            watch: JocWatch::new(false),
         }
+    }
+
+    fn new_decoder(policy: OnCrcError) -> ProgramDecoder {
+        let defaults = Options::default();
+        ProgramDecoder::with_config(defaults.core, core_config(&defaults)).with_crc_policy(policy)
     }
 
     pub(crate) fn take(
@@ -1646,12 +1917,34 @@ impl JocStream {
         if input.header().stream_type != oadec_eac3::StreamType::Dependent {
             self.independent = input.offset();
         }
+        if self.rate.left_at(&self.decoder, input).is_some() {
+            // the groups of the frequency that ends here are what they are
+            // where the stream ends with them
+            self.decoder.finish()?;
+            self.groups(out)?;
+            self.counted_before = self.counted();
+            self.groups_before = self.last_group.map_or(0, |unit| unit + 1);
+            self.decoder = Self::new_decoder(self.policy);
+            self.rate_changed = true;
+            self.joc_counter = JocCounter::default();
+        }
         self.decoder.push_input(input)?;
         self.groups(out)
     }
 
+    /// The orphans and the repeated frames of the stream so far.
+    fn counted(&self) -> (u64, u64) {
+        let (orphans, repeated) = self.counted_before;
+        let stats = self.decoder.stats();
+        (
+            orphans + stats.orphan_dependents,
+            repeated + stats.duplicate_substream_frames,
+        )
+    }
+
     fn groups(&mut self, out: &mut Delivery<'_>) -> Result<()> {
-        while let Some(frame) = self.decoder.pop() {
+        while let Some(mut frame) = self.decoder.pop() {
+            frame.index += self.groups_before;
             self.group(&frame, out)?;
             self.last_group = Some(frame.index);
         }
@@ -1696,13 +1989,25 @@ impl JocStream {
     }
 
     /// Tells the bytes skipped before the group that begins at `start`, and
-    /// those of its own frames.
-    fn tell_gaps(&mut self, unit: u64, start: u64, out: &mut Delivery<'_>) -> Result<()> {
+    /// those of its own frames. `lack` is what the sequence counter shows is
+    /// missing before the group, in samples ([`JocCounter::frame`]).
+    fn tell_gaps(
+        &mut self,
+        unit: u64,
+        start: u64,
+        mut lack: Option<Option<u32>>,
+        out: &mut Delivery<'_>,
+    ) -> Result<()> {
         let due = |skipped: &Skipped| skipped.gap.offset < start || skipped.group == Some(start);
         let (told, kept) = self.gaps.drain(..).partition(due);
         self.gaps = kept;
-        for Skipped { gap, .. } in told {
-            out.gap(unit, gap.offset, gap.bytes, None)?;
+        for Skipped { gap, group } in told {
+            // a syncframe whose header does not read has its place
+            let samples = if group.is_none() { lack.take() } else { None };
+            out.gap(unit, gap.offset, gap.bytes, samples.flatten())?;
+        }
+        if let Some(samples) = lack {
+            out.gap(unit, start, 0, samples)?;
         }
         Ok(())
     }
@@ -1711,50 +2016,52 @@ impl JocStream {
         let unit = frame.index;
         let rate = frame.core().header.sample_rate;
         let carrier = &frame.metadata_part().decoded;
-        let crc = if carrier.crc_concealed {
+        // where the carrier would not decode, `carrier` is another frame
+        let undecoded = frame.undecoded_carrier_crc;
+        let crc = if undecoded.is_none() && carrier.crc_concealed {
             CarrierCrc::Concealed
-        } else if carrier.crc_ok {
+        } else if undecoded.unwrap_or(carrier.crc_ok) {
             CarrierCrc::Valid
         } else {
             CarrierCrc::Failed
         };
         let payloads = programme_payloads(frame, SparseReading::Measured);
-        let header = payloads.joc_header();
-        let metadata = if self.programme.is_some() {
-            payloads
-                .oamd
-                .iter()
-                .find(|p| crate::damf::is_whole(&p.oamd) && p.oamd.object_element().is_some())
-        } else {
-            payloads.oamd.first()
+        let (joc_group, change, stop) = self.watch.take(frame, &payloads);
+        if change.is_some_and(JocChange::counts_anew) {
+            self.joc_counter = JocCounter::default();
         }
-        .map(|p| Program::from_oamd(&p.oamd));
+        let lack = self
+            .joc_counter
+            .frame(frame, payloads.joc_seq)
+            .map(|samples| samples.map(|n| n as u32));
+        let header = payloads.joc_header();
+        let metadata = payloads.oamd.first().map(|p| Program::from_oamd(&p.oamd));
         let base = self.core_samples + frame.leading_silence;
-        if let Some(programme) = &self.programme {
-            let change = if programme.rate != rate {
+        let rate_changed = std::mem::take(&mut self.rate_changed);
+        if self.programme.is_some() {
+            let change = if rate_changed {
                 Some(ObjectStopReason::SampleRate)
-            } else if payloads.joc.as_ref().map(Joc::header).is_some_and(|h| {
-                let old = programme.header;
-                frame.layout_changed
-                    || (h.dmx_config, h.num_channels, h.num_objects)
-                        != (old.dmx_config, old.num_channels, old.num_objects)
-            }) {
-                Some(ObjectStopReason::JocMapping)
-            } else if metadata.as_ref().is_some_and(|p| *p != programme.metadata) {
-                Some(ObjectStopReason::Columns)
             } else {
-                None
+                match stop {
+                    Some(Stop::Ends(_)) => Some(ObjectStopReason::JocEnded),
+                    Some(Stop::Layout(_)) => Some(ObjectStopReason::JocMapping),
+                    _ if frame.layout_changed && payloads.joc.is_some() => {
+                        Some(ObjectStopReason::JocMapping)
+                    }
+                    Some(Stop::Programme(_)) => Some(ObjectStopReason::Columns),
+                    None => None,
+                }
             };
             if let Some(reason) = change {
                 self.flush(out)?;
-                self.tell_gaps(unit, frame.offset, out)?;
+                self.tell_gaps(unit, frame.offset, lack, out)?;
                 out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
                 self.report_decoder(out);
                 return out.stop(unit, frame.offset, reason);
             }
         }
         self.core_samples = base;
-        self.tell_gaps(unit, frame.offset, out)?;
+        self.tell_gaps(unit, frame.offset, lack, out)?;
         out.damaged(
             unit,
             frame.leading_crc_frames,
@@ -1786,13 +2093,8 @@ impl JocStream {
             )?;
             pipeline.share_synthesis = false;
             pipeline.set_compat(self.compat);
-            out.open(ObjectCodec::Eac3Joc, rate, metadata.clone())?;
-            self.programme = Some(JocProgramme {
-                pipeline,
-                metadata,
-                rate,
-                header,
-            });
+            out.open(ObjectCodec::Eac3Joc, rate, metadata)?;
+            self.programme = Some(JocProgramme { pipeline });
             self.fade_start = (base > 0).then_some(base);
         }
         out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
@@ -1801,10 +2103,16 @@ impl JocStream {
             .iter()
             .filter(|part| {
                 let decoded = &part.decoded;
-                !std::ptr::eq(decoded, carrier) && (!decoded.crc_ok || decoded.concealed)
+                let other = undecoded.is_some() || !std::ptr::eq(decoded, carrier);
+                other && (!decoded.crc_ok || decoded.concealed)
             })
             .count();
         out.damaged(unit, non_carrier_faults as u64, "damaged E-AC-3 substream")?;
+        out.damaged(
+            unit,
+            u64::from(frame.undecoded_dependents),
+            "E-AC-3 dependent frame could not be decoded",
+        )?;
         out.damaged(
             unit,
             u64::from(frame.layout_changed),
@@ -1812,7 +2120,7 @@ impl JocStream {
         )?;
         out.damaged(
             unit,
-            u64::from(carrier.concealed && !carrier.crc_concealed),
+            u64::from(undecoded.is_none() && carrier.concealed && !carrier.crc_concealed),
             "E-AC-3 carrier concealed",
         )?;
         out.damaged(
@@ -1824,8 +2132,9 @@ impl JocStream {
             unit,
             payloads.errors
                 + payloads.joc_size_mismatches
-                + u64::from(payloads.container_failed)
-                + u64::from(payloads.joc_reserved.is_some()),
+                + u64::from(payloads.container_failed || joc_group == JocGroup::Lost)
+                + payloads.broken_containers
+                + payloads.joc_reserved_ext,
             "invalid EMDF, OAMD or JOC payload",
         )?;
         out.metadata(unit, base, &payloads.oamd, Some(crc))?;
@@ -1839,7 +2148,7 @@ impl JocStream {
             out.pcm(unit, &self.rows)?;
         }
         self.core_samples += frame.samples() as u64;
-        pl.feed_group(frame, payloads.joc.as_ref(), carrier.crc_concealed);
+        pl.feed_group(frame, payloads.joc.as_ref());
         let n = pl.ready_rows();
         self.rows.clear();
         if n > 0 {
@@ -1871,16 +2180,16 @@ impl JocStream {
         self.groups(out)?;
         self.flush(out)?;
         let unit = self.last_group.map_or(0, |unit| unit + 1);
-        self.tell_gaps(unit, u64::MAX, out)?;
+        self.tell_gaps(unit, u64::MAX, None, out)?;
         self.report_decoder(out);
         Ok(())
     }
 
     fn report_decoder(&self, out: &mut Delivery<'_>) {
-        let stats = self.decoder.stats();
+        let (orphans, repeated) = self.counted();
         out.joc_counters(
-            stats.orphan_dependents,
-            stats.duplicate_substream_frames,
+            orphans,
+            repeated,
             self.programme.as_ref().map_or(0, |p| p.pipeline.seq_gaps),
         );
     }
@@ -1911,9 +2220,15 @@ fn joc_pcm_with(
     let mut leading_samples = 0usize;
     let mut leading_frames = 0;
 
+    let mut watch = JocWatch::new(false);
+    let mut over = false;
     let mut handle = |frame: &ProgramFrame| -> Result<()> {
-        core_samples += frame.leading_silence as usize;
-        rate = frame.core().header.sample_rate;
+        if over {
+            return Ok(());
+        }
+        if pipeline.is_none() {
+            rate = frame.core().header.sample_rate;
+        }
         let carrier = &frame.metadata_part().decoded;
         let payloads = frame_payloads(
             frame.metadata_skip_fields(),
@@ -1924,6 +2239,12 @@ fn joc_pcm_with(
             },
             false,
         );
+        // the objects are of one layout, and end where it changes
+        over = watch.take(frame, &payloads).2.is_some();
+        if over {
+            return Ok(());
+        }
+        core_samples += frame.leading_silence as usize;
         if pipeline.is_none() {
             let Some(header) = payloads
                 .joc
@@ -1931,7 +2252,11 @@ fn joc_pcm_with(
                 .map(Joc::header)
                 .or(payloads.joc_reserved)
             else {
-                if carrier.crc_concealed || frame.unresolved_crc || core_samples > 0 {
+                if carrier.crc_concealed
+                    || frame.unresolved_crc
+                    || payloads.joc_refused
+                    || core_samples > 0
+                {
                     leading_frames += 1;
                     core_samples += frame.samples();
                     return Ok(());
@@ -1991,9 +2316,6 @@ fn joc_pcm_with(
         for (to, from) in core.iter_mut().zip(&pcm) {
             to.extend(from.iter().map(|&v| f64::from(v)));
         }
-        if carrier.crc_concealed {
-            pl.advance_concealed_sequence();
-        }
         pl.frame_tapped(
             &pcm,
             payloads.joc.as_ref(),
@@ -2002,8 +2324,14 @@ fn joc_pcm_with(
         core_samples += frame.samples();
         Ok(())
     };
+    // the objects have one sampling frequency, and end where it changes
+    let (mut said, mut ended) = (Rate::default(), false);
     for_each_cut(source, policy, |cut| {
         if let Cut::Frame(input) = cut {
+            ended |= said.left_at(&decoder, &input).is_some();
+            if ended {
+                return Ok(());
+            }
             decoder.push_input(&input)?;
             while let Some(frame) = decoder.pop() {
                 handle(&frame)?;
@@ -2095,6 +2423,8 @@ pub struct Written {
     stats: oadec_eac3::ProgramStats,
     /// `--joc-compat`, for the loss report's `policy`.
     compat: JocCompat,
+    /// What the loss report is not written over, where one is asked for.
+    input: crate::output::OutputGuard,
 }
 
 impl Written {
@@ -2120,11 +2450,24 @@ impl Written {
     /// could not carry.
     pub fn print_summary(&self, err: &mut dyn Write) -> io::Result<()> {
         let (summary, tally, rate, elapsed) = (&self.sink, &self.tally, self.rate, self.elapsed);
+        let of = if self.opts.render.is_some() {
+            "a render"
+        } else {
+            "one output"
+        };
+        if let Some((group, stop)) = &tally.layout_stop {
+            writeln!(
+                err,
+                "stopped at frame group {group}: {stop}, which {of} cannot follow; {} samples \
+                 written",
+                self.rows_written
+            )?;
+        }
         if let Some(stop) = tally.rate_stop {
             writeln!(
                 err,
                 "stopped at frame group {}: the sampling frequency changed from {} Hz to {} Hz, \
-                 which a render cannot follow; {} samples written",
+                 which {of} cannot follow; {} samples written",
                 stop.group, stop.from, stop.to, self.rows_written
             )?;
         }
@@ -2192,6 +2535,7 @@ impl Written {
             self.opts.loss_report.as_deref(),
             &self.opts.joc.json(),
             compat_policy(self.compat).as_ref(),
+            &self.input,
         )
     }
 
@@ -2250,6 +2594,17 @@ pub fn run_as(
     written.print_summary(err)?;
     written.write_loss_report()?;
     Ok(written.report_findings(&written.findings(), err)?)
+}
+
+/// The sample at which `oamd`, a payload at sample `at`, first says where the
+/// elements of `program` are; none where it does not.
+fn first_place(at: u64, oamd: &Oamd, program: Option<&Program>) -> Option<u64> {
+    let first = oamd.object_element()?.timing.blocks.first()?;
+    let own = program.is_some_and(|program| program.is_of(&oamd.program));
+    own.then(|| {
+        crate::damf::payload_start(at, 0, oamd)
+            + u64::from(first.block_offset_factor) * BLOCK_OFFSET_STEP
+    })
 }
 
 /// Decodes the objects of an E-AC-3 JOC stream into a DAMF set or an ADM BWF
@@ -2312,6 +2667,9 @@ pub fn write_as(
     if let Some(line) = opts.joc.line() {
         writeln!(remarks, "{line}")?;
     }
+    if opts.threads.is_some() {
+        writeln!(remarks, "{}", crate::api::THREADS_NOTHING_TO_DO)?;
+    }
     // the stream's warp mode and trim configurations unless others were
     // asked for (round 10); only `--warp-mode stream` asked says when the
     // stream declares no mode, the output then being what it was before
@@ -2323,39 +2681,43 @@ pub fn write_as(
         core.samples = false;
     }
     let policy = opts.joc.on_crc_error.unwrap_or_default();
-    let mut decoder = ProgramDecoder::with_config(core, core_config(opts)).with_crc_policy(policy);
+    let mut decoder = ProgramDecoder::with_config(core, core_config(opts))
+        .with_crc_policy(policy)
+        .keeping_seams(opts.fill_missing);
     let mut timeline = Timeline::new(opts.all_events);
     let mut sink: Option<Behind> = None;
     let mut pipeline: Option<Pipeline> = None;
     let mut program: Option<Program> = None;
     let mut core_samples: u64 = 0;
     let mut tally = Tally::default();
+    let mut joc_counter = JocCounter::default();
+    // the objects are followed twice: where the output ends is asked ahead of
+    // the groups, on the thread that decodes them
+    let sparse = if opts.sparse_as_printed {
+        SparseReading::AsPrinted
+    } else {
+        SparseReading::Measured
+    };
+    let channels_play = opts.render.is_some();
+    let mut watch = JocWatch::new(channels_play);
+    let mut ahead = JocWatch::new(channels_play);
     let mut frames_without_joc: u64 = 0;
     let mut frames_without_oamd: u64 = 0;
     let mut rate = 48_000u32;
     let mut rows_written: u64 = 0;
     let mut metadata_frames = 0;
     let mut leading_frames = 0;
+    let mut told_of_others = false;
     let mut fade_start = None;
     // the rows of a frame, in a buffer every frame of the delivery uses
     let mut rows: Vec<i32> = Vec::new();
 
-    let mut handle = |frame: &ProgramFrame| -> Result<()> {
+    let mut handle = |frame: &ProgramFrame, asked: Option<Option<Fill>>| -> Result<()> {
         core_samples += frame.leading_silence;
         let frame_index = frame.index;
-        let d = frame.core();
-        if tally.rate_stop.is_some() {
-            return Ok(());
+        if program.is_none() {
+            rate = frame.core().header.sample_rate;
         }
-        if opts.render.is_some() && pipeline.is_some() && d.header.sample_rate != rate {
-            tally.rate_stop = Some(RateStop {
-                group: frame_index,
-                from: rate,
-                to: d.header.sample_rate,
-            });
-            return Ok(());
-        }
-        rate = d.header.sample_rate;
         for part in &frame.parts {
             let lost = part.decoded.header_lost;
             tally.crc_concealed += u64::from(part.decoded.crc_concealed && !lost);
@@ -2371,23 +2733,44 @@ pub fn write_as(
             }
         }
         let carrier = &frame.metadata_part().decoded;
-        let payloads = programme_payloads(
-            frame,
-            if opts.sparse_as_printed {
-                SparseReading::AsPrinted
-            } else {
-                SparseReading::Measured
-            },
-        );
+        let payloads = programme_payloads(frame, sparse);
+        let (group, change, _) = watch.take(frame, &payloads);
         let wait = program.is_none() && payloads.wait_for_programme(frame, core_samples > 0);
         let FramePayloads {
             oamd: oamds,
             joc,
+            joc_seq,
             errors,
             joc_size_mismatches,
             joc_reserved,
+            joc_reserved_ext,
+            first_reserved,
             container_failed,
+            joc_refused,
+            broken_containers,
         } = payloads;
+        // a frame of channels alone owes no container
+        let container_failed = container_failed && group != JocGroup::Channels;
+        let joc_lost = group == JocGroup::Lost && !container_failed;
+        tally.joc_missing += u64::from(joc_lost);
+        tally.broken_containers += broken_containers;
+        if tally.first_error.is_none() {
+            let what = if joc_refused {
+                "the JOC payload is not as long as it says; matrices held from the previous frame"
+            } else if joc_lost {
+                "no JOC payload in the EMDF container; matrices held from the previous frame"
+            } else if broken_containers > 0 {
+                "a second EMDF container in the skip fields does not open"
+            } else {
+                ""
+            };
+            if !what.is_empty() {
+                tally.first_error = Some(format!("frame {frame_index}: {what}"));
+            }
+        }
+        if change.is_some_and(JocChange::counts_anew) {
+            joc_counter = JocCounter::default();
+        }
         tally.payload_errors += errors;
         tally.joc_size_mismatches += joc_size_mismatches;
         if container_failed {
@@ -2398,16 +2781,21 @@ pub fn write_as(
                 ));
             }
         }
-        if let Some(h) = joc_reserved {
-            // nothing after joc_data can be read, so the payload is not used
-            // and the matrices of the previous frame hold
-            tally.joc_reserved_ext += 1;
-            if tally.first_error.is_none() {
-                tally.first_error = Some(format!(
-                    "frame {frame_index}: joc_ext_config_idx {} is reserved; matrices held from the previous frame",
-                    h.ext_config
-                ));
-            }
+        // nothing after joc_data can be read, so such a payload is not used;
+        // where it is the first of its frame, the matrices of the previous
+        // frame hold
+        tally.joc_reserved_ext += joc_reserved_ext;
+        if let Some(ext_config) = first_reserved
+            && tally.first_error.is_none()
+        {
+            let held = if joc_reserved.is_some() {
+                "matrices held from the previous frame"
+            } else {
+                "the first JOC payload of the frame is used"
+            };
+            tally.first_error = Some(format!(
+                "frame {frame_index}: joc_ext_config_idx {ext_config} is reserved; {held}"
+            ));
         }
         if joc.is_none() && !carrier.crc_concealed {
             frames_without_joc += 1;
@@ -2416,6 +2804,66 @@ pub fn write_as(
             frames_without_oamd += 1;
         }
         let frame_start = core_samples;
+        if let Some(samples) = joc_counter.frame(frame, joc_seq) {
+            let missing = Missing {
+                byte_offset: frame.offset,
+                sample: Some(frame_start),
+                samples,
+                filled: false,
+                unfilled: None,
+                basis: MissingBasis::JocSequence,
+            };
+            tally.missing.push(fill::settled(missing, asked));
+        }
+        if let Some(Some(Fill::Filled(groups))) = asked
+            && let Some((pl, w)) = pipeline.as_mut().zip(sink.as_mut())
+        {
+            for group in 0..groups {
+                pl.feed_silence(frame, group == 0);
+                let n = pl.ready_rows();
+                let elements = pl.take_rows(n, &mut rows);
+                fade_object_start(&mut rows, elements, rows_written, fade_start);
+                w.write_frames(rows.chunks_exact(elements), elements);
+                rows_written += n as u64;
+                w.end_unit(remarks)?;
+            }
+        }
+        if let Some((pl, w)) = pipeline.as_mut().zip(sink.as_mut())
+            && let Some(change) = change
+        {
+            match change {
+                JocChange::Ends => {
+                    let added = pl.objects_end(&frame.layout.channels);
+                    if !added.is_empty() {
+                        w.add_channels(added);
+                    }
+                    writeln!(
+                        w.remarks(),
+                        "frame group {frame_index}: {change}, each at its own loudspeaker"
+                    )?;
+                }
+                JocChange::Starts | JocChange::Layout(..) => {
+                    pl.objects_begin();
+                    writeln!(w.remarks(), "frame group {frame_index}: {change}")?;
+                }
+            }
+        }
+        let others = group == JocGroup::Channels && frame.layout_changed;
+        if others
+            && !told_of_others
+            && let Some(w) = sink.as_mut()
+        {
+            let names: Vec<&str> = (frame.parts[0].locations.iter())
+                .map(|channel| channel.name())
+                .collect();
+            writeln!(
+                w.remarks(),
+                "frame group {frame_index}: the channels are not those of the programme; \
+                 {} of the independent substream play",
+                names.join(" ")
+            )?;
+        }
+        told_of_others = others;
         if program.is_none() {
             if wait {
                 leading_frames += 1;
@@ -2470,7 +2918,7 @@ pub fn write_as(
             }
             // written on a thread of its own, a batch of frames at a time
             sink = Some(Behind::start(
-                open_sink_for(dir, &name, &p, rate, opts, Some(o), &mut timeline)?,
+                open_sink_for(dir, &name, &p, rate, opts, Some(o), &mut timeline, &input)?,
                 FRAMES_PER_BATCH,
             ));
             // said once the first frame has given the objects a pipeline and
@@ -2537,19 +2985,39 @@ pub fn write_as(
                 )?;
             }
             let (base, offset) = (frame_start, u64::from(*smploffst));
+            if let Some(pl) = pipeline.as_mut().filter(|pl| pl.unplaced)
+                && let Some(from) = first_place(base + offset, o, program.as_ref())
+            {
+                // nothing the objects of the part before were given holds
+                timeline.current.clear();
+                w.begin_anew(from);
+                // but the warp mode of the output: another is counted by the
+                // timeline, and none is read as warping
+                if opts.warp == Some(Warp::Stream)
+                    && declared_warp(o).is_none()
+                    && (timeline.signalled_warp).is_some_and(|warp| warp != WarpMode::Warping)
+                {
+                    timeline.losses.note(LossKind::WarpModeDropped, 0, from);
+                }
+                pl.objects_placed(from - (rows_written - pl.taken));
+            }
             let payload = TimedOamd {
                 payload: o,
                 sample: base + offset,
             };
-            if payload.push(&mut timeline, w).is_ok() {
-                w.note_payload(o, crate::damf::payload_start(base, offset, o));
-            } else {
-                tally.payload_errors += 1;
+            match payload.push(&mut timeline, w) {
+                Ok(_) => w.note_payload(o, crate::damf::payload_start(base, offset, o)),
+                Err(e) => {
+                    tally.payload_errors += 1;
+                    tally
+                        .first_error
+                        .get_or_insert_with(|| format!("frame {frame_index}: OAMD payload: {e}"));
+                }
             }
         }
         core_samples += frame.samples() as u64;
         if let Some(pl) = &mut pipeline {
-            pl.feed_group(frame, joc.as_ref(), carrier.crc_concealed);
+            pl.feed_group(frame, joc.as_ref());
             let n = pl.ready_rows();
             if n > 0 {
                 let elements = pl.take_rows(n, &mut rows);
@@ -2558,19 +3026,42 @@ pub fn write_as(
                 rows_written += n as u64;
             }
         } else {
+            // as far as the audio is written once this frame is in
+            let reached = core_samples.saturating_sub(DECODER_DELAY as u64);
+            w.pass_frames(reached - rows_written);
+            rows_written = reached;
             metadata_frames += 1;
         }
         w.end_unit(remarks)
     };
 
     let mut frame_bytes = 0;
+    let mut filler = opts.fill_missing.then(Filler::default);
     let pass = decode_groups(
         source,
         policy,
         &mut decoder,
         &mut frame_bytes,
-        &mut |frame| handle(&frame),
-    );
+        &mut |frame| {
+            // the matrices are read once, where they are used
+            if ahead.goes_on(frame) {
+                return None;
+            }
+            ahead.take(frame, &programme_payloads(frame, sparse)).2
+        },
+        &mut |frame| match &mut filler {
+            Some(filler) => filler
+                .take(frame)
+                .try_for_each(|(frame, fill)| handle(&frame, Some(fill))),
+            None => handle(&frame, None),
+        },
+    )
+    .and_then(|ended| {
+        if let Some((frame, fill)) = filler.as_mut().and_then(Filler::finish) {
+            handle(&frame, Some(fill))?;
+        }
+        Ok(ended)
+    });
     // `handle` borrows the pipeline, the sink and the tally; end that borrow.
     let _ = &mut handle;
     // the writes the writer still holds come before whatever the pass
@@ -2583,13 +3074,23 @@ pub fn write_as(
         Some(Ok(Joined::Discarded(lines))) => (None, lines),
         None => (None, Vec::new()),
     };
-    if opts.metadata_only
-        && pass.is_err()
-        && let Some(sink) = sink.take()
+    if pass.is_err()
+        && let Some(mut sink) = sink.take()
     {
-        lines.extend(sink.discard());
+        // without its audio nothing is kept; the rest is, as partial
+        lines.extend(if opts.metadata_only {
+            sink.discard()
+        } else {
+            sink.given_up()
+        });
     }
-    let (sync_errors, skipped) = pass.map_err(|e| crate::output::carrying(e, lines.clone()))?;
+    let (sync_errors, skipped, ended) =
+        pass.map_err(|e| crate::output::carrying(e, lines.clone()))?;
+    match ended {
+        Some(Ended::Rate(stop)) => tally.rate_stop = Some(stop),
+        Some(Ended::Layout(group, stop)) => tally.layout_stop = Some((group, stop)),
+        None => {}
+    }
     let stats = decoder.stats().clone();
     tally.decode_errors = stats.decode_errors.values().sum();
     tally.sync_errors = sync_errors;
@@ -2619,6 +3120,9 @@ pub fn write_as(
         };
         return Err(crate::output::carrying(e, lines));
     };
+    if tally.rate_stop.is_some() || tally.layout_stop.is_some() {
+        sink.ends_early(crate::output::Cut::Layout);
+    }
     // the output is as long as the core minus the decoder delay
     let target = core_samples.saturating_sub(DECODER_DELAY as u64);
     let remaining = if let Some(pl) = &mut pipeline {
@@ -2638,6 +3142,12 @@ pub fn write_as(
         }
         rows_written += remaining as u64;
     }
+    let tail = pipeline.as_ref().map_or(0, Pipeline::flushed_tail);
+    if tail > 0 && opts.joc.low_fir.is_none() {
+        // before the files take their names: an output that cannot have its
+        // name has the samples too
+        source.record().flushed_tail(tail);
+    }
     let (summary, frames, splices, seq_gaps) = if let Some(pl) = pipeline {
         (
             sink.finish(timeline.events)?,
@@ -2646,7 +3156,6 @@ pub fn write_as(
             pl.seq_gaps,
         )
     } else {
-        rows_written = target;
         (
             sink.finish_metadata(timeline.events, target)?,
             metadata_frames + leading_frames,
@@ -2678,6 +3187,11 @@ pub fn write_as(
         losses,
         stats,
         compat,
+        input: if opts.loss_report.is_some() {
+            input
+        } else {
+            crate::output::OutputGuard::default()
+        },
     })
 }
 
@@ -2810,9 +3324,23 @@ impl Drop for RecordedWalk {
 type BeforeRead<'a> = dyn FnMut() -> Result<()> + 'a;
 type ToGroup<'a> = dyn FnMut(ProgramFrame) -> Result<()> + 'a;
 
+/// What tells of a frame group why the output ends before it, if it does. It
+/// is asked on the thread that decodes, so that no group after it is counted.
+type StopAt<'a> = dyn FnMut(&ProgramFrame) -> Option<Stop> + Send + 'a;
+
+/// Where an output of one layout ends before its stream does.
+#[derive(Debug)]
+enum Ended {
+    Rate(RateStop),
+    /// Before the group of this number.
+    Layout(u64, Stop),
+}
+
 /// Decodes the core of `source`, cut under `policy` ([`for_each_cut`]), and
-/// gives every frame group to `handle`, in order: the sync errors and the
-/// bytes skipped.
+/// gives every frame group to `handle`, in order: the sync errors, the bytes
+/// skipped, and where the output ends before the stream does, if it does:
+/// where the sampling frequency changes, or `stop` says so of a group. Nothing
+/// is decoded or counted from there on.
 ///
 /// The core of a file or of bytes in memory is decoded ahead of `handle`. A
 /// stream read as it arrives is read no further than what is made of it, so
@@ -2822,12 +3350,21 @@ fn decode_groups(
     policy: OnCrcError,
     decoder: &mut ProgramDecoder,
     frame_bytes: &mut u64,
+    stop: &mut StopAt<'_>,
     handle: &mut ToGroup<'_>,
-) -> Result<(u64, u64)> {
+) -> Result<(u64, u64, Option<Ended>)> {
     let mut core = |source: &crate::source::Source,
                     before_read: &mut BeforeRead<'_>,
                     group: &mut ToGroup<'_>| {
-        decode_core(source, policy, decoder, frame_bytes, before_read, group)
+        decode_core(
+            source,
+            policy,
+            decoder,
+            frame_bytes,
+            stop,
+            before_read,
+            group,
+        )
     };
     if source.is_at_hand() {
         decode_ahead(Builder::new(), source, &mut core, handle)
@@ -2842,28 +3379,71 @@ fn decode_core(
     policy: OnCrcError,
     decoder: &mut ProgramDecoder,
     frame_bytes: &mut u64,
+    stop: &mut StopAt<'_>,
     before_read: &mut BeforeRead<'_>,
     group: &mut ToGroup<'_>,
-) -> Result<(u64, u64)> {
-    let (_, sync_errors, skipped) = for_each_cut_read(source, policy, before_read, |cut| {
-        let Cut::Frame(input) = cut else {
+) -> Result<(u64, u64, Option<Ended>)> {
+    let mut rate = Rate::default();
+    let mut stopped = None;
+    let mut groups = 0;
+    let (mut sync_errors, mut skipped) = (0, 0);
+    for_each_cut_read(source, policy, before_read, |cut| {
+        if stopped.is_some() {
             return Ok(());
-        };
-        // the bytes of a frame whose header does not read are skipped
-        if !input.is_lost() {
-            *frame_bytes += input.bytes().len() as u64;
         }
-        decoder.push_input(&input)?;
+        let input = match cut {
+            Cut::Frame(input) => input,
+            Cut::Gap {
+                sync_error, bytes, ..
+            } => {
+                sync_errors += u64::from(sync_error);
+                skipped += bytes;
+                return Ok(());
+            }
+        };
+        let bytes = input.bytes().len() as u64;
+        let left = rate.left_at(decoder, &input);
+        if left.is_some() {
+            decoder.finish()?;
+        } else {
+            // the bytes of a frame whose header does not read are skipped
+            if input.is_lost() {
+                sync_errors += 1;
+                skipped += bytes;
+            } else {
+                *frame_bytes += bytes;
+            }
+            decoder.push_input(&input)?;
+        }
         while let Some(frame) = decoder.pop() {
+            groups = frame.index + 1;
+            if let Some(why) = stop(&frame) {
+                stopped = Some(Ended::Layout(frame.index, why));
+                return Ok(());
+            }
             group(frame)?;
         }
+        stopped = left.map(|from| {
+            Ended::Rate(RateStop {
+                group: groups,
+                offset: input.offset(),
+                from,
+                to: input.header().sample_rate,
+            })
+        });
         Ok(())
     })?;
-    decoder.finish()?;
-    while let Some(frame) = decoder.pop() {
-        group(frame)?;
+    if stopped.is_none() {
+        decoder.finish()?;
+        while let Some(frame) = decoder.pop() {
+            if let Some(why) = stop(&frame) {
+                stopped = Some(Ended::Layout(frame.index, why));
+                break;
+            }
+            group(frame)?;
+        }
     }
-    Ok((sync_errors, skipped))
+    Ok((sync_errors, skipped, stopped))
 }
 
 /// Runs `core` on a thread of its own, one `builder` makes, ahead of `handle`
@@ -2956,6 +3536,127 @@ mod tests {
     use crate::eac3::for_each_frame;
 
     use oadec_bits::BitWriter;
+
+    /// The files of an E-AC-3 object output that broke off and could not be
+    /// removed go with the error the run ends on.
+    #[cfg(windows)]
+    #[test]
+    fn r19_p14_what_a_broken_run_could_not_remove_goes_with_its_error() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        type Held = std::sync::Arc<std::sync::Mutex<Vec<(std::path::PathBuf, std::fs::File)>>>;
+        /// Ends in an error, holding what the run has made by then.
+        struct Breaks {
+            from: std::io::Cursor<Vec<u8>>,
+            dir: std::path::PathBuf,
+            held: Held,
+        }
+        impl std::io::Read for Breaks {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.from.read(buf)?;
+                let mut held = self.held.lock().unwrap();
+                if n == 0 && held.is_empty() {
+                    for made in std::fs::read_dir(&self.dir)? {
+                        let path = made?.path();
+                        // read and written by others, and not removed
+                        let hold = std::fs::OpenOptions::new()
+                            .read(true)
+                            .share_mode(0x1 | 0x2)
+                            .open(&path)?;
+                        held.push((path, hold));
+                    }
+                }
+                match n {
+                    0 => Err(io::Error::other("the line is gone")),
+                    n => Ok(n),
+                }
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("oadec-joc-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let held = Held::default();
+        let input = Breaks {
+            from: std::io::Cursor::new(
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../oadec-cli/tests/fixtures/authored-scene.ec3"
+                ))
+                .to_vec(),
+            ),
+            dir: dir.clone(),
+            held: held.clone(),
+        };
+        let source = crate::source::Source::once("a pipe", input).unwrap();
+        // without its audio, a set that broke off is taken away
+        let opts = Options {
+            metadata_only: true,
+            ..Options::default()
+        };
+        let e = write(&source, &dir.join("o"), &opts, &mut io::sink())
+            .err()
+            .unwrap_or_else(|| panic!("the input broke off"));
+        assert!(format!("{e:#}").contains("the line is gone"), "{e:#}");
+        let lines = crate::output::not_taken_back(&e);
+        let held = std::mem::take(&mut *held.lock().unwrap());
+        assert!(!held.is_empty());
+        assert_eq!(lines.len(), held.len(), "{lines:?}");
+        for (path, _) in &held {
+            let begins = crate::output::not_taken_back_line(path);
+            assert_eq!(
+                lines.iter().filter(|l| l.starts_with(&begins)).count(),
+                1,
+                "{begins}: {lines:?}"
+            );
+        }
+        drop(held);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The samples the counter gives go to the bytes skipped before the
+    /// group. A syncframe of the group itself whose header does not read has
+    /// its place, so its bytes took none of them, and they are told apart.
+    #[test]
+    fn missing_samples_are_not_those_of_a_syncframe_that_has_its_place() {
+        #[derive(Default)]
+        struct Gaps(Vec<(u64, u64, Option<u32>)>);
+        impl crate::object_stream::ObjectSink for Gaps {
+            fn on_event(
+                &mut self,
+                event: crate::object_stream::ObjectEvent<'_>,
+            ) -> crate::object_stream::SinkResult {
+                if let crate::object_stream::ObjectEvent::Finding(ObjectFinding::Gap {
+                    offset,
+                    bytes,
+                    samples,
+                    ..
+                }) = event
+                {
+                    self.0.push((offset, bytes, samples));
+                }
+                Ok(())
+            }
+        }
+        let skipped = |offset, group| Skipped {
+            gap: Ac3Gap {
+                offset,
+                sync_error: true,
+                bytes: 70,
+            },
+            group,
+        };
+        for (group, told) in [
+            (None, vec![(400, 70, Some(1536))]),
+            (Some(500), vec![(400, 70, None), (500, 0, Some(1536))]),
+        ] {
+            let mut stream = JocStream::new(&ObjectStreamOptions::default());
+            stream.gaps.push_back(skipped(400, group));
+            let mut gaps = Gaps::default();
+            stream
+                .tell_gaps(3, 500, Some(Some(1536)), &mut Delivery::new(&mut gaps))
+                .unwrap();
+            assert_eq!(gaps.0, told);
+        }
+    }
 
     /// The rounding without the C runtime gives what `round` and `clamp`
     /// gave: at the ends of the range and past them, at infinity and NaN,
@@ -3241,6 +3942,133 @@ mod tests {
         })
         .expect("the fixture");
         groups
+    }
+
+    /// A frame that is damaged states nothing and declares nothing; whether
+    /// the group is sound is asked of the substream of the metadata alone.
+    #[test]
+    fn a_damaged_frame_beside_the_metadata_says_nothing() {
+        let mut groups = fixture_groups(2);
+        let mut beside = groups[1].parts.remove(0);
+        let mut group = groups.remove(0);
+        beside.key.0 = oadec_eac3::StreamType::Dependent as u8;
+        beside.decoded.bsi.addbsi.clear();
+        group.parts.push(beside);
+        let seen = crate::joc_part::JocSeen::of(&group);
+        assert!(seen.declares && seen.independent.is_some() && seen.sound);
+        for (crc_ok, concealed) in [(false, false), (true, true)] {
+            let independent = &mut group.parts[0].decoded;
+            (independent.crc_ok, independent.concealed) = (crc_ok, concealed);
+            let seen = crate::joc_part::JocSeen::of(&group);
+            assert!(!seen.declares && seen.independent.is_none() && seen.sound);
+        }
+    }
+
+    /// A part without objects adds its channels to the rows once.
+    #[test]
+    fn the_channels_of_a_part_without_objects_are_added_once() {
+        let groups = fixture_groups(2);
+        let fields = &groups[0].metadata_part().decoded.skip_fields;
+        let first = frame_payloads(fields, SparseReading::Measured, true);
+        let channels = &groups[0].layout.channels;
+        let mut pipeline = Pipeline::new(
+            &first.joc.as_ref().expect("a JOC payload").header(),
+            &Program::from_oamd(&first.oamd[0].oamd),
+            channels,
+            true,
+            false,
+            SteepReading::Measured,
+            &JocOverrides::default(),
+            &mut std::io::sink(),
+        )
+        .expect("a pipeline");
+        let elements = pipeline.sources.len();
+        let expected = bed_channels(channels).expect("a place for each");
+        assert_eq!(expected.len(), 6);
+        assert_eq!(pipeline.objects_end(channels), expected);
+        pipeline.objects_begin();
+        assert!(pipeline.unplaced);
+        // what ends before it had a place waits for none in the channels
+        assert_eq!(pipeline.objects_end(channels), []);
+        assert!(!pipeline.unplaced);
+        assert_eq!(pipeline.sources.len(), elements + 6);
+
+        // the part the channels have goes on from where it is, whatever is
+        // to come in there
+        let mut parts = |fed: u64, placed: Option<u64>, rows: &[u64]| -> Vec<f64> {
+            pipeline.fed = fed;
+            match placed {
+                Some(at) => pipeline.objects_placed(at),
+                None => assert_eq!(pipeline.objects_end(channels), []),
+            }
+            rows.iter().map(|&row| pipeline.channels_at(row)).collect()
+        };
+        let half = 0.5 / 256.0;
+        assert_eq!(parts(5120, None, &[4000, 4864, 6000]), [1.0; 3]);
+        let rows = [6143, 6144, 6272, 6399, 6400];
+        let expected = [1.0, 1.0 - half, 0.5 - half, half, 0.0];
+        assert_eq!(parts(0, Some(6144), &rows), expected);
+        // half way to the objects, and back
+        let rows = [6271, 6272, 6272 + 255, 6272 + 256];
+        let turned = 0.5 - half;
+        let step = (1.0 - turned) * half;
+        assert_eq!(
+            parts(6272 + 256, None, &rows),
+            [0.5 + half, turned + step, 1.0 - step, 1.0]
+        );
+        // the objects end before they came in
+        assert_eq!(parts(0, Some(9000), &[8999, 9256]), [1.0, 0.0]);
+        assert_eq!(parts(8800 + 256, None, &[8799, 8800, 9256]), [1.0; 3]);
+    }
+
+    /// A render goes on over channels that have a place among its beds, and
+    /// ends at others as an object output does at any.
+    #[test]
+    fn a_part_without_objects_is_played_only_where_its_channels_have_a_place() {
+        let objects = fixture_groups(1).remove(0);
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/eac3-20-48000.ec3"
+        );
+        let mut decoder = ProgramDecoder::new(oadec_eac3::Options::default());
+        let source = crate::source::Source::file(Path::new(path));
+        for_each_frame(&source, |_, bytes, header| {
+            Ok(decoder.push(bytes, header).map(drop)?)
+        })
+        .expect("the fixture");
+        let mut flat = decoder.pop().expect("a frame");
+        let fields = &objects.metadata_part().decoded.skip_fields;
+        let payloads = frame_payloads(fields, SparseReading::Measured, true);
+        let none = frame_payloads(&[], SparseReading::Measured, true);
+        for (plays, last, others, ends) in [
+            (true, ChannelLoc::R, false, false),
+            (true, ChannelLoc::Cs, false, true),
+            (false, ChannelLoc::R, false, true),
+            // channels the programme does not have, played as they are coded
+            (true, ChannelLoc::R, true, false),
+            (true, ChannelLoc::C, true, true),
+        ] {
+            flat.layout.channels[1] = last;
+            flat.layout_changed = others;
+            let mut watch = JocWatch::new(plays);
+            assert!(watch.take(&objects, &payloads).2.is_none());
+            let (group, change, stop) = watch.take(&flat, &none);
+            assert_eq!((group, change), (JocGroup::Channels, Some(JocChange::Ends)));
+            assert_eq!(
+                matches!(stop, Some(Stop::Ends(_))),
+                ends,
+                "{plays} {last:?}"
+            );
+            // and the one after it, where the channels are others only there
+            flat.layout_changed = false;
+            let goes_on = !ends;
+            if goes_on {
+                assert!(watch.take(&flat, &none).2.is_none());
+                flat.layout_changed = true;
+                flat.layout.channels[1] = ChannelLoc::C;
+                assert!(matches!(watch.take(&flat, &none).2, Some(Stop::Ends(_))));
+            }
+        }
     }
 
     /// From the gain of the frame before to the gain of the frame, a 256th of
@@ -3781,16 +4609,17 @@ mod tests {
                 policy,
                 &mut decoder,
                 frame_bytes,
+                &mut |_| None,
                 before_read,
                 group,
             )
         };
-        let totals = match on {
+        let (sync_errors, skipped, _) = match on {
             Core::Here => core(source, &mut || Ok(()), handle),
             Core::Ahead => decode_ahead(Builder::new(), source, &mut core, handle),
             Core::AheadRefused => decode_ahead(no_thread(), source, &mut core, handle),
         }?;
-        Ok((totals, decoder.headers_lost()))
+        Ok(((sync_errors, skipped), decoder.headers_lost()))
     }
 
     /// What a watcher was told and what was handled, in order, with the
@@ -4083,6 +4912,7 @@ mod tests {
                 OnCrcError::Conceal,
                 &mut decoder,
                 &mut frame_bytes,
+                &mut |_| None,
                 before_read,
                 &mut counted,
             )
@@ -4145,10 +4975,17 @@ mod tests {
             assert!(!source.is_at_hand());
             let mut decoder =
                 ProgramDecoder::new(oadec_eac3::Options::default()).with_crc_policy(policy);
-            decode_groups(&source, policy, &mut decoder, &mut 0, &mut |_| {
-                handled.fetch_add(1, Ordering::Relaxed);
-                Ok(())
-            })
+            decode_groups(
+                &source,
+                policy,
+                &mut decoder,
+                &mut 0,
+                &mut |_| None,
+                &mut |_| {
+                    handled.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                },
+            )
             .unwrap();
             assert_eq!(handled.load(Ordering::Relaxed), 12);
         }
@@ -4220,8 +5057,8 @@ mod tests {
 
     /// A JOC payload that parses but declares a byte its syntax never reaches
     /// went straight into the reconstruction, and the object output exited
-    /// clean where `verify` and the PCM path exit 7. The payload is still used;
-    /// the mismatch is counted.
+    /// clean where `verify` and the PCM path exit 7. The mismatch is counted,
+    /// and the payload is not used: neither its matrices nor its counter.
     #[test]
     fn the_object_path_counts_a_joc_payload_whose_declared_size_is_wrong() {
         let exact = joc_payload(0);
@@ -4233,13 +5070,66 @@ mod tests {
         long.push(0);
         let payloads = frame_payloads(&[emdf_with_joc(&long)], SparseReading::Measured, true);
         assert!(
-            payloads.joc.is_some(),
-            "a trailing byte does not stop the parse"
+            payloads.joc.is_none() && payloads.joc_refused && payloads.joc_header().is_none(),
+            "a payload that does not fit is not used"
         );
+        assert!(payloads.joc_seq.payloads == 1 && !payloads.joc_seq.counts());
         assert_eq!(
             payloads.joc_size_mismatches, 1,
             "the trailing byte went unnoticed"
         );
+    }
+
+    /// Of two JOC payloads in a frame, where TS 103 420 (table 55) allows one,
+    /// the first is used, as `emdf.payload_frequency` says; the last was. The
+    /// other is still held to its size, and counted where it is reserved, as
+    /// `verify` counts every one.
+    #[test]
+    fn the_first_of_two_joc_payloads_in_a_frame_is_used() {
+        let (one, two) = (joc_payload(0), {
+            // joc_seq_count_bits 7 with its first bit set: 519
+            let mut other = joc_payload(0);
+            other[2] |= 0x08;
+            other
+        });
+        let seq = |fields: &[Vec<u8>]| {
+            frame_payloads(fields, SparseReading::Measured, true)
+                .joc
+                .expect("a payload")
+                .seq_count
+        };
+        let (a, b) = (emdf_with_joc(&one), emdf_with_joc(&two));
+        assert_ne!(seq(std::slice::from_ref(&a)), seq(std::slice::from_ref(&b)));
+        for (x, y) in [(&a, &b), (&b, &a)] {
+            assert_eq!(
+                seq(&[x.clone(), y.clone()]),
+                seq(std::slice::from_ref(x)),
+                "the first"
+            );
+        }
+        // the first one is reserved: it stays the payload of the frame
+        let reserved = emdf_with_joc(&joc_payload(5));
+        let payloads = frame_payloads(
+            &[reserved.clone(), a.clone()],
+            SparseReading::Measured,
+            true,
+        );
+        assert!(payloads.joc.is_none() && payloads.joc_reserved.is_some());
+        assert_eq!(payloads.joc_reserved_ext, 1);
+        let fields = [a.clone(), reserved.clone(), reserved];
+        let payloads = frame_payloads(&fields, SparseReading::Measured, true);
+        assert!(payloads.joc.is_some() && payloads.joc_reserved.is_none());
+        assert_eq!(payloads.joc_reserved_ext, 2, "each is a fault");
+        let mut long = two;
+        long.push(0);
+        let long = emdf_with_joc(&long);
+        let payloads = frame_payloads(&[a.clone(), long.clone()], SparseReading::Measured, true);
+        assert_eq!(payloads.joc_size_mismatches, 1);
+        assert!(payloads.joc.is_some() && !payloads.joc_refused);
+        // nor does another stand in for a first one that is refused
+        let payloads = frame_payloads(&[long, a], SparseReading::Measured, true);
+        assert_eq!(payloads.joc_size_mismatches, 1);
+        assert!(payloads.joc.is_none() && payloads.joc_refused);
     }
 
     /// A frame whose skip fields hold no EMDF container that opens has lost its

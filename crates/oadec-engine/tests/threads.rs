@@ -616,9 +616,10 @@ fn object_outputs_are_the_same_on_threads() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// An AC-3 family stream has no such threads, and says so in every decode.
+/// An AC-3 family stream has no such threads: every decode is what it is
+/// without them, and says so.
 #[test]
-fn an_ac3_family_stream_refuses_threads() {
+fn threads_change_nothing_for_an_ac3_family_stream() {
     let bytes = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../oadec-cli/tests/fixtures/authored-scene.ec3"),
@@ -629,24 +630,32 @@ fn an_ac3_family_stream_refuses_threads() {
         threads: Some(1),
         ..PcmOptions::default()
     };
-    let refused = api::decode_pcm(&source, &options, &mut PcmBytes::default(), &mut io::sink());
-    assert_eq!(refused.unwrap_err().to_string(), api::THREADS_ARE_TRUEHD);
+    let line = format!("{}\n", api::THREADS_NOTHING_TO_DO);
+    let (mut alone, mut on, mut said) = (PcmBytes::default(), PcmBytes::default(), Vec::new());
+    api::decode_pcm(&source, &PcmOptions::default(), &mut alone, &mut io::sink()).unwrap();
+    api::decode_pcm(&source, &options, &mut on, &mut said).unwrap();
+    assert!(!on.bytes.is_empty() && on.bytes == alone.bytes);
+    assert!(String::from_utf8(said).unwrap().starts_with(&line));
+
     let mut decoder = StreamDecoder::new(StreamOptions {
         pcm: options,
         ..StreamOptions::new("<stdin>")
     });
     let mut heard = Heard::default();
-    let refused = decoder
-        .push(&bytes, &mut heard)
-        .and_then(|()| decoder.finish(&mut heard).map(|_| ()));
-    assert_eq!(refused.unwrap_err().to_string(), api::THREADS_ARE_TRUEHD);
-    let dir = temp("refused");
-    let refused = api::decode_objects(
+    decoder.push(&bytes, &mut heard).unwrap();
+    decoder.finish(&mut heard).unwrap();
+    let says = |(_, event): &(usize, StreamEvent)| matches!(event, StreamEvent::Remark(line) if line == api::THREADS_NOTHING_TO_DO);
+    assert_eq!(heard.events.iter().filter(|e| says(e)).count(), 1);
+
+    let dir = temp("nothing");
+    let mut said = Vec::new();
+    api::decode_objects(
         &source,
         &dir.join("name"),
         &object_options(2, false, None),
-        &mut io::sink(),
-    );
-    assert_eq!(refused.unwrap_err().to_string(), api::THREADS_ARE_TRUEHD);
+        &mut said,
+    )
+    .unwrap();
+    assert!(String::from_utf8(said).unwrap().starts_with(&line));
     let _ = std::fs::remove_dir_all(dir);
 }

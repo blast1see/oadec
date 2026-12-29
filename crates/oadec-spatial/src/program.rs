@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use oadec_emdf::oamd::{
     BedChannel, Distance, ELEMENT_EXTENDED_OBJECT, Element, Gain, Oamd, ObjectElement,
-    ObjectInfoBlock, ScreenRef, TRIM_CONFIGS, TrimConfig, TrimElement,
+    ObjectInfoBlock, ProgramAssignment, ScreenRef, TRIM_CONFIGS, TrimConfig, TrimElement,
 };
 use thiserror::Error;
 
@@ -226,6 +226,17 @@ impl Program {
         }
     }
 
+    /// Whether a payload with this assignment is of the same programme.
+    #[must_use]
+    pub fn is_of(&self, program: &ProgramAssignment) -> bool {
+        self.isf_index == program.isf_index
+            && self.dynamic_objects == program.dynamic_objects
+            && self
+                .beds
+                .iter()
+                .eq(program.beds.iter().map(|b| &b.channels))
+    }
+
     /// Name of the ISF type (table 11b) when the programme has ISF objects and
     /// the index is not reserved.
     #[must_use]
@@ -375,6 +386,24 @@ pub struct Event {
     pub previous: Option<ElementState>,
 }
 
+impl Event {
+    /// Whether the event says what an output that holds `held` of the element
+    /// already says. After a restatement without timing, which is no event
+    /// and sets the ramp in force to 0, the next update differs from the state
+    /// before it by that ramp alone.
+    pub(crate) fn says_again(&self, held: Option<&ElementState>) -> bool {
+        held == Some(&self.state) && self.unasked()
+    }
+
+    /// Whether the event is one for differing from the state before it alone.
+    /// The first of an element is one whatever it says, and a repetition of
+    /// the state before it comes only where every update is asked for
+    /// ([`Timeline::keep_all`]).
+    pub(crate) fn unasked(&self) -> bool {
+        self.previous.as_ref().is_some_and(|p| *p != self.state)
+    }
+}
+
 /// Converts an OAMD room position to DAMF coordinates.
 #[must_use]
 pub fn damf_position(p: [f32; 3]) -> [f32; 3] {
@@ -498,6 +527,10 @@ pub struct Timeline {
     last_table_data: BTreeMap<usize, Vec<u8>>,
     last_unknown: Vec<u8>,
     last_reserved: (Vec<u8>, Option<u8>),
+    /// `oa_md_version_bits` of the last payload, and the two reserved bits of
+    /// the last trim element (clauses 5.6.0.1 and 5.5.12).
+    last_version: u8,
+    last_reserved_trim_bits: u8,
     /// The (object, block) pairs of the last payload whose divergence was
     /// coded with the reserved `object_div_mode` 3, and those whose size was
     /// the reserved `object_size_idx` 3: each set counted once per change.
@@ -963,6 +996,12 @@ impl Timeline {
             self.losses.note(LossKind::ReservedDataDropped, 0, at);
         }
         self.last_reserved = reserved;
+        // A version other than 0 is read with the syntax of version 0
+        // (`Oamd::version_is_known`): what it would have said is not known.
+        if !oamd.version_is_known() && oamd.version != self.last_version {
+            self.losses.note(LossKind::ReservedDataDropped, 0, at);
+        }
+        self.last_version = oamd.version;
         // Reserved codes the parser read on past (TS 103 420 V1.2.1 table 40,
         // `object_div_mode` 3, and table 17, `object_size_idx` 3): it applies
         // no value for them and marks them. What they would have said has no
@@ -1030,6 +1069,10 @@ impl Timeline {
                 self.losses.note(LossKind::ReservedDataDropped, 0, at);
             }
             self.last_reserved_trim_mode = trim_mode;
+            if trim.reserved != 0 && trim.reserved != self.last_reserved_trim_bits {
+                self.losses.note(LossKind::ReservedDataDropped, 0, at);
+            }
+            self.last_reserved_trim_bits = trim.reserved;
         }
         let divergence_code: Vec<(usize, usize)> = oamd
             .extended_object_element()
@@ -1081,6 +1124,59 @@ mod tests {
     use oadec_emdf::oamd::ElementMd;
 
     use super::*;
+
+    /// An assignment is of a programme where every part of it is, as the
+    /// programme made of it would be the same.
+    #[test]
+    fn an_assignment_is_of_the_programme_it_makes_and_of_no_other() {
+        let bed = |channels: &[BedChannel]| oadec_emdf::oamd::Bed {
+            lfe_only: false,
+            standard: true,
+            channels: channels.to_vec(),
+        };
+        let one = ProgramAssignment {
+            beds: vec![bed(&[BedChannel::LFE])],
+            isf_index: Some(0),
+            dynamic_objects: 11,
+            ..ProgramAssignment::default()
+        };
+        let made = [
+            one.clone(),
+            ProgramAssignment {
+                beds: vec![bed(&[BedChannel::C])],
+                ..one.clone()
+            },
+            ProgramAssignment {
+                beds: vec![bed(&[BedChannel::LFE]); 2],
+                ..one.clone()
+            },
+            ProgramAssignment {
+                isf_index: Some(1),
+                ..one.clone()
+            },
+            ProgramAssignment {
+                dynamic_objects: 15,
+                ..one
+            },
+        ];
+        let programs = made.clone().map(|program| {
+            Program::from_oamd(&Oamd {
+                version: 0,
+                object_count: program.objects(),
+                program,
+                alternate_object_data_present: false,
+                elements: Vec::new(),
+                padding_bits: 0,
+                padding_zero: true,
+            })
+        });
+        for (a, program) in programs.iter().enumerate() {
+            for (b, assignment) in made.iter().enumerate() {
+                assert_eq!(program.is_of(assignment), a == b, "{a} and {b}");
+                assert_eq!(program == &programs[b], a == b, "{a} and {b}");
+            }
+        }
+    }
 
     /// DAMF's bed order is the order the parser lists a bed in (tables 12
     /// and 13), so one bed instance written as coded is in that order too.

@@ -112,6 +112,25 @@ impl From<OnErrorArg> for OnError {
     }
 }
 
+/// `--on-burst`: what a TrueHD decode does with a burst after access units
+/// that are missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum OnBurstArg {
+    /// Silence from the burst to the next restart header.
+    Mute,
+    /// Write what was decoded.
+    Keep,
+}
+
+impl From<OnBurstArg> for oadec_engine::burst::OnBurst {
+    fn from(arg: OnBurstArg) -> Self {
+        match arg {
+            OnBurstArg::Mute => Self::Mute,
+            OnBurstArg::Keep => Self::Keep,
+        }
+    }
+}
+
 /// `--on-crc-error`: what an E-AC-3 decode does with a failed checksum.
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub(crate) enum OnCrcErrorArg {
@@ -328,7 +347,8 @@ pub(crate) enum LayoutChangeArg {
     Stop,
     /// Keep the layout of the first unit where the codec offers it: an
     /// E-AC-3 programme writes silence in the channels a frame group does
-    /// not carry (exit 7). A TrueHD stream refuses it.
+    /// not carry (exit 7). A TrueHD stream refuses it. At a change of the
+    /// sampling frequency an AC-3 or E-AC-3 stream ends as under stop.
     Fixed,
     /// Go on in the new layout in a file of its own: the samples after the
     /// change are written to the next part, `NAME.002.wav`, `NAME.003.wav`,
@@ -398,6 +418,18 @@ pub(crate) fn aht_coupling_fill_said(
             Some(AHT_COUPLING_FILL_DOLBY)
         }
         oadec_eac3::frame::AhtCouplingFill::Dolby => Some(AHT_COUPLING_FILL_NOTHING_TO_DO),
+    }
+}
+
+/// Says on `err` that `--threads` changes nothing for an AC-3 family stream,
+/// where it was given.
+pub(crate) fn say_threads_do_nothing(
+    err: &mut dyn std::io::Write,
+    given: Option<usize>,
+) -> std::io::Result<()> {
+    match given {
+        Some(_) => writeln!(err, "{}", oadec_engine::api::THREADS_NOTHING_TO_DO),
+        None => Ok(()),
     }
 }
 

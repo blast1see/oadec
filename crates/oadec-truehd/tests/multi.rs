@@ -449,6 +449,11 @@ fn a_presentation_the_change_takes_away_is_gone_and_comes_back() {
     decoder.on_config_change(OnConfigChange::Continue);
     for (k, unit) in units.iter().enumerate() {
         let part = starts.iter().rposition(|&s| s <= k).unwrap();
+        // the clock of the one that is gone stands still, and says nothing
+        assert!(
+            starts.contains(&k) || !decoder.would_be_late(unit),
+            "unit {k} is late"
+        );
         let decoded = decoder
             .decode_concealing(unit)
             .unwrap_or_else(|e| panic!("unit {k}: {e}"));

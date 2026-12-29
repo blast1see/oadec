@@ -6,6 +6,264 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+- **`oadec_engine::render::RenderTo::speakers` and `RenderTo::binaural` set
+  `timing` to `RenderTiming::Player`**, `Stream` before. A caller that wants
+  the earlier samples of a TrueHD render sets `timing` to `Stream`.
+- `api::THREADS_ARE_TRUEHD` is gone; `api::THREADS_NOTHING_TO_DO` is what
+  `--threads` says on an AC-3 family stream, which no longer refuses it.
+  `ObjectStopReason` has a new value, `JocEnded`.
+- `CafWriter::create` is gone: `CafWriter::start` takes the open file and a
+  `CafFormat`. `DamfWriter::finish` returns `Result<DamfSummary, DamfError>`.
+- New fields in structs a caller fills by name: `VerifyOptions::expected_seconds`,
+  `PcmOptions::on_burst`, `fill_missing` and `drop_decoder_delay`, and
+  `on_burst` and `fill_missing` of the object options.
+  `StreamEvent::ConfigChange` has `dropped_delay`. `AdmError` and the rules of
+  AC-3 and E-AC-3 have new values.
+
+### Added
+
+- **The state of a delivery.** `decode --json`, `--report` and the `finish`
+  record of `--events` say in one field, `delivery`, whether the output is
+  `complete`, `damaged`, `partial` or there is none (`failed`), with the names
+  the files have, whether the length is exact, and the parts of the programme
+  that are missing. `length.exact` is true only where every finding is known to
+  leave the length as it is. Exit codes do not follow from the field
+  ([`docs/exit-codes.md`](docs/exit-codes.md)).
+- `--json --report -` gives one document for DAMF, ADM and `--render` too.
+- The reports of JOC objects give the 1,217 samples at the end that are made
+  with silence after the stream (`flushed_tail_samples`). The samples are
+  unchanged. A render that ends in channels alone has none, and no such field.
+- `decode --drop-decoder-delay` leaves the first 256 samples, the decoder's
+  delay, out of a decode of AC-3 or E-AC-3 to samples, so that it lines up with
+  the object outputs and `--render` of the same stream. With
+  `--on-layout-change split` it does so again where the decoder begins anew:
+  where the sampling frequency or the channels of the core change. The reports
+  count what was left out in `delivery.length.dropped_delay_samples`. Off by
+  default; a TrueHD stream, an object output and `--render` refuse it
+  ([`docs/output.md`](docs/output.md)). In the library:
+  `PcmOptions::drop_decoder_delay`, and `dropped_delay` in
+  `StreamEvent::ConfigChange`.
+- `decode --fill-missing` writes silence where access units or frames are
+  missing from a TrueHD or E-AC-3 JOC stream, so that sound, objects and
+  renders after the place stay in time with the picture. Only a length the
+  stream proves is filled, and all the silence together is never longer than
+  the sound before it and one place more. Any other place is left as it is and
+  told with the reason, in the reports as `unfilled`; so is every place in a
+  stream of several programmes. Off by default; a run that fills a place
+  exits 7.
+- `verify --expected-seconds SECONDS` tells how far an AC-3 or E-AC-3 programme
+  is from the length it should have, for streams in which nothing counts the
+  frames.
+- **The reports of `verify` and `decode` say where frames or access units are
+  missing from a stream**,
+  by the sequence counter of the JOC payloads or the output timing of a TrueHD
+  stream: the byte, the output sample, and the length, or that the length is
+  not known. A length is the shortest the counter or the clock allows. `decode
+  --metadata-only` of a TrueHD stream names them too, and `verify --json` has
+  them in `missing` and `missing_count`, the report of a decode in
+  `delivery.length`. No sample, verdict or exit code
+  changes.
+- `object_stream` tells a dependent E-AC-3 frame that would not decode, and the
+  gaps that only the counter or the clocks show, with a byte count of 0. Both
+  count in `ObjectStats::errors`, so a stream that `verify` finds clean may
+  have errors there.
+- `timing::Branch::stopped_before` says that the access units before the
+  restart header of a jump stopped arriving, or that one of them came after its
+  output time at an unchanged peak data rate.
+- `decode`, `verify` and `--metadata-only` name the place where access units of
+  a TrueHD stream are missing, from the arrival times, with the samples that
+  rest on the missing units: a decode on stderr and in `delivery.suspect`,
+  `verify` in its report and, with `--json`, in `suspect`.
+- `decode --on-burst mute|keep`. `mute`, the default, silences a burst between
+  such a place and the next restart header; `keep` writes it as decoded.
+  Nothing is muted where the lossless check of that header holds over the
+  samples: the place is then reported as `sound`, and the exit code stays.
+- The report of a render gives the clipped samples, the peak and the gain that
+  avoids clipping, the render timing, and the dialogue level of a TrueHD
+  presentation, which is not applied.
+- An AC-3 or E-AC-3 stream that begins inside a frame is read; it was refused
+  with exit 2. `decode`, `verify`, `emdf` and `oamd` tell the bytes before the
+  first frame and exit 7.
+- `--render` plays the channels of an E-AC-3 stream where its JOC objects end
+  and a part without objects follows, each at its own loudspeaker and the
+  level it is coded at, and the objects again where their own metadata first
+  places them, with their own trims and bed distribution. The run tells of a
+  warp mode that is missing there or another than the output has.
+- `oadec_render::Renderer::begin_anew`: the elements of a render are those of
+  another programme from a sample on, and nothing of where they were or how
+  loud holds.
+- `oadec_emdf::container::first_bytes`, `Oamd::parse_program` and
+  `Program::is_of`: a look at the payloads of a frame without a parse of them
+  all.
+- `verify` tells of a JOC payload that is missing (`joc.missing_payload`), of
+  JOC objects that end, begin or change their layout inside a stream
+  (`joc.program_change`), of payloads that no frame declares
+  (`joc.undeclared`), and of a second EMDF container that does not open
+  (`emdf.broken_container`). All four are errors (exit 7).
+
+### Changed
+
+- **`decode --render` of a TrueHD stream uses the timing measured on Dolby
+  Reference Player (`--render-timing player`) by default.** The samples of these
+  renders change; `--render-timing stream` gives those of 0.21.0 byte for byte,
+  but for the bursts now muted in a damaged stream. E-AC-3 JOC renders, channel
+  decodes, DAMF, ADM and event dumps are unchanged. In a sealed exam on eight
+  unseen films the old default met the criteria on seven and failed on the one
+  measured from end to end, 1598 of 1608 windows, so the exam did not pass.
+  `player`, measured beside it for information, met them in every window of all
+  eight. See [`docs/render.md`](docs/render.md#the-sealed-films-of-round-19).
+- **Output files are replaced only when they are whole.** Samples, renders, DAMF
+  sets, ADM files, reports and rewritten streams are written to a new file
+  beside the output and moved onto its name at the end. A run that fails or is
+  killed leaves the earlier file as it was. Output that lacks a part of the
+  programme (the decode could not go on, it stopped where the channels or the
+  sampling frequency changed, or the input was cut) is kept as
+  `film.partial.wav`, or as the DAMF set `film.partial`, with the exit code it
+  had before. The disk holds the old file and the new one until the move. While
+  a set of files is moved, the earlier ones are kept as
+  `<name>.oadec-old-<process>-<n>`; a run killed at that moment leaves them
+  there ([`docs/output.md`](docs/output.md)), and never a DAMF set of old and
+  new files together. An output that takes the place of an earlier one is forced
+  to the disk first, which takes longer: 0.07 s for 69 MB of samples and 0.19 s
+  for a DAMF set of 199 MB on the disk measured. Where one run writes several
+  files that replace earlier ones (`-p all` without a report, `thd-demux
+  --core`, `split --loss-report`), all of them are on the disk before the first
+  is moved, so that one that cannot be written leaves every earlier file.
+- `--json` writes one document at every exit code once the command has started;
+  a run that fails says why in it. With `--report -` the summary in text goes to
+  standard error.
+- A stream that carries other programmes and not programme 0 ends `info`,
+  `verify` and `decode` with exit 2 and the programmes it carries. They exited 0
+  and said nothing of use.
+- `decode --metadata-only` of a TrueHD stream with an invalid branch exits 7, as
+  the decode with audio does, where it exited 0.
+- `--json` with `--dump` (`emdf`, `oamd`) or `--markdown` (`rules`), which wrote
+  text beside the document or in its place, is refused with exit 2.
+- The report of an object output or a render takes its name only once it is
+  whole.
+- Reports, `repair`, `thd-demux`, the `eac3-*` commands and `atmos-author` say
+  when a new file of theirs could not be removed after a failed write. A decode
+  that fails gives its error every line about such a file, or about the partial
+  output it kept.
+- A `--metadata-only` decode that fails leaves no file. It could take away an
+  earlier set.
+- An output whose name another output of the command could take for its partial
+  file is refused, exit 2. So is one that standard output is redirected to.
+  Two names that other programs keep to themselves, so that neither can be opened
+  to tell whether they are one file, are refused as well.
+- `eac3-joc-config`, `eac3-joc-offset` and `repair` exit 2, and leave the
+  earlier file, where the input holds nothing they work on.
+- **An AC-3 or E-AC-3 stream whose sampling frequency changes part way no
+  longer comes out as one file at the first rate.** The output ends at the
+  change and the run exits 7; DAMF and ADM outputs end there too. With
+  `--on-layout-change split` it goes on in a new part at the new rate, and the
+  run exits 0 where nothing else is wrong. `verify` reports the change as
+  `program.rate_change`. A damaged first frame that is decoded all the same
+  (AC-3, or `--on-crc-error decode`) says the rate of the output, which ends at
+  the next sound frame of another.
+- The notice of a render with intermediate spatial format objects says that the
+  matrices ETSI publishes for AC-4 are not applied, and no longer that no public
+  source exists.
+- A DAMF set no longer holds events at or after the end of its audio. They are
+  dropped and counted as `event-beyond-end-dropped`, as in an ADM file, also
+  with `--metadata-only`.
+- DAMF and ADM no longer hold an event that only says again what the output
+  already says, after an update without timing. A DAMF set no longer holds an
+  event without a field, for a change of an object's depth or height alone.
+- `verify` warns of position code 63 (`oamd.reserved_value`,
+  `evo.oamd_reserved_value`), and the step of the extended object element is
+  applied before the position is limited to the wall.
+- The loss ledger counts an `oa_md_version_bits` other than 0 and the reserved
+  bits of the trim element as `reserved-data-dropped`.
+- `oamd` counts a change of programme only where the elements change.
+- An E-AC-3 object decode names a metadata payload it refuses as the first
+  problem.
+- A TrueHD decode in which a burst after missing access units was muted exits 7.
+- The summary of a decode counts the lossless checks that were skipped.
+- The warning of a 32-bit float render over full scale gives its peak and gain.
+- DAMF output, with `--metadata-only` too, and ADM output end where the JOC
+  objects of an E-AC-3 stream end or become others (another downmix
+  configuration, number of objects or programme): the files are partial, and the
+  run exits 7. Before, the sound after the change went to the wrong columns
+  under the name asked for. A render ends at such a change too, but not where
+  the objects only end.
+- `--threads` on an AC-3 or E-AC-3 stream says that it changes nothing, and
+  exits 0; it was refused.
+
+### Fixed
+
+- `decode --core-only` follows the channels of the core, not those of the
+  programme: where it stops or splits, in its exit code and in every report. A
+  dependent substream that leaves the programme is no fault there, and
+  `compare --core-only` gives the same verdict.
+- Of two JOC payloads in one frame the first is used, as `emdf.payload_frequency`
+  says, and a reserved second one is a fault of an object output as it is for
+  `verify`.
+- An object output that ends at a change of rate gives the duration of what was
+  written, and counts neither bytes nor faults behind it.
+- `compare` no longer reports a match when the reference holds bytes after its
+  last whole sample of every channel. On an AC-3 or E-AC-3 stream it reports
+  none either when a sample of either side is not a finite number, when the
+  programme compared has no sample, or when the sampling frequency changes part
+  way. It says how many and where, and exits 7. A `--reference-skip` past the
+  end of the reference exits 2 for either family.
+- A DAMF header writes a file name in quotes where YAML would read it as
+  something else: `film #1` was read as `film`.
+- `split` refuses a `--loss-report` that is one of its own outputs.
+- `emdf` places the first problem: where a checksum fails, "First problem" and
+  `first_error` name the frame, as `verify` does, instead of the number of
+  failed checksums.
+- `emdf` keeps a clock for each programme. With more than one programme in an
+  E-AC-3 stream, event times and the sample positions of `--dump` ran ahead by
+  the frames of the other programmes.
+- An object output no longer panics where the system gives no thread to write it
+  on.
+- TrueHD: `max_bits` counts the sign. A stream whose samples need one bit more
+  than it states, or that holds -1 where it states no bits, was passed as
+  clean; `verify --decode` and `decode` now report it (exit 7). None of the
+  206 621 sections of real streams measured is over it.
+- TrueHD: a length damaged in the last 8 KiB of a stream no longer hides the
+  whole units behind it, and a major sync that states no substreams, or more
+  than four, is not locked onto: a stream behind one is decoded (exit 7) where
+  `decode` stopped (exit 2).
+- TrueHD: a restart header in a later block of an access unit draws the dither
+  from its own seed. Blocks past the end of the access unit, and matrix deltas
+  that do not fit 32 bits, are refused; an output shifted past 32 bits is held
+  to the nearest value and counted against `max_bits`.
+- `thd-demux` no longer writes bytes of neither stream into the `.thd` or the
+  core: they are left out and counted. A damaged access unit is kept, and the
+  number of them is said. A file in which no major sync holds is refused (exit
+  2). Every access unit is checked now, in fewer cycles than the split took
+  without it.
+- `tools/bench.py` reports a reference decoder that fails after its first run.
+- `decode --start` named its first sample 40 samples late (at 48 kHz) for every
+  repeated access unit before it. The samples it wrote were right.
+- `object_stream` gave a group whose metadata carrier failed its checksum and
+  did not decode the status `Valid` under `OnCrcError::Decode`, and did not
+  tell the damage of its core.
+- `object_stream` gave a TrueHD gap a length where the clocks do not settle
+  one.
+- `verify` reads the timing of a restart header in any block of an access unit.
+- The decoder buffer that `verify` reports follows a change of the stream's
+  configuration.
+- `verify` reads the objects of a whole dependent substream beside an
+  independent frame that does not decode; it told of a gap in their sequence
+  that was not there.
+- A JOC payload whose length is not what it says is no longer used: the
+  matrices of the frame before hold. Its sound could be 7 dB too loud for the
+  length of a frame.
+- A frame that lost its JOC payload is told by `decode` (exit 7) and no longer
+  read as a gap in the sequence, after which the objects ramped from silence.
+- `verify` holds the complexity index of a frame to the object metadata of
+  that frame, not of the first one.
+- Frames of channels ahead of the first that declares JOC are no longer
+  reported as frames that lost their EMDF container.
+- A JOC payload with a reserved `joc_ext_config_idx` that opens an output is
+  held to: an output ends where the payloads after it are laid out in another
+  way.
+
 ## [0.21.0] - 2026-12-26
 
 ### Breaking

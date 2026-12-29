@@ -3,7 +3,8 @@
 The OAMD payload (ETSI TS 103 420 V1.2.1, clause 5.5 syntax, clause 5.6
 semantics) travels as payload id 11 inside Evolution frames (TrueHD extra data)
 and EMDF containers (E-AC-3 skip fields). `crates/oadec-emdf/src/oamd.rs`
-implements the whole syntax; `oadec oamd` walks a TrueHD stream and reports.
+implements the whole syntax; `oadec oamd` walks a TrueHD or E-AC-3 stream and
+reports.
 
 ## Conventions pinned on real streams
 
@@ -110,6 +111,15 @@ any of them.
   that carries either: `evo.oamd_reserved_value` on TrueHD and
   `oamd.reserved_value` on the AC-3 family. It fails a stream only at
   `--fail-on warning` or below.
+* **Position code 63** is not reserved: 63 / 62 is past the wall, and clauses
+  5.6.1.1.8 and 5.6.1.1.9 limit the position to 1. What they limit is the sum of
+  the code and the step of the extended object element, so 63 with a step back
+  can still be the wall, and a differential position (clause 5.6.1.1.12)
+  starts from the code as it was sent. Up to 0.21.0 the code itself was limited
+  to 62 and nothing said so. `ReservedValues::positions` counts the updates that
+  carry it, and the reserved-value warning fires on them. The value is the
+  standard's, so the loss ledger has no line for it. None of the 380 object
+  streams the outputs are compared on has it (round 19).
 
 Decided in round 7, each with a payload built by hand from the standard
 (the tests of `crates/oadec-emdf/src/oamd.rs` and
@@ -122,8 +132,8 @@ is known to have any of them.
   `height_db` `None` and is kept in `TrimConfig::surround_reserved` or
   `height_reserved`; `oamd --json` names it in `trim_configs` as
   `"<n>: surround reserved <code>"`. Until round 7 the parser gave them the
-  centre table's first four values; no output writes a trim value, so no file
-  changed with it.
+  centre table's first four values; no output wrote a trim value then, so no
+  file changed with it.
 * **`global_trim_mode` 3** is reserved by table 33. The syntax reads no
   configurations for it, as before; it still reads as "not 1" (no trim
   bypass) and is now counted.
@@ -134,11 +144,12 @@ is known to have any of them.
 * **`zone_constraints_idx` 6 and 7** (table 20) are read as given and written
   as all zones, as before, and now counted with the other reserved codes.
 * `Oamd::reserved_values` counts all of them beside the two of round 6
-  (`trim_codes`, `global_trim_modes`, `divergence_codes`, `zones`). The
+  (`trim_codes`, `global_trim_modes`, `divergence_codes`, `zones`) and, since
+  round 19, the updates of position code 63 (`positions`, above). The
   `verify` warning that says the reserved values (`evo.oamd_reserved_value`,
   `oamd.reserved_value`) fires on a payload with any of them, once per
   payload. Its text keeps the two counts of round 6 and adds each count of
-  round 7 that is not 0, for example "0 updates of object_size_idx 3 (table
+  round 7 and later that is not 0, for example "0 updates of object_size_idx 3 (table
   17), 0 blocks of object_div_mode 3 (table 40), 1 trim values of a reserved
   code (tables 36 and 37)".
 * **The trim element's two `reserved` bits** (clause 5.5.12) are read and kept
@@ -164,9 +175,10 @@ fix it (each a run of payloads counted by hand):
 
 | Rule | Kinds | Vector |
 |---|---|---|
-| Once per change of a payload-wide value or set, at the payload's first sample, under element 0; a payload without it is a change to "none" (for the trim configurations and the reserved trim codes and `global_trim_mode` 3, a payload without a trim element changes nothing) | `trim-config-dropped`, `warp-mode-dropped`, `unknown-element-dropped`, `alternate-object-data-dropped`, `reserved-data-dropped`, `bed-distribute-dropped` | KA-2, KA-3, KA-4, KA-8, KA-8b, KA-8c |
+| Once per change of a payload-wide value or set, at the payload's first sample, under element 0; a payload without it is a change to "none" (for the trim configurations, the reserved trim codes, `global_trim_mode` 3 and the trim element's two `reserved` bits, a payload without a trim element changes nothing) | `trim-config-dropped`, `warp-mode-dropped`, `unknown-element-dropped`, `alternate-object-data-dropped`, `reserved-data-dropped`, `bed-distribute-dropped` | KA-2, KA-3, KA-4, KA-8, KA-8b, KA-8c |
 | On every event, and on an update that is no event when the value appears or changes | `distance-dropped`, `divergence-dropped`, `additional-table-data-dropped` | KA-1 |
-| On every event only | `reserved-zone-read-as-all`; in each writer `size-axes-collapsed` | KA-7, KA-6 |
+| On every event only | `reserved-zone-read-as-all`; in each writer `size-axes-collapsed`, also of an event the DAMF writer has no field for (below) | KA-7, KA-6 |
+| On every event at or after the end of the audio, which is not written | `event-beyond-end-dropped`, in a DAMF set and in an ADM file | `r19_events.rs` |
 | On every ADM profile block after an object's first whose ramp is not 250, and on each omitted trailing event that changes the ramp to a length other than 250 | `ramp-replaced`, with a histogram by source length | KA-5 and `trailing_ramp_losses_count_only_changes_away_from_250` |
 
 Two counts are decisions (round 7):
@@ -176,12 +188,36 @@ Two counts are decisions (round 7):
   each field is lost apart, and one count per payload would hide which field a
   change came from. The sources are `reserved_data` with the object element's
   `reserved` bits, `object_div_mode` 3, `object_size_idx` 3, the reserved trim
-  codes, `global_trim_mode` 3 and `object_div_code` 0.
+  codes, `global_trim_mode` 3, `object_div_code` 0, and since round 19
+  `oa_md_version_bits` other than 0 and the trim element's two `reserved` bits.
 * **A reserved zone is counted on events only** (KA-7: 1). Three updates
   with zone 6 and nothing else changing make one event and add 1: the ledger
   says what the outputs lose, and an update that is no event is written to
   neither. How often a stream carries the zone is what
   `ReservedValues::zones` and the reserved-value warning count.
+
+What the two writers make no event of (round 19, `r19_events.rs`). The timeline
+and the renderer are as they were:
+
+* **An update that says again what the output holds.** An update without timing
+  that repeats the values in force is no event, and sets the ramp in force to 0.
+  The next update with the values and the ramp the output holds differed from
+  that 0 alone and was written: in DAMF as an event with a `rampLength` already
+  in force, in ADM as one more block. Each writer now compares it with what its
+  file holds: the DAMF writer with the last event it took, in the order they
+  come, the ADM writer with the event before it in time. With
+  `--all-events` this can also leave out a repetition that was asked for, where
+  the events are not in the order of time or one lies past the end. What it
+  says is in the file already.
+* **A change DAMF has no field for.** DAMF has one `size`, so a change of the
+  depth or the height alone left an event of an `ID` and a `samplePos`. It is not
+  written, and `size-axes-collapsed` counts it as before. `--all-events` still
+  writes an update that repeats the state before it, and not this one.
+* **An event at or after the end of the audio** is dropped and counted in a DAMF
+  set as in an ADM file, and `--metadata-only` drops the ones the set with
+  audio does. An event waits until the audio is past it, so the writer of a set
+  without audio is told its frames as they pass (`DamfWriter::write_frames`,
+  rows of no elements) and its end (`DamfWriter::ends_at`).
 
 What the loss ledger says of the two elements kept as their bytes: the one after
 a second object element is `alternate-object-data-dropped`, the one before any
@@ -236,7 +272,7 @@ them: no stream with ISF has been found to test them on.
 |---|---|---|
 | ETSI TS 103 420 V1.2.1, 5.6.0.11, table 11b | `intermediate_spatial_format_idx` 0 to 5: SR3.1.0.0, SR5.3.0.0, SR7.3.0.0, SR9.5.0.0, SR7.5.3.0, SR15.9.5.1 (4, 8, 10, 14, 15 and 30 objects); 6 and 7 reserved. The objects in MULZ order, `M1 M2 M3 U1` to `M1 … M15 U1 … U9 L1 … L5 Z1` (notes 1 and 2: "SR" is stacked ring, MULZ the order the signals come in). | Any azimuth, elevation or coordinate. |
 | Dolby TrueHD High-Level Bitstream Description (2018), 4.4, tables 17 and 19 | `16ch_intermediate_spatial_format` of the major sync: `010b` BH7.3.0.0 (10 channels), `011b` BH9.5.0.0 (14), `100b` BH7.5.3.0 (15); `000b`, `001b` and `101b` to `111b` reserved. The channels in M.U.L.Z. order, after the loudspeaker feeds and before the dynamic objects; together they are the channels of `16ch_channel_count`. The example: content `0111b`, C and LFE, `010b`, two objects is "C LFE M1 M2 M3 M4 M5 M6 M7 U1 U2 U3 Obj1 Obj2". | Any coordinate. |
-| ETSI TS 103 190-2 V1.3.1 (AC-4), 5.10.3 and A.2.1, tables A.25 and A.26 | How AC-4 renders ISF: the signals in MULZ order times a matrix, chosen by the format and the loudspeaker layout. The matrices of all six formats, for ten layouts from 2.x to 9.x.4, are in `ts_103190_tables_part2.c`, in the archive beside V1.1.1. | Any azimuth, elevation or coordinate; a 9.1.6; whether Dolby's renderers of TrueHD and E-AC-3 use the same matrices. |
+| ETSI TS 103 190-2 V1.3.1 (AC-4), 5.10.3 and A.2.1, tables A.25 and A.26 | How AC-4 renders ISF: the signals in MULZ order times a matrix, chosen by the format and the loudspeaker layout. The matrices of all six formats, for ten layouts from 2.x to 9.x.4, are in `ts_103190_tables_part2.c`, in the archive beside V1.1.1. | Any azimuth, elevation or coordinate; a 9.1.6; wide loudspeakers: the fourth pair on the floor of its 9.x layouts is the left and right screen (Lscr, Rscr; A.3, table A.27), not Lw and Rw, so those matrices are not for a 9.1.x of Atmos; whether Dolby's renderers of TrueHD and E-AC-3 use the same matrices. |
 | US 9,807,538 B2 (Dolby), figures 4 and 5 | The rings and the BH notation; the channels of a ring "uniformly spread", channel 1 at 0° (front), the rest anticlockwise, azimuth (n − 1)/N · 360°. | Any ring elevation. It is a patent's example ("one form of speaker arrangement"), and its own list for BH9.5.0.1 does not match its counting rule. |
 | US 11,322,164 B2 and US 2018/0254047 A1 (Dolby) | The BH notation; channels "may be uniformly distributed"; BH3.1.0.0 "approximately" C, Ls, Rs and zenith. | Any number. |
 
@@ -319,7 +355,10 @@ samples. Every stream of the corpus uses one block per payload with
 `block_offset_factor` 0 or 1 and `ramp_duration` 1536 (the codec frame), one
 payload per 1536 samples, `sample_offset` cycling through 0, 8, 16, 24.
 
-In 96 kHz TrueHD, these timing fields count 48 kHz samples. From the
+In 96 kHz TrueHD, these timing fields count 48 kHz samples: Reference Player
+4.3 applied them so on 96 kHz streams written for the measurement. Dolby's
+encoders refuse a 96 kHz master, and all 103 Atmos TrueHD tracks of the library
+are 48 kHz, so no stream an encoder made was measured. From the
 access unit's first PCM sample, add the container's local sample offset
 rounded down to an even sample, then twice `sample_offset` and 64 samples
 per block offset step. The ramp takes twice `ramp_duration` PCM samples.
@@ -345,7 +384,23 @@ Six films say little about what a writer will ever meet, so
 | Snap, screen reference, object gain, size, additional table data, alternate object data, `bed_chan_distribute`, unknown elements | 0 |
 | Element ids 3 and 4 (reserved in table 26) | 0 |
 
-A head is a sample: a field that first appears later is not counted. Beside these
+A head is a sample: a field that first appears later is not counted. In round 18
+every payload of 211 whole tracks was read, 106 TrueHD and 105 E-AC-3 JOC, 54.7
+million payloads:
+
+| Field | TrueHD, 106 tracks | E-AC-3 JOC, 105 tracks |
+|---|---|---|
+| Parse errors | 0 | 0 |
+| An element whose declared size is not what it holds | 523 payloads in 37 tracks | 0 |
+| Trim element | 0 | 104 |
+| `warp_mode` | none | normal 79, Lo/Ro 17, warping 8; no track changes it |
+| Explicit trim configurations | 0 | 2 |
+| Extended object element | 1 | 0 |
+| Inactive objects | 7, in 6 to 43% of their updates | 0 |
+| `ramp_duration` other than 1536 | 840 updates in 97 tracks | 0 |
+| Gain, size, snap, zones, screen reference, differential positions, several blocks to a payload, additional table data, alternate object data | 0 | 0 |
+
+Beside these
 the E-AC-3 tracks carry EMDF payloads 1 (programme loudness, 372 tracks) and 2
 (programme information, 140); `oadec emdf` reads both, and `docs/dolby-tools.md` says
 what they are worth.
@@ -377,10 +432,11 @@ and a ramp is 1536 samples but for one shorter one in 6 E-AC-3 streams of 51 and
 | 5 | 333,078 | 1 LFE + 11 | object only | one 480-sample ramp |
 | 6 | 244,951 | 1 LFE + 13 | object only | |
 
-All updates are full (no reuse, no differential positions, no inactive
-objects, no snap, no zone constraints, no screen reference, no distance, no
-trim or extended elements). Those paths are covered by hand-built payloads in
-the unit tests only.
+All updates of these six are full (no reuse, no differential positions, no
+inactive objects, no snap, no zone constraints, no screen reference, no
+distance, no trim or extended elements). [The whole tracks of the
+library](#what-a-library-carries) add inactive objects, an extended element and
+trims. The other paths are covered by payloads written for the tests only.
 
 ## Oracles
 
@@ -516,13 +572,13 @@ The entries are written in index order.
 | `b_default_trim` 1 | nothing | the masters wrote none for a default configuration |
 | `b_disable_trim` 1 | `autoTrim: false`, and nothing else | the form Dolby's encoders read for a disabled configuration, nine of them for mode 1 (round 8, M9.21 B); trims a disabled configuration also gives are not written |
 | `trim_centre`, `trim_surround`, `trim_height` | `centerTrim`, `surroundTrim`, `heightTrim`, in dB (tables 35, 36 and 37) | The TrueHD encoder wrote code 14 from a master with -16 dB centre trim (M8.3). The published text gives -16 dB for that code. The reference player applies -15 dB to measured surround and height trims, so oadec decodes code 14 as -15 dB for all three fields. The measured centre bed level stayed the same for every code tried. Code 15 is -36 dB as published: as a surround and as a height trim the player applied that value, to 0.0062 dB on objects (up to 0.014 dB in a later exam of round 16) and 0.0012 dB on bed channels (5.1, 5.1.4, 7.1.4 and 9.1.6; `docs/audit/evidence/round-16-2026-12/documentation-measurements.json`). As a centre trim it is not measured. The other codes use the published tables. Both encoders were measured to carry -3 and -4.5 dB surround and -6 dB height trims (M8.3 and M9.21 B). The TrueHD encoder also carried centre trims from -0.75 to -12 dB. The E-AC-3 JOC encoder dropped the centre trim in M8.3 and M9.21 B. |
+| the top/bottom and listener balances | `frontBackBalanceOverheadFloor`, `frontBackBalanceListener`: the 4-bit amount `a` as `(a + 1) / 16`, negative when the sign bit is 0 | the names, scale and sign Dolby's encoders read (M9.21 B: +0.5, -0.5, +0.25 and -0.75 came back exactly); the other amounts are clause 5.5.12's, **from the standard, not measured by Dolby** |
+| a reserved surround or height code (tables 36 and 37, codes 0 to 3) | nothing | it gives no value |
 
 The DAMF writer records explicit trim values in dB, including either -15
 or -16 when supplied directly. The `atmos-author` scene accepts object
 gain in dB and has no trim configuration input. ADM reports custom trim
 configurations in the loss ledger.
-| the top/bottom and listener balances | `frontBackBalanceOverheadFloor`, `frontBackBalanceListener`: the 4-bit amount `a` as `(a + 1) / 16`, negative when the sign bit is 0 | the names, scale and sign Dolby's encoders read (M9.21 B: +0.5, -0.5, +0.25 and -0.75 came back exactly); the other amounts are clause 5.5.12's, **from the standard, not measured by Dolby** |
-| a reserved surround or height code (tables 36 and 37, codes 0 to 3) | nothing | it gives no value |
 
 A configuration left with nothing to write is written as the default, that
 is not at all, and a set with none writes no block. The writer and the

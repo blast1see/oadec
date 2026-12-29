@@ -1,7 +1,8 @@
 //! E-AC-3 / AC-3 commands: `info`, `verify`, `decode` and `compare` for
 //! streams that start with the `0x0B77` sync word.
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -15,13 +16,17 @@ use oadec_eac3::{
     frame::crc_ok,
 };
 use oadec_emdf::container::{self, ContainerError, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
-use oadec_emdf::joc::{Joc, JocError, Slope, SparseReading};
+use oadec_emdf::joc::{Joc, JocError, JocHeader, Slope, SparseReading};
 use oadec_emdf::oamd::Oamd;
 use serde_json::{Value, json};
 
 use crate::decode::{Format, Order, format_duration};
+use crate::eac3_objects::joc_place_at_a_glance;
 use crate::erasure::{Lost, Units, Verdict, View};
-use crate::integrity::Findings;
+use crate::fill::{self, Fill, Filler};
+use crate::integrity::{Findings, Missing, MissingBasis};
+use crate::joc_part::{JocChange, JocGroup, JocPart, JocSeen, stands_after};
+use crate::missing::{JocCounter, JocSeq, MissingList};
 use crate::source::Source;
 
 /// The findings of a pass over an AC-3 family stream, by rule.
@@ -35,7 +40,13 @@ fn frame_at(index: u64) -> Location {
     }
 }
 
-/// Whether the file starts with an AC-3 family sync word.
+/// What a delivery says of the frames that lost their JOC payload, and of
+/// the containers that do not open beside one that does.
+pub(crate) const JOC_MISSING: &str = "frames without the JOC payload the programme carries";
+pub(crate) const BROKEN_CONTAINERS: &str = "EMDF containers beside another that did not open";
+
+/// Whether the file is an AC-3 family stream: one that starts with a sync
+/// word, or one cut inside a frame, whose frames follow each other further on.
 pub fn is_eac3(source: &Source) -> Result<bool> {
     let mut f = source
         .open()
@@ -56,7 +67,44 @@ pub(crate) fn is_eac3_head(head: &[u8]) -> bool {
     if truehd_start(head).is_some() {
         return false;
     }
-    head.starts_with(&[0x0B, 0x77])
+    head.starts_with(&[0x0B, 0x77]) || frames_start(head).is_some()
+}
+
+/// The offset where a chain of syncframes starts inside `head`, if one does.
+///
+/// A sync word of two bytes stands in any 64 KiB by chance, so a frame counts
+/// here only with the ones behind it: each header reads, and the next sync
+/// word stands where the frame ends. What a file format wraps is not looked
+/// for: its frames are not one run of bytes, and its tables would be read as
+/// damage.
+fn frames_start(head: &[u8]) -> Option<usize> {
+    const CHAIN: usize = 4;
+    let wrapped = head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+        || [
+            b"ftyp", b"styp", b"sidx", b"moof", b"moov", b"free", b"mdat",
+        ]
+        .iter()
+        .any(|kind| head.get(4..8) == Some(&kind[..]));
+    if wrapped {
+        return None;
+    }
+    let mut at = 0;
+    while let Some(found) = find_sync(head, at) {
+        let (mut end, mut linked) = (found, 0);
+        while linked < CHAIN
+            && let Some(frame) = head.get(end..)
+            && let Ok(header) = FrameHeader::parse(frame)
+        {
+            end += header.frame_bytes;
+            linked += 1;
+        }
+        // the last frames of a short file are chain enough where they end it
+        if linked == CHAIN || linked > 1 && end == head.len() {
+            return Some(found);
+        }
+        at = found + 1;
+    }
+    None
 }
 
 /// How far into a file to look for the shape of the stream.
@@ -917,6 +965,25 @@ pub(crate) fn interleave(bytes: &mut Vec<u8>, pcm: &[&[f32]], order: &[usize], s
     }
 }
 
+/// The first samples of the silence before `frame`, interleaved: what the
+/// group before a filled place still had to give ([`ProgramFrame::tail`]).
+/// `opened` and `order` are the channels of the output and their order.
+pub(crate) fn tail(
+    frame: &ProgramFrame,
+    core_only: bool,
+    opened: &[ChannelLoc],
+    order: &[usize],
+) -> Option<(Vec<u8>, u64)> {
+    let tail = frame.tail()?;
+    let samples = tail.samples();
+    let silence = vec![0.0; samples];
+    let (chans, pcm) = output_channels(tail, core_only);
+    let pcm = fit_channels(opened, &chans, pcm, &silence);
+    let mut bytes = Vec::new();
+    interleave(&mut bytes, &pcm, order, samples);
+    Some((bytes, samples as u64))
+}
+
 pub(crate) fn pcm_silence<E>(
     mut samples: u64,
     channels: usize,
@@ -1080,8 +1147,8 @@ struct EmdfStats {
     /// Fields of the OAMD and JOC payload configurations outside table 56 of
     /// TS 103 420, as far as `container::table_56_violations` enforces it.
     payload_config_violations: u64,
-    /// The object total of the first OAMD payload that parsed: the bed, ISF
-    /// and dynamic objects `complexity_index_type_a` has to equal.
+    /// The object total of the last OAMD payload that parsed: the bed, ISF
+    /// and dynamic objects `complexity_index_type_a` of its frame has to equal.
     oamd_total: Option<usize>,
     /// Frames carrying auxiliary data user bits (clause 4.4.4), and how many
     /// bytes of them, and how many EMDF containers they hold. Annex H names
@@ -1127,8 +1194,24 @@ struct EmdfStats {
     /// the one before them (TS 103 420 clause 6.3.3.3).
     joc_seq_first: Option<u16>,
     joc_seq_last: Option<u16>,
+    /// The JOC payloads since they were taken: those of one frame group.
+    joc_seq_group: JocSeq,
     joc_seq_restarts: u64,
     joc_seq_gaps: u64,
+    /// Which frames the JOC payloads speak for, and what the frame being
+    /// scanned says of its own.
+    joc_part: JocPart,
+    joc_here: JocSeen,
+    /// A payload of that frame said its number.
+    joc_counted: bool,
+    /// The frame being scanned is of the channels alone.
+    channels_alone: bool,
+    /// What the last frame scanned changed of the objects.
+    joc_change: Option<JocChange>,
+    joc_missing: u64,
+    joc_changes: u64,
+    joc_undeclared: u64,
+    broken_containers: u64,
     /// What round 7 holds a container's syntax to (ETSI TS 102 366 Annex H),
     /// counted as filed: payloads whose duration takes more than two groups,
     /// payloads that set the reserved bit after their sample offset,
@@ -1337,17 +1420,76 @@ impl EmdfStats {
     /// stream that declared it in a frame carries EMDF from that frame on,
     /// whatever the frames after it declare. What `verify` asks of every
     /// frame, and the fuzz target of the pass with it
-    /// ([`emdf_scan_frames`]).
+    /// ([`emdf_scan_frames`]). `seen` is what the frame says of itself.
     fn scan_frame(
         &mut self,
         frame_index: u64,
         skip_fields: &[Vec<u8>],
-        declares_joc: bool,
+        seen: JocSeen,
         diag: &mut Diag,
     ) {
-        let carries_emdf = declares_joc || self.declares_joc;
+        let declares_joc = seen.declares;
+        if seen.sound && declares_joc && !self.declares_joc && !self.joc_part.began() {
+            self.forget_the_channels_before();
+        }
+        // where the objects have ended a frame owes no container
+        self.channels_alone = seen.sound
+            && self.joc_part.ends_at(&seen)
+            && joc_place_at_a_glance(skip_fields).0.payloads == 0;
+        let carries_emdf = declares_joc || self.declares_joc && !self.channels_alone;
+        self.joc_here = seen;
+        self.joc_counted = false;
+        let lost_containers = self.container_errors;
         self.scan(frame_index, skip_fields, carries_emdf, diag);
         self.declares_joc |= declares_joc;
+        self.follow_joc(frame_index, self.container_errors > lost_containers, diag);
+    }
+
+    /// The stream declares JOC from here on: the frames before were channels
+    /// alone, and owed no container, unless one opened in them.
+    fn forget_the_channels_before(&mut self) {
+        if self.containers == 0 {
+            self.container_errors = self.held_frames.count;
+            self.missing_frames = Frames::default();
+            self.first_missing = None;
+        }
+    }
+
+    /// What the payload of the frame just scanned, or the want of one, says of
+    /// the objects.
+    fn follow_joc(&mut self, frame_index: u64, lost_container: bool, diag: &mut Diag) {
+        let at = frame_at(frame_index);
+        let seen = std::mem::take(&mut self.joc_here);
+        let undeclared = seen.payload && seen.sound && !seen.declares;
+        let (group, change) = self.joc_part.take(seen);
+        self.joc_change = change;
+        if undeclared {
+            self.joc_undeclared += 1;
+            let message = "a JOC payload and no JOC extension in addbsi";
+            diag.add(RuleId::JocUndeclared, at, 1, || message.to_string());
+            self.first_error
+                .get_or_insert_with(|| format!("frame {frame_index}: {message}"));
+        }
+        // a frame that lost its whole container is filed for that
+        if group == JocGroup::Lost && !lost_container {
+            self.joc_missing += 1;
+            let message = "no JOC payload in the EMDF container of the frame";
+            diag.add(RuleId::JocMissingPayload, at, 1, || message.to_string());
+            self.first_error
+                .get_or_insert_with(|| format!("frame {frame_index}: {message}"));
+        }
+        if let Some(change) = change {
+            self.joc_changes += 1;
+            diag.add(RuleId::JocProgramChange, at, 1, || change.to_string());
+            self.first_error
+                .get_or_insert_with(|| format!("frame {frame_index}: {change}"));
+        }
+        // a payload that is not there, or is not read, had its number
+        self.joc_seq_last = match group {
+            JocGroup::Channels => None,
+            _ if !self.joc_counted => self.joc_seq_last.map(Joc::seq_count_after),
+            _ => self.joc_seq_last,
+        };
     }
 
     fn scan(
@@ -1387,12 +1529,17 @@ impl EmdfStats {
         // a cut held in this frame: the frame held nothing else if no
         // container opens in it either
         let mut held_here = false;
+        // where the last container ended, and the sync words that stand in the
+        // place of another
+        let (mut end, mut broken) = (0, 0u64);
         // how many Object Audio Metadata and JOC payloads the frame's
         // containers carry: one each at most (TS 103 420, Table 55)
         let mut carried = [0usize; 2];
-        for (_, candidate) in container::candidates(&data) {
+        for (place, candidate) in container::candidates(&data) {
             match candidate {
-                Ok((c, _)) => {
+                Ok((c, declared)) => {
+                    // the length counts neither the sync word nor itself
+                    end = place + declared + 4;
                     self.containers += 1;
                     found = true;
                     for p in &c.payloads {
@@ -1490,10 +1637,17 @@ impl EmdfStats {
                         *self.payload_ids.entry(p.id).or_default() += 1;
                         if p.id == PAYLOAD_ID_JOC {
                             self.joc += 1;
+                            self.joc_seq_group.payloads += 1;
+                            let first = !std::mem::replace(&mut self.joc_here.payload, true);
                             match Joc::parse(&p.data, SparseReading::default()) {
                                 Ok(j) => {
                                     self.joc_ok += 1;
-                                    if !j.size_ok(p.data.len()) {
+                                    let fits = j.size_ok(p.data.len());
+                                    if fits && first {
+                                        self.joc_here.shape = Some(j.header().into());
+                                        self.joc_here.used = true;
+                                    }
+                                    if !fits {
                                         self.joc_size_mismatch += 1;
                                         diag.add(RuleId::JocSizeMismatch, at, 1, || {
                                             format!(
@@ -1533,7 +1687,12 @@ impl EmdfStats {
                                     // the same clause: the counter goes up
                                     // by one from frame to frame
                                     match self.joc_seq_last {
-                                        None => self.joc_seq_first = Some(j.seq_count),
+                                        // the counter of a payload that is not
+                                        // used is not read either
+                                        _ if !fits => {}
+                                        None => {
+                                            self.joc_seq_first.get_or_insert(j.seq_count);
+                                        }
                                         Some(_) if j.seq_count == 0 => {
                                             self.joc_seq_restarts += 1;
                                             diag.add(RuleId::JocSequenceRestart, at, 1, || {
@@ -1554,7 +1713,11 @@ impl EmdfStats {
                                         }
                                         Some(_) => {}
                                     }
-                                    self.joc_seq_last = Some(j.seq_count);
+                                    if fits {
+                                        self.joc_seq_last = Some(j.seq_count);
+                                        self.joc_counted = true;
+                                        self.joc_seq_group.add(j.seq_count);
+                                    }
                                     for o in &j.objects {
                                         match o {
                                             None => self.joc_absent_objects += 1,
@@ -1613,6 +1776,12 @@ impl EmdfStats {
                                 }
                                 Err(JocError::ExtConfig(ext)) => {
                                     self.joc_reserved_ext += 1;
+                                    if first {
+                                        // read through and refused: the
+                                        // header is intact
+                                        self.joc_here.shape =
+                                            JocHeader::parse(&p.data).ok().map(Into::into);
+                                    }
                                     diag.add(RuleId::JocReservedExtConfig, at, 1, || {
                                         format!("joc_ext_config_idx {ext} is reserved")
                                     });
@@ -1685,7 +1854,7 @@ impl EmdfStats {
                                         diag.add(RuleId::OamdPadding, at, 1, || text);
                                     }
                                     let program = &oamd.program;
-                                    self.oamd_total.get_or_insert(
+                                    self.oamd_total = Some(
                                         program.bed_objects()
                                             + program.isf_objects()
                                             + program.dynamic_objects,
@@ -1727,8 +1896,19 @@ impl EmdfStats {
                 }
                 Err(_) => {
                     self.false_syncs += 1;
+                    broken += u64::from(stands_after(&data, end, place));
                 }
             }
+        }
+        // a frame with no container that opens is filed for that alone
+        if found && broken > 0 {
+            self.broken_containers += broken;
+            let message = "a second EMDF container in the skip fields does not open";
+            diag.add(RuleId::EmdfBrokenContainer, at, broken, || {
+                message.to_string()
+            });
+            self.first_error
+                .get_or_insert_with(|| format!("frame {frame_index}: {message}"));
         }
         for (n, name) in carried.into_iter().zip(["Object Audio Metadata", "JOC"]) {
             if n > 1 {
@@ -1738,7 +1918,7 @@ impl EmdfStats {
                 });
             }
         }
-        if !found {
+        if !found && !self.channels_alone {
             self.container_errors += 1;
             // a fault only if the stream turns out to carry EMDF, which is known
             // at the end of the pass (`missing_containers`); a frame whose cut
@@ -1873,7 +2053,12 @@ pub fn emdf_scan_frames(frames: &[(Vec<Vec<u8>>, bool)], max_per_rule: usize) ->
     let mut diag = Diag::new(max_per_rule);
     let mut most_kept = (0, 0);
     for (frame, (skip, declares)) in frames.iter().enumerate() {
-        stats.scan_frame(frame as u64, skip, *declares, &mut diag);
+        let seen = JocSeen {
+            declares: *declares,
+            sound: true,
+            ..JocSeen::default()
+        };
+        stats.scan_frame(frame as u64, skip, seen, &mut diag);
         let (held, missing) = stats.kept();
         most_kept = (most_kept.0.max(held), most_kept.1.max(missing));
     }
@@ -1925,6 +2110,14 @@ pub(crate) struct Pass {
     program: oadec_eac3::ProgramStats,
     /// The programme's channels and where each comes from.
     layout: Option<oadec_eac3::ProgramLayout>,
+    /// Whether the decode follows a change of the channels or the sampling
+    /// frequency, which is then no fault of what it delivers.
+    follows: bool,
+    /// The channels of the core of the first group, where they are what a
+    /// decode delivers and keeps (`--core-only`).
+    core: Option<Vec<ChannelLoc>>,
+    /// Where the sampling frequency of the programme changed.
+    rates: Rates,
     samples: u64,
     decode_errors: u64,
     crc_failures: u64,
@@ -1984,6 +2177,15 @@ pub(crate) struct Pass {
     decorrelating: Option<u8>,
     /// What it did ([`ProgramDecoder::decorrelation`]).
     decorrelated: Vec<(oadec_eac3::DecorrelationStatus, u64)>,
+    /// The sequence counter of the JOC payloads, and where frame groups are
+    /// missing.
+    joc_counter: JocCounter,
+    missing: MissingList,
+    /// Where bytes were skipped that no frame group came after yet, and how
+    /// many: one entry for those between two groups.
+    skipped_at: VecDeque<(u64, u64)>,
+    /// The output has ended before the stream ([`Group::end_output`]).
+    ended: bool,
 }
 
 /// What the frames of a stream say of its downmix to two channels, and how
@@ -2870,28 +3072,150 @@ fn substream_of((independent, key): StreamKey) -> String {
     }
 }
 
-/// Decodes the programme carried by independent substream 0 and the dependent
-/// substreams that follow it, and collects statistics; `on_pcm` receives the
-/// merged frame groups in order.
-fn pass(
-    source: &Source,
-    opts: Options,
-    config: ProgramConfig,
-    on_crc_error: oadec_eac3::OnCrcError,
-    on_pcm: impl FnMut(&ProgramFrame) -> Result<()>,
-) -> Result<(Pass, u64, u64)> {
-    pass_while(source, opts, config, on_crc_error, &|| true, on_pcm)
+/// The sampling frequency of a programme, as its sound frames say it. A change
+/// of it ends one stream and begins another: what is made of the frames before
+/// it and of those after it has no sample in common.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Rate(Option<u32>);
+
+impl Rate {
+    /// The frequency that ends where `input` begins, if that is a frame of
+    /// the independent substream `decoder` decodes that says another one. A
+    /// frame that is not sound changes nothing: its header may be what is
+    /// damaged. But where `decoder` decodes the first one all the same, the
+    /// output begins with it, and at its frequency.
+    pub(crate) fn left_at(
+        &mut self,
+        decoder: &ProgramDecoder,
+        input: &oadec_eac3::FrameInput<'_>,
+    ) -> Option<u32> {
+        let header = input.header();
+        let says = header.stream_type != oadec_eac3::StreamType::Dependent
+            && header.substream_id == decoder.config().programme.unwrap_or(0)
+            && self.0 != Some(header.sample_rate)
+            && !input.is_lost();
+        if !says {
+            return None;
+        }
+        if crate::erasure::is_sound(input.bytes(), header) {
+            return self.0.replace(header.sample_rate);
+        }
+        if self.0.is_none() && !decoder.conceals_crc(input) {
+            self.0 = Some(header.sample_rate);
+        }
+        None
+    }
 }
 
-/// [`pass`], given up with an error at the first syncframe at which `go_on`
-/// says no.
+/// A frame group of a pass, as it is handed on.
+#[derive(Debug)]
+pub(crate) struct Group<'a> {
+    frame: &'a ProgramFrame,
+    /// The sampling frequency before this group, where it begins another.
+    pub(crate) rate_before: Option<u32>,
+    ended: Cell<bool>,
+}
+
+impl Group<'_> {
+    /// Says that the output ends before this group, so that nothing is
+    /// missing from it here or later.
+    pub(crate) fn end_output(&self) {
+        self.ended.set(true);
+    }
+}
+
+impl std::ops::Deref for Group<'_> {
+    type Target = ProgramFrame;
+
+    fn deref(&self) -> &ProgramFrame {
+        self.frame
+    }
+}
+
+/// What a pass counts of the sampling frequencies of the programme.
+#[derive(Debug, Default)]
+struct Rates {
+    /// Times it changed under a decode that does not follow it.
+    changes: u64,
+    /// The frequency left, until the first group after it is accounted for.
+    left: Option<u32>,
+    /// How long the samples before the last change last, in seconds, how many
+    /// they are, and the frequency of those after it.
+    before: (f64, u64),
+    now: Option<u32>,
+}
+
+/// Where a decode ended because the sampling frequency changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RateStop {
+    /// The frame group that has another frequency, and the byte it begins at.
+    pub(crate) group: u64,
+    pub(crate) offset: u64,
+    pub(crate) from: u32,
+    pub(crate) to: u32,
+}
+
+impl RateStop {
+    /// Where `group` begins another sampling frequency.
+    pub(crate) fn at(group: &Group<'_>) -> Option<Self> {
+        group.rate_before.map(|from| Self {
+            group: group.index,
+            offset: group.offset,
+            from,
+            to: group.core().header.sample_rate,
+        })
+    }
+
+    /// Says that the output ends there, `samples` samples long.
+    pub(crate) fn print(self, samples: u64, err: &mut dyn Write) -> io::Result<()> {
+        writeln!(
+            err,
+            "stopped at frame group {} (byte {}): the sampling frequency changed from {} Hz to \
+             {} Hz; {samples} samples written",
+            self.group, self.offset, self.from, self.to
+        )
+    }
+}
+
+/// Adds what assembling the programme found after its sampling frequency
+/// changed to what it found before.
+fn add_stats(all: &mut oadec_eac3::ProgramStats, more: &oadec_eac3::ProgramStats) {
+    all.groups += more.groups;
+    all.other_program_frames += more.other_program_frames;
+    all.orphan_dependents += more.orphan_dependents;
+    all.layout_changes += more.layout_changes;
+    all.layout_follows += more.layout_follows;
+    all.misaligned += more.misaligned;
+    all.over_capacity += more.over_capacity;
+    all.location_errors += more.location_errors;
+    all.lfe_implied += more.lfe_implied;
+    all.dependent_dropped += more.dependent_dropped;
+    all.duplicate_substream_frames += more.duplicate_substream_frames;
+    all.stalled_substreams += more.stalled_substreams;
+    all.missing_substream_frames += more.missing_substream_frames;
+    all.max_pending_groups = all.max_pending_groups.max(more.max_pending_groups);
+    for (key, n) in &more.decode_errors {
+        *all.decode_errors.entry(*key).or_default() += n;
+    }
+    for (key, n) in &more.undecoded_crc_failures {
+        *all.undecoded_crc_failures.entry(*key).or_default() += n;
+    }
+    if all.first_error.is_none() {
+        all.first_error.clone_from(&more.first_error);
+    }
+}
+
+/// Decodes the programme carried by independent substream 0 and the dependent
+/// substreams that follow it, and collects statistics; `on_pcm` receives the
+/// merged frame groups in order. It is given up with an error at the first
+/// syncframe at which `go_on` says no.
 fn pass_while(
     source: &Source,
     opts: Options,
     config: ProgramConfig,
     on_crc_error: oadec_eac3::OnCrcError,
     go_on: &dyn Fn() -> bool,
-    on_pcm: impl FnMut(&ProgramFrame) -> Result<()>,
+    on_pcm: impl FnMut(&Group<'_>) -> Result<()>,
 ) -> Result<(Pass, u64, u64)> {
     pass_listing(
         source,
@@ -2914,10 +3238,20 @@ fn pass_listing(
     on_crc_error: oadec_eac3::OnCrcError,
     go_on: &dyn Fn(&Pass) -> bool,
     listed: usize,
-    mut on_pcm: impl FnMut(&ProgramFrame) -> Result<()>,
+    on_pcm: impl FnMut(&Group<'_>) -> Result<()>,
 ) -> Result<(Pass, u64, u64)> {
-    let mut walk = Walk::new(opts, config, on_crc_error, listed);
-    let (_, sync_errors, skipped) = for_each_cut(source, on_crc_error, |cut| match cut {
+    let walk = Walk::new(opts, config, on_crc_error, listed);
+    walk_over(source, walk, go_on, on_pcm)
+}
+
+/// [`pass_listing`] by a `walk` that has taken nothing yet.
+fn walk_over(
+    source: &Source,
+    mut walk: Walk,
+    go_on: &dyn Fn(&Pass) -> bool,
+    mut on_pcm: impl FnMut(&Group<'_>) -> Result<()>,
+) -> Result<(Pass, u64, u64)> {
+    let (_, sync_errors, skipped) = for_each_cut(source, walk.on_crc_error, |cut| match cut {
         Cut::Frame(input) => {
             if !go_on(&walk.p) {
                 bail!("the pass was given up");
@@ -2942,7 +3276,19 @@ fn pass_listing(
 #[derive(Debug)]
 pub(crate) struct Walk {
     dec: ProgramDecoder,
+    opts: Options,
+    on_crc_error: oadec_eac3::OnCrcError,
+    rate: Rate,
+    /// The groups before the sampling frequency last changed, which the
+    /// decoder that took over from there does not count.
+    groups_before: u64,
+    /// The number of the next group.
+    next_group: u64,
+    /// The first syncframe withheld for its checksum.
+    first_withheld: Option<u64>,
     p: Pass,
+    /// Puts silence where groups are missing, for a decode asked to.
+    filler: Option<Filler>,
     diag: Diag,
     seen: ProgramSeen,
     /// Where the independent frame begins that waits in the programme
@@ -2953,7 +3299,6 @@ pub(crate) struct Walk {
 
 impl Walk {
     /// The programme its decoder was made with.
-    #[cfg(test)]
     pub(crate) fn config(&self) -> ProgramConfig {
         self.dec.config()
     }
@@ -2968,14 +3313,46 @@ impl Walk {
             .then(|| config.programme.unwrap_or(0));
         Self {
             dec: ProgramDecoder::with_config(opts, config).with_crc_policy(on_crc_error),
+            opts,
+            on_crc_error,
+            rate: Rate::default(),
+            groups_before: 0,
+            next_group: 0,
+            first_withheld: None,
             p: Pass {
                 decorrelating,
+                follows: config.layout == oadec_eac3::LayoutPolicy::Follow,
                 ..Pass::default()
             },
+            filler: None,
             diag: Diag::new(listed),
             seen: ProgramSeen::default(),
             held_at: None,
         }
+    }
+
+    /// This walk, for a decode that delivers the core alone if `on`: the
+    /// channels that change are the core's. The dependent substreams come and
+    /// go as they do for a decode that follows the programme, which waits for
+    /// none that has left.
+    pub(crate) fn core_only(mut self, on: bool) -> Self {
+        if on {
+            self.p.core = (!self.p.follows).then(Vec::new);
+            let config = ProgramConfig {
+                layout: oadec_eac3::LayoutPolicy::Follow,
+                ..self.dec.config()
+            };
+            self.dec =
+                ProgramDecoder::with_config(self.opts, config).with_crc_policy(self.on_crc_error);
+        }
+        self
+    }
+
+    /// This walk, for a decode that fills what is missing if `on`.
+    pub(crate) fn fill_missing(mut self, on: bool) -> Self {
+        self.filler = on.then(Filler::default);
+        self.dec = self.dec.keeping_seams(on);
+        self
     }
 
     /// Whether the concealment policy withholds this syncframe's body.
@@ -3000,7 +3377,7 @@ impl Walk {
     pub(crate) fn settle(
         &mut self,
         next: Option<&oadec_eac3::FrameInput<'_>>,
-        mut on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
+        mut on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
     ) -> Result<Option<u64>> {
         let Some(held_at) = self.held_at else {
             return Ok(None);
@@ -3010,12 +3387,119 @@ impl Walk {
             return Ok(None);
         }
         self.held_at = None;
-        while let Some(frame) = self.dec.pop() {
-            account(&mut self.p, &frame, &mut on_pcm, &mut self.diag)?;
-        }
+        self.groups(&mut on_pcm)?;
         self.seen
             .file(self.dec.stats(), Location::byte(held_at), &mut self.diag);
         Ok(Some(held_at))
+    }
+
+    /// Hands on the frame groups that are complete, numbered from the first
+    /// of the stream.
+    fn groups(&mut self, on_pcm: &mut impl FnMut(&Group<'_>) -> Result<()>) -> Result<()> {
+        while let Some(mut frame) = self.dec.pop() {
+            frame.index += self.groups_before;
+            self.next_group = frame.index + 1;
+            if let Some(filler) = &mut self.filler {
+                for (frame, fill) in filler.take(frame) {
+                    self.group(&frame, fill, on_pcm)?;
+                }
+            } else {
+                self.group(&frame, None, on_pcm)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Hands on a frame group, with the silence `fill` says is before it.
+    fn group(
+        &mut self,
+        frame: &ProgramFrame,
+        fill: Option<Fill>,
+        on_pcm: &mut impl FnMut(&Group<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let sample = self.p.samples + frame.leading_silence;
+        account(&mut self.p, frame, on_pcm, &mut self.diag)?;
+        let asked = self.filler.is_some().then_some(fill);
+        self.p.note_missing(frame, sample, asked);
+        Ok(())
+    }
+
+    /// The sampling frequency changes from `left` at `offset`: the stream of
+    /// that frequency ends there, and what follows is decoded as a stream
+    /// that begins there. Neither the overlap nor what a tool looks ahead
+    /// reaches from the one into the other.
+    fn change_rate(
+        &mut self,
+        left: u32,
+        offset: u64,
+        on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
+    ) -> Result<()> {
+        self.settle(None, on_pcm)?;
+        self.close(Location::byte(offset), on_pcm)?;
+        self.dec = ProgramDecoder::with_config(self.opts, self.dec.config())
+            .with_crc_policy(self.on_crc_error)
+            .keeping_seams(self.filler.is_some());
+        self.seen = ProgramSeen::default();
+        self.groups_before = self.next_group;
+        // the substreams of the access unit are held to its first
+        if self.dec.config().programme.unwrap_or(0) == 0 {
+            self.p.order.first = None;
+        }
+        if let Some(core) = &mut self.p.core {
+            core.clear();
+        }
+        self.p.joc_counter = JocCounter::default();
+        let rates = &mut self.p.rates;
+        let (seconds, samples) = rates.before;
+        rates.before = (
+            seconds + (self.p.samples - samples) as f64 / f64::from(left),
+            self.p.samples,
+        );
+        rates.now = self.rate.0;
+        rates.left = Some(left);
+        Ok(())
+    }
+
+    /// Ends the decoder: the groups it still holds go to `on_pcm`, and what
+    /// it counted is added to the pass, filed at `at`.
+    fn close(
+        &mut self,
+        at: Location,
+        mut on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
+    ) -> Result<()> {
+        if let Err(error) = self.dec.finish() {
+            if let Eac3Error::ProgrammeNotFound { wanted, .. } = &error
+                && self.p.input_crc_failures > 0
+            {
+                let error =
+                    crate::calls::no_stream(format!("could not identify programme {wanted}"));
+                return Err(unidentified_crc(error, self.p.input_crc_failures));
+            }
+            return Err(programme_missing(error));
+        }
+        self.groups(&mut on_pcm)?;
+        if let Some((frame, fill)) = self.filler.as_mut().and_then(Filler::finish) {
+            self.group(&frame, fill, &mut on_pcm)?;
+        }
+        let (dec, p) = (&self.dec, &mut self.p);
+        let (count, first) = dec.crc_concealment();
+        p.crc_concealed += count;
+        self.first_withheld = self.first_withheld.or(first);
+        p.headers_lost += dec.headers_lost();
+        self.seen.file(dec.stats(), at, &mut self.diag);
+        add_stats(&mut p.program, dec.stats());
+        for &(status, n) in dec.decorrelation() {
+            match p.decorrelated.iter_mut().find(|(s, _)| *s == status) {
+                Some((_, all)) => *all += n,
+                None => p.decorrelated.push((status, n)),
+            }
+        }
+        // what a programme that keeps its channels began with, and what one
+        // that follows them came to
+        if p.layout.is_none() || p.follows {
+            p.layout = dec.layout().cloned().or(p.layout.take());
+        }
+        Ok(())
     }
 
     /// A syncframe at `offset`; the frame groups it completes go to
@@ -3025,7 +3509,7 @@ impl Walk {
         offset: u64,
         bytes: &[u8],
         header: &FrameHeader,
-        on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
+        on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
     ) -> Result<()> {
         self.frame_input(
             offset,
@@ -3045,8 +3529,11 @@ impl Walk {
         &mut self,
         offset: u64,
         input: &oadec_eac3::FrameInput<'_>,
-        mut on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
+        mut on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
     ) -> Result<()> {
+        if let Some(left) = self.rate.left_at(&self.dec, input) {
+            self.change_rate(left, offset, on_pcm)?;
+        }
         // the independent frame before this one, if it waited for this one
         self.settle(Some(input), on_pcm)?;
         let damaged = self.dec.conceals_crc(input);
@@ -3072,11 +3559,8 @@ impl Walk {
                 _ => self.p.independent += 1,
             }
         }
-        let p = &mut self.p;
         self.dec.push_input(input)?;
-        while let Some(frame) = self.dec.pop() {
-            account(p, &frame, &mut on_pcm, &mut self.diag)?;
-        }
+        self.groups(&mut on_pcm)?;
         // what assembling the programme counted while it took this frame
         self.seen
             .file(self.dec.stats(), Location::byte(offset), &mut self.diag);
@@ -3107,6 +3591,10 @@ impl Walk {
             });
         }
         if bytes > 0 {
+            match self.p.skipped_at.back_mut() {
+                Some((at, before)) if !self.dec.buffered_group_after(*at) => *before += bytes,
+                _ => self.p.skipped_at.push_back((offset, bytes)),
+            }
             diag.add(RuleId::FrameSkipped, Location::byte(offset), bytes, || {
                 let s = if bytes == 1 { "" } else { "s" };
                 format!("{bytes} byte{s} that belong to no syncframe")
@@ -3120,47 +3608,27 @@ impl Walk {
         mut self,
         sync_errors: u64,
         skipped: u64,
-        mut on_pcm: &mut dyn FnMut(&ProgramFrame) -> Result<()>,
+        on_pcm: &mut dyn FnMut(&Group<'_>) -> Result<()>,
     ) -> Result<(Pass, u64, u64)> {
         // the end of the stream lets the last waiting frame go
         self.settle(None, on_pcm)?;
+        self.close(Location::default(), on_pcm)?;
         let Self {
-            mut dec,
             mut p,
             mut diag,
-            mut seen,
+            first_withheld,
             ..
         } = self;
-        if let Err(error) = dec.finish() {
-            if let Eac3Error::ProgrammeNotFound { wanted, .. } = &error
-                && p.input_crc_failures > 0
-            {
-                let error =
-                    crate::calls::no_stream(format!("could not identify programme {wanted}"));
-                return Err(unidentified_crc(error, p.input_crc_failures));
-            }
-            return Err(programme_missing(error));
-        }
-        while let Some(frame) = dec.pop() {
-            account(&mut p, &frame, &mut on_pcm, &mut diag)?;
-        }
-        let (count, first) = dec.crc_concealment();
-        p.crc_concealed = count;
-        p.headers_lost = dec.headers_lost();
         let undelivered = p.crc_concealed.saturating_sub(p.crc_concealed_delivered);
         if undelivered > 0 {
             p.crc_failures += undelivered;
             diag.add(
                 RuleId::FrameCrc,
-                Location::byte(first.unwrap_or_default()),
+                Location::byte(first_withheld.unwrap_or_default()),
                 undelivered,
                 || "CRC failure in a syncframe that supplied no audio".to_string(),
             );
         }
-        seen.file(dec.stats(), Location::default(), &mut diag);
-        p.program = dec.stats().clone();
-        p.decorrelated = dec.decorrelation().to_vec();
-        p.layout = dec.layout().cloned();
         // decode errors of the independent substream are the ones that stop a
         // decode; a dependent substream's are reported against that substream
         p.decode_errors = p
@@ -3200,10 +3668,82 @@ impl Walk {
     }
 }
 
+/// Refuses a stream that carries other programmes and not the one that is
+/// decoded where none is named, programme 0, as a programme that is named and
+/// not carried is refused ([`programme_missing`]).
+pub(crate) fn programme_carried(p: &Pass, named: Option<u8>) -> Result<()> {
+    let dependent = oadec_eac3::StreamType::Dependent as u8;
+    let mut seen: Vec<u8> = p
+        .substreams
+        .keys()
+        .filter(|(kind, _)| *kind != dependent)
+        .map(|(_, id)| *id)
+        .collect();
+    if named.is_some() || seen.is_empty() || seen.contains(&0) {
+        return Ok(());
+    }
+    seen.sort_unstable();
+    seen.dedup();
+    let error = programme_missing(Eac3Error::ProgrammeNotFound { wanted: 0, seen });
+    Err(if p.input_crc_failures > 0 {
+        unidentified_crc(error, p.input_crc_failures)
+    } else {
+        error
+    })
+}
+
 impl Pass {
+    /// Notes what is missing before `frame`, whose first sample is `sample`
+    /// of the output. `asked` is what a decode that fills made of the place.
+    fn note_missing(&mut self, frame: &ProgramFrame, sample: u64, asked: Option<Option<Fill>>) {
+        let payloads = std::mem::take(&mut self.emdf.joc_seq_group);
+        let mut skipped = 0;
+        while let Some(&(at, bytes)) = self.skipped_at.front()
+            && at < frame.offset
+        {
+            self.skipped_at.pop_front();
+            skipped += bytes;
+        }
+        if self.ended {
+            return;
+        }
+        let change = self.emdf.joc_change.take();
+        if change.is_some_and(JocChange::counts_anew) {
+            self.joc_counter = JocCounter::default();
+        }
+        let counted = self.joc_counter.counts();
+        let lack = self.joc_counter.frame(frame, payloads);
+        let lack = if !counted && skipped > 0 && self.frames > 1 {
+            // where nothing counts the frames, the bytes are all there is
+            Some((None, MissingBasis::SkippedBytes))
+        } else {
+            lack.map(|samples| (samples, MissingBasis::JocSequence))
+        };
+        if let Some((samples, basis)) = lack {
+            let missing = Missing {
+                byte_offset: frame.offset,
+                sample: Some(sample),
+                samples,
+                filled: false,
+                unfilled: None,
+                basis,
+            };
+            self.missing.push(fill::settled(missing, asked));
+        }
+    }
+
     /// The syncframes of the programme, those concealed among them.
     fn syncframes(&self) -> u64 {
         self.independent + self.dependent + self.crc_concealed + self.headers_lost
+    }
+
+    /// How long the samples of the programme last, in seconds: each at the
+    /// sampling frequency it was coded at, which for a stream that keeps one
+    /// is that of its first frame, `header`.
+    fn duration(&self, header: &FrameHeader) -> f64 {
+        let (seconds, samples) = self.rates.before;
+        let rate = self.rates.now.unwrap_or(header.sample_rate);
+        seconds + (self.samples - samples) as f64 / f64::from(rate)
     }
 
     /// The findings of the pass by rule.
@@ -3314,7 +3854,7 @@ impl ProgramSeen {
 
 /// Each rule of the catalog with the counter it is counted under, as the
 /// pass counted it.
-fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 59] {
+fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 64] {
     let e = &p.emdf;
     let subs = |of: fn(&SubStats) -> u64| p.subs.values().map(of).sum::<u64>();
     // a breach of the independent substream and of the dependent ones
@@ -3337,6 +3877,7 @@ fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 59] {
         (RuleId::ProgramLocation, p.program.location_errors),
         (RuleId::ProgramOverCapacity, p.program.over_capacity),
         (RuleId::ProgramLayoutChange, p.program.layout_changes),
+        (RuleId::ProgramRateChange, p.rates.changes),
         (
             RuleId::ProgramDuplicateFrame,
             p.program.duplicate_substream_frames,
@@ -3377,6 +3918,10 @@ fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 59] {
         (RuleId::EmdfProtectionTruncated, e.protection_truncated),
         (RuleId::JocSequenceRestart, e.joc_seq_restarts),
         (RuleId::JocSequenceGap, e.joc_seq_gaps),
+        (RuleId::JocMissingPayload, e.joc_missing),
+        (RuleId::JocProgramChange, e.joc_changes),
+        (RuleId::JocUndeclared, e.joc_undeclared),
+        (RuleId::EmdfBrokenContainer, e.broken_containers),
         (
             RuleId::AudblkExponentReuse,
             broke(RuleId::AudblkExponentReuse),
@@ -3445,11 +3990,51 @@ fn disagreement(p: &Pass, sync_errors: u64, skipped: u64) -> Option<String> {
 fn account(
     p: &mut Pass,
     frame: &ProgramFrame,
-    on_pcm: &mut impl FnMut(&ProgramFrame) -> Result<()>,
+    on_pcm: &mut impl FnMut(&Group<'_>) -> Result<()>,
     diag: &mut Diag,
 ) -> Result<()> {
     let index = frame.index;
     let d = frame.core();
+    let group = Group {
+        frame,
+        rate_before: p.rates.left.take(),
+        ended: Cell::new(false),
+    };
+    if let Some(stop) = RateStop::at(&group).filter(|_| !p.follows) {
+        p.rates.changes += 1;
+        let problem = format!(
+            "the sampling frequency changed from {} Hz to {} Hz",
+            stop.from, stop.to
+        );
+        for first in [&mut p.first_fault, &mut p.first_error] {
+            first.get_or_insert_with(|| format!("frame {index}: {problem}"));
+        }
+        let at = Location::byte(frame.offset);
+        diag.add(RuleId::ProgramRateChange, at, 1, || problem);
+    }
+    if let Some(core) = &mut p.core {
+        let channels = &frame.parts[0].locations;
+        if core.is_empty() {
+            core.clone_from(channels);
+            p.layout.get_or_insert_with(|| frame.layout.clone());
+        }
+        if core != channels {
+            p.program.layout_changes += 1;
+            let names = |of: &[ChannelLoc]| of.iter().map(|c| c.name()).collect::<Vec<_>>();
+            let problem = format!(
+                "group {index}: the core changed from {:?} to {:?}",
+                names(core),
+                names(channels)
+            );
+            for first in [&mut p.first_fault, &mut p.first_error] {
+                first.get_or_insert_with(|| problem.clone());
+            }
+            let at = Location::byte(frame.offset);
+            diag.add(RuleId::ProgramLayoutChange, at, 1, || {
+                "the channels of the core are not the channels it began with".to_string()
+            });
+        }
+    }
     p.frames += 1;
     p.samples += frame.leading_silence;
     p.crc_concealed_delivered += frame
@@ -3476,9 +4061,15 @@ fn account(
         if !d.crc_ok && !d.header_lost {
             crc_failure(p, index, diag);
         }
+        // the objects of a dependent substream that is whole go on beside it
+        if !frame.metadata_part().decoded.concealed {
+            scan_metadata(p, frame, index, diag);
+        }
         p.heard += u64::from(d.pcm.first().is_some_and(|channel| !channel.is_empty()));
         p.samples += d.header.samples() as u64;
-        return on_pcm(frame);
+        on_pcm(&group)?;
+        p.ended |= group.ended.get();
+        return Ok(());
     }
     if p.first.is_none() {
         p.first = Some((d.header.clone(), d.bsi.clone()));
@@ -3523,39 +4114,7 @@ fn account(
     if !d.crc_ok {
         crc_failure(p, index, diag);
     }
-    // TS 103 420 clause 8.2: with dependent substreams present the EMDF
-    // container carrying OAMD and JOC is in the last dependent substream. With
-    // none, `metadata_part` is the independent substream and this is exactly
-    // what it was before.
-    // TS 103 420 clause 8.3.1: the addbsi extension is in the same substream
-    // as the container. It is read before the scan, because a frame that
-    // carries no skip field at all is a lost container exactly where the
-    // substream declares one.
-    let carrier = &frame.metadata_part().decoded;
-    let extension = carrier.bsi.joc_extension();
-    if !carrier.crc_concealed && !frame.unresolved_crc {
-        p.emdf.scan_frame(
-            index,
-            &carrier.skip_fields,
-            matches!(extension, Some((true, _))),
-            diag,
-        );
-        if p.metadata_bsi.is_none() {
-            p.metadata_bsi = Some(carrier.bsi.clone());
-        }
-    }
-    if let Some((true, complexity)) = extension
-        && let Some(total) = p.emdf.oamd_total
-        && let Some(problem) = complexity_problem(complexity, total)
-    {
-        p.complexity_mismatches += 1;
-        diag.add(RuleId::BsiComplexityIndex, frame_at(index), 1, || {
-            problem.clone()
-        });
-        if p.first_error.is_none() {
-            p.first_error = Some(format!("frame {index}: {problem}"));
-        }
-    }
+    scan_metadata(p, frame, index, diag);
     if frame.parts.len() > 1 {
         p.emdf.containers_in_independent += count_containers(&d.skip_fields);
     }
@@ -3592,7 +4151,44 @@ fn account(
         }
     }
     p.samples += d.header.samples() as u64;
-    on_pcm(frame)
+    on_pcm(&group)?;
+    p.ended |= group.ended.get();
+    Ok(())
+}
+
+/// Follows the metadata and the JOC payload of a frame group.
+fn scan_metadata(p: &mut Pass, frame: &ProgramFrame, index: u64, diag: &mut Diag) {
+    // TS 103 420 clause 8.2: with dependent substreams present the EMDF
+    // container carrying OAMD and JOC is in the last dependent substream. With
+    // none, `metadata_part` is the independent substream and this is exactly
+    // what it was before.
+    // TS 103 420 clause 8.3.1: the addbsi extension is in the same substream
+    // as the container. It is read before the scan, because a frame that
+    // carries no skip field at all is a lost container exactly where the
+    // substream declares one.
+    let carrier = &frame.metadata_part().decoded;
+    let extension = carrier.bsi.joc_extension();
+    if !carrier.crc_concealed && !frame.unresolved_crc {
+        p.emdf
+            .scan_frame(index, &carrier.skip_fields, JocSeen::of(frame), diag);
+        if p.metadata_bsi.is_none() {
+            p.metadata_bsi = Some(carrier.bsi.clone());
+        }
+    }
+    // of this frame: one without the metadata has nothing to be held to
+    let total = p.emdf.oamd_total.take();
+    if let Some((true, complexity)) = extension
+        && let Some(total) = total
+        && let Some(problem) = complexity_problem(complexity, total)
+    {
+        p.complexity_mismatches += 1;
+        diag.add(RuleId::BsiComplexityIndex, frame_at(index), 1, || {
+            problem.clone()
+        });
+        if p.first_error.is_none() {
+            p.first_error = Some(format!("frame {index}: {problem}"));
+        }
+    }
 }
 
 /// Counts and files a frame of the independent substream whose checksum
@@ -3675,6 +4271,10 @@ fn is_clean(p: &Pass, sync_errors: u64, skipped: u64) -> bool {
         && p.emdf.joc_errors == 0
         && p.emdf.joc_reserved_ext == 0
         && p.emdf.joc_size_mismatch == 0
+        && p.emdf.joc_missing == 0
+        && p.emdf.joc_changes == 0
+        && p.emdf.joc_undeclared == 0
+        && p.emdf.broken_containers == 0
         && p.emdf.missing_containers() == 0
         && p.emdf.protection_truncated == 0
         && p.emdf.payload_config_violations == 0
@@ -3688,6 +4288,7 @@ fn is_clean(p: &Pass, sync_errors: u64, skipped: u64) -> bool {
         // that did decode looked like. A second programme is legal and is not
         // counted here.
         && p.program.is_clean()
+        && p.rates.changes == 0
         && p.subs
             .values()
             .all(|s| s.decode_errors == 0 && s.crc_failures == 0 && s.tail_overruns == 0)
@@ -3763,6 +4364,8 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
         p.emdf.joc_size_mismatch,
         "JOC payloads whose declared size was wrong",
     );
+    f.note(p.emdf.joc_missing, JOC_MISSING);
+    f.note(p.emdf.broken_containers, BROKEN_CONTAINERS);
     f.note(
         p.emdf.missing_containers(),
         "frames whose skip fields held no EMDF container that opens",
@@ -3792,6 +4395,7 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
         p.program.layout_changes,
         "mid-stream channel layout changes",
     );
+    f.note(p.rates.changes, "mid-stream sampling frequency changes");
     f.note(
         p.program.duplicate_substream_frames,
         "substream frames repeated within one group",
@@ -3821,6 +4425,8 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
     );
     f.note(p.headers_lost, HEADERS_LOST);
     f.first_problem(p.first_fault.as_deref());
+    f.note(p.missing.filled(), "gaps filled with silence");
+    p.missing.tell(&mut f);
     f
 }
 
@@ -3839,7 +4445,7 @@ fn pass_json(
         || Decoder::channel_names(h),
         oadec_eac3::ProgramLayout::names,
     );
-    let duration = p.samples as f64 / f64::from(h.sample_rate);
+    let duration = p.duration(h);
     // TS 103 420 clause 8.3.1: the extension is in the substream that carries
     // the container, which is not the independent one when a dependent follows
     let meta = p.metadata_bsi.as_ref().unwrap_or(bsi);
@@ -3987,6 +4593,8 @@ fn pass_json(
                 .sum::<u64>(),
         })),
         "first_error": p.first_error.as_ref().or(e.first_error.as_ref()),
+        "missing": p.missing.to_json(),
+        "missing_count": p.missing.count(),
         "seconds": elapsed,
     });
     let mut report = report;
@@ -4062,6 +4670,7 @@ pub(crate) fn report_concealment(
     lossy: bool,
     err: &mut dyn Write,
 ) -> io::Result<crate::integrity::Verdict> {
+    crate::missing::print(f.missing(), f.missing_count(), err)?;
     if lossy {
         writeln!(
             err,
@@ -4095,10 +4704,10 @@ pub(crate) fn report_concealment(
 fn print_pass(
     name: &str,
     p: &Pass,
+    dropped_delay: u64,
     sync_errors: u64,
     skipped: u64,
     elapsed: f64,
-    json: bool,
     fail_on: Severity,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -4109,24 +4718,18 @@ fn print_pass(
                 err,
                 "{name}: {} E-AC-3 syncframes concealed after CRC failure; {} samples written",
                 p.crc_concealed + p.headers_lost,
-                p.samples
+                p.samples - dropped_delay
             )?;
         } else {
             writeln!(err, "{}", no_frames(name))?;
         }
         return Ok(());
     };
-    if json {
-        if let Some(report) = pass_json(name, p, sync_errors, skipped, elapsed, fail_on) {
-            writeln!(out, "{report}")?;
-        }
-        return Ok(());
-    }
     let names = p.layout.as_ref().map_or_else(
         || Decoder::channel_names(h),
         oadec_eac3::ProgramLayout::names,
     );
-    let duration = p.samples as f64 / f64::from(h.sample_rate);
+    let duration = p.duration(h);
     // TS 103 420 clause 8.3.1: the extension is in the substream that carries
     // the container, which is not the independent one when a dependent follows
     let meta = p.metadata_bsi.as_ref().unwrap_or(bsi);
@@ -4656,6 +5259,15 @@ pub struct Report {
     elapsed: f64,
     /// The threshold of the verdict.
     fail_on: Severity,
+    /// Where the output of a decode to a file ended because the sampling
+    /// frequency changed, and the samples written.
+    stopped: Option<(RateStop, u64)>,
+    /// Samples of the decoder's delay left out of the output, per channel.
+    pub(crate) dropped_delay: u64,
+    /// Samples a decode wrote, per channel.
+    pub(crate) written: u64,
+    /// How long the programme should be, in seconds, if `verify` was told.
+    expected_seconds: Option<f64>,
 }
 
 /// What `verify` may be told about the rules of an AC-3 family stream.
@@ -4678,6 +5290,9 @@ pub struct ReportOptions {
     /// (`verify --require-profile`; `disc.bd_secondary`, `profile.atsc`,
     /// `profile.cmaf`).
     pub require_profile: Profiles,
+    /// How long the programme should be, in seconds, by whatever it belongs
+    /// to; the report has the difference.
+    pub expected_seconds: Option<f64>,
 }
 
 impl Default for ReportOptions {
@@ -4689,6 +5304,7 @@ impl Default for ReportOptions {
             programme: None,
             require_bd: false,
             require_profile: Profiles::NONE,
+            expected_seconds: None,
         }
     }
 }
@@ -4808,6 +5424,7 @@ fn report_of(
         // every command that reports one.
         return Err(crate::info::no_stream_named(name));
     }
+    programme_carried(&p, options.programme)?;
     if options.require_bd {
         p.disc.require(&mut p.diag);
     }
@@ -4822,6 +5439,10 @@ fn report_of(
         skipped,
         elapsed: started.elapsed().as_secs_f64(),
         fail_on: options.fail_on,
+        stopped: None,
+        dropped_delay: 0,
+        written: 0,
+        expected_seconds: options.expected_seconds,
     })
 }
 
@@ -4948,6 +5569,10 @@ impl Report {
             // a decode is given no threshold: the report of its pass has the
             // one `verify` has when it is given none
             fail_on: Severity::Error,
+            stopped: None,
+            dropped_delay: 0,
+            written: 0,
+            expected_seconds: None,
         })
     }
 
@@ -4969,14 +5594,27 @@ impl Report {
     /// stream decoded.
     #[must_use]
     pub fn json(&self) -> Option<Value> {
-        pass_json(
+        let mut json = pass_json(
             &self.name,
             &self.pass,
             self.sync_errors,
             self.skipped,
             self.elapsed,
             self.fail_on,
-        )
+        )?;
+        if let Some((seconds, short)) = self.expected_seconds.zip(self.short_of_expected()) {
+            json["expected_length"] = json!({ "seconds": seconds, "short_by_samples": short });
+        }
+        Some(json)
+    }
+
+    /// The samples the programme is shorter than it was expected to be, which
+    /// are below zero where it is longer.
+    fn short_of_expected(&self) -> Option<i64> {
+        let (header, _) = self.pass.first.as_ref()?;
+        let rate = self.pass.rates.now.unwrap_or(header.sample_rate);
+        let short = self.expected_seconds? - self.pass.duration(header);
+        Some((short * f64::from(rate)).round() as i64)
     }
 
     /// Writes the report to `out`, as JSON or as text; a stream without a
@@ -4985,13 +5623,26 @@ impl Report {
     /// # Errors
     /// What writing gives.
     pub fn print(&self, json: bool, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<()> {
+        if let Some((stop, written)) = self.stopped {
+            stop.print(written, err)?;
+        }
+        if self.dropped_delay > 0 && !json {
+            writeln!(
+                err,
+                "decoder delay: {} samples left out of the output",
+                self.dropped_delay
+            )?;
+        }
+        if json && let Some(report) = self.json() {
+            return writeln!(out, "{report}");
+        }
         print_pass(
             &self.name,
             &self.pass,
+            self.dropped_delay,
             self.sync_errors,
             self.skipped,
             self.elapsed,
-            json,
             self.fail_on,
             out,
             err,
@@ -5003,6 +5654,13 @@ impl Report {
     #[must_use]
     pub fn findings(&self) -> Findings {
         findings(&self.pass, self.sync_errors, self.skipped)
+    }
+
+    /// The samples of the decoder's delay left out of the output, per
+    /// channel; 0 where none were.
+    #[must_use]
+    pub const fn dropped_delay(&self) -> u64 {
+        self.dropped_delay
     }
 
     pub(crate) fn crc_concealed_syncframes(&self) -> u64 {
@@ -5021,8 +5679,22 @@ impl Report {
         decorrelation_json(&self.pass)
     }
 
-    /// Prints the line that closes the text of `verify`.
+    /// Prints where frames are missing, and the line that closes the text of
+    /// `verify`.
     pub fn print_verdict(&self, out: &mut dyn Write) -> io::Result<()> {
+        self.pass.missing.print(out)?;
+        if let Some((seconds, short)) = self.expected_seconds.zip(self.short_of_expected()) {
+            let than = match short {
+                0 => "as long as the stream".to_string(),
+                1.. => format!("{short} samples more than the stream has"),
+                _ => format!("{} samples fewer than the stream has", -short),
+            };
+            writeln!(
+                out,
+                "Expected:          {}, {than}",
+                format_duration(seconds)
+            )?;
+        }
         writeln!(
             out,
             "Result:            {}",
@@ -5089,6 +5761,9 @@ fn check_pass(source: &Source, go_on: &dyn Fn() -> bool) -> Result<(Pass, u64, u
 pub struct DecodeOptions {
     pub format: Format,
     pub order: Order,
+    /// Leave out the samples of the decoder's delay
+    /// ([`crate::api::PcmOptions::drop_decoder_delay`]).
+    pub drop_decoder_delay: bool,
     pub dither: bool,
     pub tpnp: bool,
     pub ecpl_full: bool,
@@ -5105,6 +5780,9 @@ pub struct DecodeOptions {
     pub aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
     /// What to do with E-AC-3 frames that fail their checksum.
     pub on_crc_error: Option<oadec_eac3::OnCrcError>,
+    /// Write silence where the JOC sequence counter shows how many frame
+    /// groups are missing (`docs/truehd.md`, *Filling what is missing*).
+    pub fill_missing: bool,
     /// The sample format written (`--sample-format`); `None` for the 32-bit
     /// floats the decode makes.
     pub sample_format: Option<crate::decode::WavSample>,
@@ -5165,9 +5843,11 @@ pub fn decode(
         crate::decode::diagnose_clipping(watcher, file.clipping(), 0, None);
     }
     let findings = report.findings();
+    source.record().found(None, &findings);
+    source.record().dropped_delay(None, report.dropped_delay);
     if report.conceals() {
         Ok(
-            report_concealment(&findings, report.pass.samples > 0, false, err)?
+            report_concealment(&findings, report.written > 0, false, err)?
                 == crate::integrity::Verdict::Clean,
         )
     } else {
@@ -5183,6 +5863,50 @@ fn program_config(opts: &DecodeOptions) -> ProgramConfig {
         decorrelation: decorrelation(opts.decorrelate),
         aht_coupling_fill: opts.aht_coupling_fill,
         ..programme(opts.programme)
+    }
+}
+
+/// The samples of the decoder's delay at the start of an output, per channel:
+/// the first block of a decoder that has decoded nothing yet, half a window
+/// over silence, whatever the sampling frequency.
+const DECODER_DELAY: u64 = 256;
+
+/// Leaves the decoder's delay out of an output, where that is asked for.
+#[derive(Debug)]
+pub(crate) struct Delay {
+    drops: bool,
+    /// Samples still to be left out.
+    left: u64,
+    /// Samples left out so far.
+    pub(crate) dropped: u64,
+}
+
+impl Delay {
+    /// The delay of a decoder that begins.
+    pub(crate) const fn new(drops: bool) -> Self {
+        Self {
+            drops,
+            left: if drops { DECODER_DELAY } else { 0 },
+            dropped: 0,
+        }
+    }
+
+    /// The decoder begins anew, and the output with it.
+    pub(crate) const fn restart(&mut self) {
+        self.left = Self::new(self.drops).left;
+    }
+
+    /// The samples still to be left out.
+    pub(crate) const fn left(&self) -> u64 {
+        self.left
+    }
+
+    /// What is left out of the next `samples` samples.
+    pub(crate) fn take(&mut self, samples: u64) -> u64 {
+        let cut = self.left.min(samples);
+        self.left -= cut;
+        self.dropped += cut;
+        cut
     }
 }
 
@@ -5204,8 +5928,10 @@ pub fn decode_into(
     let mut silence: Vec<f32> = Vec::new();
     // the bytes of a frame, in a buffer every frame of the delivery uses
     let mut bytes: Vec<u8> = Vec::new();
-    let (p, sync_errors, skipped) = pass(
-        source,
+    let mut written = 0;
+    let mut delay = Delay::new(opts.drop_decoder_delay);
+    let mut stopped = None;
+    let walk = Walk::new(
         Options {
             dither: opts.dither,
             tpnp: opts.tpnp,
@@ -5215,51 +5941,76 @@ pub fn decode_into(
         },
         program_config(opts),
         opts.on_crc_error.unwrap_or_default(),
-        |frame| {
-            let (chans, pcm) = output_channels(frame, opts.core_only);
-            if !header_written {
-                order = output_order(&chans, opts.order);
-                let ordered: Vec<ChannelLoc> = order.iter().map(|&i| chans[i]).collect();
-                let (mask, warning) = channel_mask(&ordered);
-                let warning =
-                    mask_warning(&ordered, warning, sink.splits(), sink.states_the_channels());
-                if let Some(warning) = warning {
-                    writeln!(remarks, "{warning}")?;
-                }
-                let names: Vec<String> = ordered.iter().map(|c| c.name().to_string()).collect();
-                let masks: Vec<u32> = ordered.iter().map(|c| c.wave_mask()).collect();
-                sink.channel_names(&names, &masks);
-                // the WAVE header waits for the first frame, which says what
-                // the file holds
-                sink.begin(crate::decode::WavSpec {
-                    channels: chans.len() as u16,
-                    rate: frame.core().header.sample_rate,
-                    mask,
-                    sample: crate::decode::WavSample::Float32,
-                })?;
-                opened.clone_from(&chans);
-                header_written = true;
+        Diag::DEFAULT_MAX_PER_RULE,
+    )
+    .core_only(opts.core_only)
+    .fill_missing(opts.fill_missing);
+    let (p, sync_errors, skipped) = walk_over(source, walk, &|_| true, |frame| {
+        // a file has one sampling frequency
+        if stopped.is_none() {
+            stopped = RateStop::at(frame).map(|stop| (stop, written));
+        }
+        if stopped.is_some() {
+            frame.end_output();
+            return Ok(());
+        }
+        let (chans, pcm) = output_channels(frame, opts.core_only);
+        if !header_written {
+            order = output_order(&chans, opts.order);
+            let ordered: Vec<ChannelLoc> = order.iter().map(|&i| chans[i]).collect();
+            let (mask, warning) = channel_mask(&ordered);
+            let warning =
+                mask_warning(&ordered, warning, sink.splits(), sink.states_the_channels());
+            if let Some(warning) = warning {
+                writeln!(remarks, "{warning}")?;
             }
-            if chans != opened && silence.len() < frame.samples() {
-                silence.resize(frame.samples(), 0.0);
-            }
-            let pcm = fit_channels(&opened, &chans, pcm, &silence);
-            interleave(&mut bytes, &pcm, &order, frame.samples());
-            pcm_silence(frame.leading_silence, opened.len(), |chunk| {
-                sink.write(chunk)
+            let names: Vec<String> = ordered.iter().map(|c| c.name().to_string()).collect();
+            let masks: Vec<u32> = ordered.iter().map(|c| c.wave_mask()).collect();
+            sink.channel_names(&names, &masks);
+            // the WAVE header waits for the first frame, which says what
+            // the file holds
+            sink.begin(crate::decode::WavSpec {
+                channels: chans.len() as u16,
+                rate: frame.core().header.sample_rate,
+                mask,
+                sample: crate::decode::WavSample::Float32,
             })?;
-            sink.write(&bytes)?;
-            Ok(())
-        },
-    )?;
+            opened.clone_from(&chans);
+            header_written = true;
+        }
+        if chans != opened && silence.len() < frame.samples() {
+            silence.resize(frame.samples(), 0.0);
+        }
+        let pcm = fit_channels(&opened, &chans, pcm, &silence);
+        interleave(&mut bytes, &pcm, &order, frame.samples());
+        // the delay is over before the first place that is filled
+        let mut silent = frame.leading_silence - delay.take(frame.leading_silence);
+        if let Some((tail, samples)) = tail(frame, opts.core_only, &opened, &order) {
+            sink.write(&tail)?;
+            silent -= samples;
+            written += samples;
+        }
+        pcm_silence(silent, opened.len(), |chunk| sink.write(chunk))?;
+        let cut = delay.take(frame.samples() as u64);
+        if cut == frame.samples() as u64 {
+            sink.left_out();
+        }
+        sink.write(&bytes[cut as usize * opened.len() * size_of::<f32>()..])?;
+        written += silent + frame.samples() as u64 - cut;
+        Ok(())
+    })?;
     if p.syncframes() == 0 {
         // No whole syncframe: nothing to deliver and nothing to judge, which is
         // an unusable input (exit 2) and not a faulty run, as in a TrueHD decode.
         sink.nothing();
         return Err(crate::info::no_stream(source));
     }
+    programme_carried(&p, opts.programme)?;
     if !header_written {
         sink.nothing();
+    }
+    if stopped.is_some() {
+        sink.ends_early(crate::output::Cut::Layout);
     }
     // a WAVE file an error drops on the way here closes itself
     sink.finish()?;
@@ -5272,6 +6023,10 @@ pub fn decode_into(
         // a decode is given no threshold: the report of its pass has the
         // one `verify` has when it is given none
         fail_on: Severity::Error,
+        stopped,
+        dropped_delay: delay.dropped,
+        written,
+        expected_seconds: None,
     })
 }
 
@@ -5407,6 +6162,9 @@ pub fn blocks(
     Ok(())
 }
 
+/// The largest deviation of a block of which no sample was compared.
+const NOTHING: (f64, usize) = (-1.0, 0);
+
 #[derive(Debug, Clone, Default)]
 struct ChannelStats {
     samples: u64,
@@ -5419,6 +6177,48 @@ struct ChannelStats {
     over_1e4: u64,
     over_1e3: u64,
     over_1e2: u64,
+}
+
+/// The samples of one side of a comparison that are not finite: how many, and
+/// the first, by its sample and the name of its channel.
+#[derive(Debug, Clone, Copy, Default)]
+struct NotFinite<'a> {
+    count: u64,
+    first: Option<(u64, &'a str)>,
+}
+
+/// Counts a pair of samples, ours and the reference's, of which either is not
+/// finite: no difference or SNR says anything of one.
+#[cold]
+fn not_finite<'a>(found: &mut [NotFinite<'a>; 2], pair: [f64; 2], at: u64, name: &'a str) {
+    for (sample, side) in pair.into_iter().zip(found) {
+        if !sample.is_finite() {
+            side.count += 1;
+            side.first.get_or_insert((at, name));
+        }
+    }
+}
+
+/// What a comparison that matches is called, `None` for one that differs.
+///
+/// Decoders differ by their dither sequences (clause 6.3.4), so equality is
+/// judged on the SNR: 30 dB on every channel is far above any structural
+/// decoding error and within the range two conforming decoders show.
+fn matched(
+    equal_length: bool,
+    found: &[NotFinite; 2],
+    worst: f64,
+    worst_snr: f64,
+) -> Option<&'static str> {
+    if !equal_length || found.iter().any(|side| side.count > 0) {
+        None
+    } else if worst <= 1e-4 {
+        Some("MATCH (within 1e-4)")
+    } else if worst_snr >= 30.0 {
+        Some("MATCH (dither-level differences only, SNR at least 30 dB on every channel)")
+    } else {
+        None
+    }
 }
 
 /// `oadec compare` for AC-3 family streams against a 32-bit float
@@ -5434,6 +6234,10 @@ pub fn compare(
     let file = File::open(reference).with_context(|| format!("opening {}", reference.display()))?;
     let mut reader = BufReader::with_capacity(4 << 20, file);
     if opts.skip > 0 {
+        // a seek past the end is no error of its own
+        if reader.get_ref().metadata()?.len() < opts.skip {
+            bail!("reference shorter than the {} bytes to skip", opts.skip);
+        }
         reader.seek(SeekFrom::Start(opts.skip))?;
     }
     let mut order: Vec<usize> = Vec::new();
@@ -5444,12 +6248,18 @@ pub fn compare(
     let mut ref_exhausted = false;
     let mut ours_samples: u64 = 0;
     let mut ref_samples: u64 = 0;
+    // bytes read of the reference that make no whole sample of every channel
+    let mut cut: u64 = 0;
+    let mut unfit = [NotFinite::default(); 2];
     let mut reported = 0usize;
     let mut rbuf: Vec<u8> = Vec::new();
     let mut frame_index: u64 = 0;
     let mut worst_list: Vec<(f64, u64, usize, usize)> = Vec::new();
-    let (p, sync_errors, skipped) = pass(
-        source,
+    // where the sampling frequency changed first, the samples before it, and
+    // how often it did
+    let mut rate_change: Option<(RateStop, u64)> = None;
+    let mut rate_changes = 0u64;
+    let walk = Walk::new(
         Options {
             dither: opts.dither,
             tpnp: opts.tpnp,
@@ -5459,64 +6269,77 @@ pub fn compare(
         },
         programme(opts.programme),
         oadec_eac3::OnCrcError::Decode,
-        |frame| {
-            let (chans, pcm) = output_channels(frame, opts.core_only);
-            if order.is_empty() {
-                names = chans.iter().map(|c| c.name()).collect();
-                order = output_order(&chans, opts.order);
-                stats = vec![ChannelStats::default(); order.len()];
-                opened.clone_from(&chans);
+        Diag::DEFAULT_MAX_PER_RULE,
+    )
+    .core_only(opts.core_only);
+    let (p, sync_errors, skipped) = walk_over(source, walk, &|_| true, |frame| {
+        if let Some(stop) = RateStop::at(frame) {
+            rate_changes += 1;
+            rate_change.get_or_insert((stop, ours_samples));
+        }
+        let (chans, pcm) = output_channels(frame, opts.core_only);
+        if order.is_empty() {
+            names = chans.iter().map(|c| c.name()).collect();
+            order = output_order(&chans, opts.order);
+            stats = vec![ChannelStats::default(); order.len()];
+            opened.clone_from(&chans);
+        }
+        let n = frame.samples();
+        if chans != opened && silence.len() < n {
+            silence.resize(n, 0.0);
+        }
+        let pcm = fit_channels(&opened, &chans, pcm, &silence);
+        ours_samples += n as u64;
+        if ref_exhausted {
+            return Ok(());
+        }
+        let need = n * order.len() * 4;
+        rbuf.resize(need, 0);
+        let mut got = 0;
+        while got < need {
+            let k = reader.read(&mut rbuf[got..])?;
+            if k == 0 {
+                ref_exhausted = true;
+                break;
             }
-            let n = frame.samples();
-            if chans != opened && silence.len() < n {
-                silence.resize(n, 0.0);
-            }
-            let pcm = fit_channels(&opened, &chans, pcm, &silence);
-            ours_samples += n as u64;
-            if ref_exhausted {
-                return Ok(());
-            }
-            let need = n * order.len() * 4;
-            rbuf.resize(need, 0);
-            let mut got = 0;
-            while got < need {
-                let k = reader.read(&mut rbuf[got..])?;
-                if k == 0 {
-                    ref_exhausted = true;
-                    break;
+            got += k;
+        }
+        let frames_avail = got / (order.len() * 4);
+        ref_samples += frames_avail as u64;
+        let before = ours_samples - n as u64;
+        cut = (got - frames_avail * order.len() * 4) as u64;
+        let mut block_worst: Vec<(f64, usize)> = vec![NOTHING; frames_avail.div_ceil(256)];
+        for i in 0..frames_avail {
+            for (k, &ch) in order.iter().enumerate() {
+                let o = (i * order.len() + k) * 4;
+                let r = f64::from(f32::from_le_bytes([
+                    rbuf[o],
+                    rbuf[o + 1],
+                    rbuf[o + 2],
+                    rbuf[o + 3],
+                ]));
+                let v = f64::from(pcm[ch][i]);
+                let diff = (v - r).abs();
+                // finite for any two samples that are: 32 bits widened to 64
+                if !diff.is_finite() {
+                    not_finite(&mut unfit, [v, r], before + i as u64, names[ch]);
+                    continue;
                 }
-                got += k;
-            }
-            let frames_avail = got / (order.len() * 4);
-            ref_samples += frames_avail as u64;
-            let mut block_worst: Vec<(f64, usize)> = vec![(0.0, 0); frames_avail.div_ceil(256)];
-            for i in 0..frames_avail {
-                for (k, &ch) in order.iter().enumerate() {
-                    let o = (i * order.len() + k) * 4;
-                    let r = f64::from(f32::from_le_bytes([
-                        rbuf[o],
-                        rbuf[o + 1],
-                        rbuf[o + 2],
-                        rbuf[o + 3],
-                    ]));
-                    let v = f64::from(pcm[ch][i]);
-                    let s = &mut stats[k];
-                    let diff = (v - r).abs();
-                    if diff > block_worst[i / 256].0 {
-                        block_worst[i / 256] = (diff, ch);
-                    }
-                    s.samples += 1;
-                    s.max_abs = s.max_abs.max(diff);
-                    s.sum_sq_diff += diff * diff;
-                    s.sum_sq_ref += r * r;
-                    s.sum_sq_ours += v * v;
-                    s.sum_ref_ours += r * v;
-                    if diff > 1e-6 {
-                        s.over_1e6 += 1;
-                    }
-                    if diff > 1e-4 {
-                        s.over_1e4 += 1;
-                    }
+                let s = &mut stats[k];
+                if diff > block_worst[i / 256].0 {
+                    block_worst[i / 256] = (diff, ch);
+                }
+                s.samples += 1;
+                s.max_abs = s.max_abs.max(diff);
+                s.sum_sq_diff += diff * diff;
+                s.sum_sq_ref += r * r;
+                s.sum_sq_ours += v * v;
+                s.sum_ref_ours += r * v;
+                // most samples of a match are below the first of these
+                if diff > 1e-6 {
+                    s.over_1e6 += 1;
+                    s.over_1e4 += u64::from(diff > 1e-4);
+                    s.over_1e2 += u64::from(diff > 1e-2);
                     if diff > 1e-3 {
                         s.over_1e3 += 1;
                         if reported < opts.report {
@@ -5524,25 +6347,22 @@ pub fn compare(
                             writeln!(
                                 err,
                                 "mismatch: sample {} channel {}: ours {v:.7} reference {r:.7}",
-                                ours_samples - n as u64 + i as u64,
+                                before + i as u64,
                                 names[ch]
                             )?;
                         }
                     }
-                    if diff > 1e-2 {
-                        s.over_1e2 += 1;
-                    }
                 }
             }
-            if opts.worst > 0 {
-                for (b, &(d, ch)) in block_worst.iter().enumerate() {
-                    worst_list.push((d, frame_index, b, ch));
-                }
+        }
+        if opts.worst > 0 {
+            for (b, &(d, ch)) in block_worst.iter().enumerate() {
+                worst_list.push((d, frame_index, b, ch));
             }
-            frame_index += 1;
-            Ok(())
-        },
-    )?;
+        }
+        frame_index += 1;
+        Ok(())
+    })?;
     if p.independent + p.dependent == 0 {
         // Nothing framed: the file is not a stream to judge but an unsupported
         // input, exit 2, as it is for every command that reports one.
@@ -5550,6 +6370,7 @@ pub fn compare(
     }
     let elapsed = started.elapsed().as_secs_f64();
     if opts.worst > 0 {
+        worst_list.retain(|block| block.0 >= 0.0);
         worst_list.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         writeln!(out, "Worst blocks:")?;
         for (d, f, b, ch) in worst_list.iter().take(opts.worst) {
@@ -5563,10 +6384,10 @@ pub fn compare(
     print_pass(
         source.name(),
         &p,
+        0,
         sync_errors,
         skipped,
         elapsed,
-        false,
         Severity::Error,
         out,
         err,
@@ -5582,18 +6403,53 @@ pub fn compare(
         }
         extra += k as u64;
     }
-    let ref_total = ref_samples + extra / (order.len().max(1) as u64 * 4);
-    writeln!(
-        out,
-        "Lengths:           ours {} samples, reference {} samples{}",
-        ours_samples,
-        ref_total,
-        if ours_samples == ref_total {
-            " (equal)"
-        } else {
-            " (DIFFER)"
+    let row = order.len().max(1) as u64 * 4;
+    let ref_total = ref_samples + (cut + extra) / row;
+    let odd = (cut + extra) % row;
+    let equal_length = ours_samples == ref_total && ours_samples > 0 && odd == 0;
+    if ours_samples == 0 {
+        // no channels, then, to divide the reference by
+        writeln!(
+            out,
+            "Lengths:           no sample decoded, reference {} bytes",
+            cut + extra
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Lengths:           ours {} samples, reference {} samples{}",
+            ours_samples,
+            ref_total,
+            if equal_length {
+                " (equal)"
+            } else {
+                " (DIFFER)"
+            }
+        )?;
+    }
+    if odd > 0 && ours_samples > 0 {
+        writeln!(
+            out,
+            "Left over:         {odd} bytes of the reference from byte {}: no whole sample of {} channels",
+            opts.skip + ref_total * row,
+            order.len()
+        )?;
+    }
+    for (whose, NotFinite { count, first }) in ["ours", "reference"].into_iter().zip(unfit) {
+        if let Some((at, name)) = first {
+            writeln!(
+                out,
+                "Not finite:        {count} samples of {whose}, the first at sample {at} channel {name}"
+            )?;
         }
-    )?;
+    }
+    if let Some((stop, before)) = rate_change {
+        writeln!(
+            out,
+            "Rate changes:      {rate_changes}, the first at sample {before} (byte {}): from {} Hz to {} Hz",
+            stop.offset, stop.from, stop.to
+        )?;
+    }
     writeln!(
         out,
         "Channel   max|diff|   rms diff     SNR dB    gain   >1e-6    >1e-4    >1e-3    >1e-2"
@@ -5602,7 +6458,11 @@ pub fn compare(
     let mut worst_snr = f64::INFINITY;
     for (k, &ch) in order.iter().enumerate() {
         let s = &stats[k];
-        let n = s.samples.max(1) as f64;
+        if s.samples == 0 {
+            writeln!(out, "{:<8} no sample compared", names[ch])?;
+            continue;
+        }
+        let n = s.samples as f64;
         let rms = (s.sum_sq_diff / n).sqrt();
         let snr = if s.sum_sq_diff > 0.0 {
             10.0 * (s.sum_sq_ref / s.sum_sq_diff).log10()
@@ -5622,24 +6482,60 @@ pub fn compare(
             names[ch], s.max_abs, rms, snr, gain, s.over_1e6, s.over_1e4, s.over_1e3, s.over_1e2
         )?;
     }
-    // Decoders differ by their dither sequences (clause 6.3.4), so equality is
-    // judged on the SNR: 30 dB on every channel is far above any structural
-    // decoding error and within the range two conforming decoders show.
-    let equal_length = ours_samples == ref_total;
-    let close = worst <= 1e-4;
-    let dither_level = worst_snr >= 30.0;
+    let matched = matched(equal_length, &unfit, worst, worst_snr);
     writeln!(
         out,
         "Result:            {}",
-        if equal_length && close {
-            "MATCH (within 1e-4)"
-        } else if equal_length && dither_level {
-            "MATCH (dither-level differences only, SNR at least 30 dB on every channel)"
-        } else {
-            "DIFFERENT"
+        match matched {
+            // the reference says no rate, and what it holds has one
+            Some(_) if rate_change.is_some() =>
+                "DIFFERENT (the samples agree, and the sampling frequency changes among them)",
+            Some(said) => said,
+            None => "DIFFERENT",
         }
     )?;
-    Ok(equal_length && (close || dither_level) && clean)
+    Ok(matched.is_some() && rate_change.is_none() && clean)
+}
+
+/// A comparison with a sample that is not finite on either side. A decode
+/// makes none, so that of ours is given to the count by hand.
+#[cfg(test)]
+mod r19_not_finite {
+    use super::*;
+
+    #[test]
+    fn a_sample_of_either_side_or_of_both_is_counted_and_never_matches() {
+        let none = [NotFinite::default(); 2];
+        assert_eq!(
+            matched(true, &none, 0.0, f64::INFINITY),
+            Some("MATCH (within 1e-4)")
+        );
+        assert_eq!(matched(false, &none, 0.0, f64::INFINITY), None);
+        for (pair, counts) in [
+            ([f64::NAN, 0.5], [2, 0]),
+            ([f64::INFINITY, 0.5], [2, 0]),
+            ([0.5, f64::NAN], [0, 2]),
+            ([f64::NAN, f64::NAN], [2, 2]),
+        ] {
+            let mut found = [NotFinite::default(); 2];
+            not_finite(&mut found, pair, 7, "C");
+            not_finite(&mut found, pair, 9, "R");
+            assert_eq!(found.map(|side| side.count), counts, "{pair:?}");
+            for side in found.iter().filter(|side| side.count > 0) {
+                assert_eq!(side.first, Some((7, "C")), "{pair:?}");
+            }
+            // neither where the rest is equal nor where it is dither
+            assert_eq!(matched(true, &found, 0.0, f64::INFINITY), None, "{pair:?}");
+            assert_eq!(matched(true, &found, 0.01, 40.0), None, "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn dither_matches_at_30_db_and_no_lower() {
+        let none = [NotFinite::default(); 2];
+        assert!(matched(true, &none, 0.01, 30.0).is_some_and(|said| said.contains("dither")));
+        assert_eq!(matched(true, &none, 0.01, 29.9), None);
+    }
 }
 
 #[cfg(test)]
@@ -6592,7 +7488,7 @@ mod tests {
     #[test]
     fn every_rule_is_held_to_its_counter() {
         type Raise = fn(&mut Pass);
-        let table: [(RuleId, Raise); 57] = [
+        let table: [(RuleId, Raise); 62] = [
             (RuleId::FrameDecode, |p| p.decode_errors += 1),
             (RuleId::FrameCrc, |p| p.crc_failures += 1),
             (RuleId::FrameTailOverrun, |p| p.tail_overruns += 1),
@@ -6619,6 +7515,7 @@ mod tests {
             (RuleId::ProgramLayoutChange, |p| {
                 p.program.layout_changes += 1
             }),
+            (RuleId::ProgramRateChange, |p| p.rates.changes += 1),
             (RuleId::ProgramDuplicateFrame, |p| {
                 p.program.duplicate_substream_frames += 1
             }),
@@ -6678,6 +7575,12 @@ mod tests {
             }),
             (RuleId::JocSequenceRestart, |p| p.emdf.joc_seq_restarts += 1),
             (RuleId::JocSequenceGap, |p| p.emdf.joc_seq_gaps += 1),
+            (RuleId::JocMissingPayload, |p| p.emdf.joc_missing += 1),
+            (RuleId::JocProgramChange, |p| p.emdf.joc_changes += 1),
+            (RuleId::JocUndeclared, |p| p.emdf.joc_undeclared += 1),
+            (RuleId::EmdfBrokenContainer, |p| {
+                p.emdf.broken_containers += 1
+            }),
             (RuleId::AudblkExponentReuse, |p| {
                 *p.breaches.entry(RuleId::AudblkExponentReuse).or_default() += 1
             }),
@@ -8705,16 +9608,26 @@ mod r7_core_only {
         fixture("oadec-eac3/tests/fixtures/eac3-20-coupled.ec3")
     }
 
+    /// A TrueHD track of a disc can begin with a frame of its AC-3 core, and
+    /// is no stream of that core.
+    #[test]
+    fn a_truehd_stream_behind_an_ac3_frame_is_not_of_the_ac3_family() {
+        let truehd = fixture("oadec-cli/tests/fixtures/authored-scene.mlp");
+        let head = [&surround()[..1792], &truehd[..32 << 10]].concat();
+        assert!(!is_eac3_head(&head));
+        assert!(is_eac3_head(&surround()[..32 << 10]));
+    }
+
     fn end_to_end(first: &[u8], then: &[u8]) -> Source {
         Source::memory("two fixtures", [first, then].concat())
     }
 
-    /// An E-AC-3 decode to a file whose write fails hands what it could
-    /// not take back over with its error (round 12, P5).
+    /// An E-AC-3 decode to a file whose write fails leaves the file that was
+    /// there, held by another program or not, and has nothing to say of it.
     #[cfg(windows)]
     #[test]
-    fn r12_p5_an_eac3_decode_hands_over_with_its_error_what_it_could_not_take_back() {
-        use crate::output::{held, not_taken_back, not_taken_back_line};
+    fn r19_p1_an_eac3_decode_that_cannot_be_written_leaves_the_file_that_was_there() {
+        use crate::output::{held, not_taken_back};
         let dir = std::env::temp_dir().join(format!("oadec-eac3-handed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -8724,6 +9637,7 @@ mod r7_core_only {
         );
         let out = dir.join(format!("h.{}.wav", crate::output::FAILS_TO_WRITE));
         let hold = held(&out);
+        std::fs::write(&out, b"old").unwrap();
         let opts = DecodeOptions {
             format: Format::Wav,
             ..options(false)
@@ -8736,12 +9650,9 @@ mod r7_core_only {
             &mut std::io::sink(),
         )
         .unwrap_err();
-        let lines = not_taken_back(&e);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].starts_with(&not_taken_back_line(&out)),
-            "{lines:?}"
-        );
+        assert_eq!(not_taken_back(&e), Vec::<String>::new());
+        assert_eq!(std::fs::read(&out).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         drop(hold);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -8750,6 +9661,7 @@ mod r7_core_only {
         DecodeOptions {
             format: Format::Pcm,
             order: Order::Interchange,
+            drop_decoder_delay: false,
             core_only,
             dither: false,
             tpnp: true,
@@ -8758,6 +9670,7 @@ mod r7_core_only {
             decorrelate: false,
             aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::None,
             on_crc_error: None,
+            fill_missing: false,
             sample_format: None,
             split_mono: false,
             bext: false,
@@ -8874,6 +9787,7 @@ mod r8_aht_coupling_fill {
         DecodeOptions {
             format: Format::Pcm,
             order: Order::Interchange,
+            drop_decoder_delay: false,
             core_only: false,
             dither: true,
             tpnp: true,
@@ -8882,6 +9796,7 @@ mod r8_aht_coupling_fill {
             decorrelate: false,
             aht_coupling_fill: fill,
             on_crc_error: None,
+            fill_missing: false,
             sample_format: None,
             split_mono: false,
             bext: false,

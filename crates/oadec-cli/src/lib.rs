@@ -31,6 +31,7 @@ mod files;
 mod joc_config;
 mod joc_offset;
 mod object_report;
+mod outcome;
 mod pipe;
 mod progress;
 mod render;
@@ -71,6 +72,20 @@ struct Cli {
     command: Command,
 }
 
+/// The longest length `--expected-seconds` takes, some 31 years.
+const MOST_SECONDS: f64 = 1e9;
+
+/// A length `--expected-seconds` takes.
+fn length_in_seconds(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        // -0 is 0
+        Ok(seconds) if (0.0..=MOST_SECONDS).contains(&seconds) => Ok(seconds + 0.0),
+        _ => Err(format!(
+            "a length is a number of seconds from 0 to {MOST_SECONDS}"
+        )),
+    }
+}
+
 #[derive(Debug, Subcommand)]
 #[allow(
     clippy::large_enum_variant,
@@ -108,7 +123,8 @@ enum Command {
         /// the integrity pass alone cannot; several times slower. AC-3 and
         /// E-AC-3: also make the samples of every frame. verify reads every
         /// frame to its last bit without it and nothing in such a stream
-        /// checks its samples, so the report is the same and takes longer.
+        /// checks its samples, so the verdict and the findings are the same.
+        /// The text can have two rows more, JOC core level and Concealed.
         #[arg(long)]
         decode: bool,
         /// The lightest severity that fails the run (exit 7), on a TrueHD
@@ -159,6 +175,13 @@ enum Command {
         /// names the ones it does (exit 2). A TrueHD stream refuses it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=7))]
         programme: Option<u8>,
+        /// AC-3/E-AC-3: how long the programme should be, in seconds, such
+        /// as the length of the picture it belongs to. The report has the
+        /// difference: a stream whose frames nothing counts does not show
+        /// itself that some are missing. The exit code does not change with
+        /// it. A TrueHD stream refuses it.
+        #[arg(long, value_name = "SECONDS", value_parser = length_in_seconds)]
+        expected_seconds: Option<f64>,
     },
     /// Print one access unit of a TrueHD stream, or one frame of an AC-3 or
     /// E-AC-3 stream, field by field, with where each part sits in the file:
@@ -184,7 +207,7 @@ enum Command {
         #[arg(long)]
         json: bool,
         /// The catalog as the Markdown of docs/conformance-rules.md.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "json")]
         markdown: bool,
     },
     /// Walk an AC-3, E-AC-3 or TrueHD stream, find the EMDF containers and report the metadata timing.
@@ -195,8 +218,8 @@ enum Command {
         /// Machine-readable JSON instead of text.
         #[arg(long)]
         json: bool,
-        /// Print the first N metadata-carrying frames.
-        #[arg(long)]
+        /// Print the first N metadata-carrying frames (text; not with --json).
+        #[arg(long, conflicts_with = "json")]
         dump: Option<usize>,
     },
     /// Parse every Object Audio Metadata payload and report what it carries.
@@ -207,8 +230,8 @@ enum Command {
         /// Machine-readable JSON instead of text.
         #[arg(long)]
         json: bool,
-        /// Print the first N payloads in full.
-        #[arg(long)]
+        /// Print the first N payloads in full (text; not with --json).
+        #[arg(long, conflicts_with = "json")]
         dump: Option<usize>,
     },
     /// Decode a TrueHD presentation (24-bit PCM) or an E-AC-3 stream (32-bit float), or
@@ -295,9 +318,9 @@ enum Command {
         /// the results.
         #[arg(long, value_name = "LAYOUT|binaural", value_parser = oadec_engine::render::target_named)]
         render: Option<oadec_engine::render::Target>,
-        /// With --render, TrueHD timing: exact stream positions and ramps
-        /// (`stream`, the default) or the measured Reference Player timing
-        /// (`player`). E-AC-3 JOC uses stream timing in either mode.
+        /// With --render, TrueHD timing: the measured Reference Player timing
+        /// (`player`, the default) or exact stream positions and ramps
+        /// (`stream`). E-AC-3 JOC uses stream timing in either mode.
         #[arg(long, value_enum, value_name = "MODE")]
         render_timing: Option<RenderTimingArg>,
         /// --render binaural: the head-related impulse responses to fold the
@@ -329,6 +352,25 @@ enum Command {
         /// leaves the output that much shorter.
         #[arg(long, value_enum, value_name = "MODE")]
         on_error: Option<OnErrorArg>,
+        /// TrueHD: what to do with a burst after access units that are missing
+        /// from the stream. What follows such a place, up to the next restart
+        /// header, decodes to samples that may be wrong, and as loud as full
+        /// scale. mute (the default): where they rise 6 dB over the half second
+        /// before the loss, or to -1 dBFS, silence from there to the restart
+        /// header, of the presentation, or in an object output or a render of
+        /// the object or bed channel it is in; the run says what it muted and
+        /// exits 7. keep: write what was decoded.
+        #[arg(long, value_enum, value_name = "MODE")]
+        on_burst: Option<args::OnBurstArg>,
+        /// Write silence where access units or frames are missing from the
+        /// stream, so that what follows stays where it belongs in time. Only
+        /// a part whose length the stream proves is filled: by the output
+        /// timing and the distance of the restart headers of a TrueHD stream,
+        /// or by the JOC sequence counter of an E-AC-3 one. Each part that
+        /// is missing is told, filled or not, and a run that fills one exits
+        /// 7. Off when absent. docs/truehd.md says what proves a length.
+        #[arg(long)]
+        fill_missing: bool,
         /// Conceal an E-AC-3 frame with a failed checksum, and one whose
         /// header does not read where the stream proves its place (default);
         /// or decode the body of the first and drop the second. Both modes
@@ -349,8 +391,8 @@ enum Command {
         /// same for every N. 3 is about as fast as it gets, because the
         /// checks of the stream beside the decode then take longer than the
         /// decode; more threads take more memory. Presentation 0 is decoded
-        /// on one thread whatever N is (docs/truehd.md). -p all and an AC-3
-        /// or E-AC-3 stream refuse it.
+        /// on one thread whatever N is (docs/truehd.md). On an AC-3 or
+        /// E-AC-3 stream it changes nothing, and says so; -p all refuses it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=oadec_engine::threads::MOST_THREADS as i64))]
         threads: Option<u8>,
         /// DAMF: write only .atmos and .atmos.metadata. Audio damage may go
@@ -416,6 +458,17 @@ enum Command {
         /// is the output of 0.12.0). See docs/oamd.md.
         #[arg(long, value_enum, value_name = "MODE")]
         trim_mode: Option<TrimModeArg>,
+        /// AC-3/E-AC-3 to samples: leave out the first 256 samples, the
+        /// decoder's delay, so that the output lines up with the object
+        /// outputs and --render of the same stream, which never have it. The
+        /// output is that much shorter, and the report gives the count
+        /// (dropped_delay_samples). With --on-layout-change split a part that
+        /// begins where the sampling frequency or the channels of the core
+        /// change loses its first 256 too, since the decoder begins anew
+        /// there. Off when absent; a TrueHD stream, an object output and
+        /// --render refuse it.
+        #[arg(long)]
+        drop_decoder_delay: bool,
         /// E-AC-3: write only the 5.1-compatible channels of the independent
         /// substream instead of the whole programme, which is what a decoder
         /// limited to 5.1 produces (clause E.2.8.2).
@@ -506,7 +559,11 @@ enum Command {
         /// of the first frame group, with silence in the channels a group does
         /// not carry (exit 7), which is what an E-AC-3 decode to a file does
         /// when this is absent; a TrueHD stream refuses it. split: go on in a
-        /// file of its own (NAME.002.wav, ...). DAMF/ADM: the object output of
+        /// file of its own (NAME.002.wav, ...); a change it followed is no
+        /// fault by itself. No layout holds two sampling frequencies: an AC-3
+        /// or E-AC-3 stream whose sampling frequency changes ends there under
+        /// fixed, and when this is absent, too (exit 7). With --core-only the
+        /// channels are those of the core. DAMF/ADM: the object output of
         /// a TrueHD stream takes split alone, and writes a set for each
         /// configuration (OUT.atmos, OUT.002.atmos, ...; OUT.wav, OUT.002.wav,
         /// ... for ADM); an E-AC-3 programme and --render refuse it.
@@ -784,13 +841,24 @@ const WARP_IS_OBJECTS: &str = "--warp-mode applies to --format damf or adm, and 
 const JOC_TAP_IS_EAC3_OBJECTS: &str = "--joc-tap reads the JOC object decode: it applies to an \
      E-AC-3 stream with --format damf or adm";
 
+/// What `--joc-tap` beside `--fill-missing` is told: the tap is a decode of its
+/// own, of the frames that are there.
+const TAP_IS_NOT_FILLED: &str = "--joc-tap writes what the frames of the stream give, without \
+     silence for those that are missing, so it cannot be combined with --fill-missing";
+
 /// Exit code when a verification finds non-conformance.
 const EXIT_NONCONFORMANT: u8 = 7;
 
 /// The stream a command line names: a file, or standard input for `-`, which
 /// is read to its end here, before the command starts.
 fn stream_named(file: &std::path::Path) -> anyhow::Result<Source> {
-    Ok(progress::watched(Source::named(file)?))
+    Ok(recorded(progress::watched(Source::named(file)?)))
+}
+
+/// `source`, whose outputs are those of the run.
+fn recorded(source: Source) -> Source {
+    outcome::recorded_in(source.record());
+    source
 }
 
 /// The stream a command line names, where the command reads it in one
@@ -798,7 +866,9 @@ fn stream_named(file: &std::path::Path) -> anyhow::Result<Source> {
 /// ([`Source::once`]).
 fn stream_once(file: &std::path::Path) -> anyhow::Result<Source> {
     if file.as_os_str() == oadec_engine::source::STDIN {
-        Ok(Source::stdin_once()?.watched(progress::unmeasured()))
+        Ok(recorded(
+            Source::stdin_once()?.watched(progress::unmeasured()),
+        ))
     } else {
         stream_named(file)
     }
@@ -989,19 +1059,33 @@ where
 {
     let cli = Cli::parse_from(args);
     let mut event_paths = Vec::new();
+    outcome::start(&cli.command);
     let result = files::check(&cli.command, &mut event_paths)
         .and_then(|_| events::start(&cli.command, &event_paths))
+        .inspect_err(|_| outcome::refused())
         .and_then(|_| execute(cli.command));
-    let code = match result {
-        Ok(code) => code,
-        Err(err) => {
-            for line in oadec_engine::output::not_taken_back(&err) {
-                eprintln!("{line}");
-            }
-            eprintln!("error: {err:#}");
-            events::error(err);
-            ExitCode::from(2)
+    let failed = |err: anyhow::Error| {
+        for line in oadec_engine::output::not_taken_back(&err) {
+            eprintln!("{line}");
         }
+        eprintln!("error: {err:#}");
+        let chain = outcome::chain(&err);
+        let kind = outcome::kind(&oadec_engine::Error::from(err));
+        events::error(kind, &chain);
+        outcome::failed(kind, &chain, 2);
+        ExitCode::from(2)
+    };
+    let code = match result {
+        Ok(code) => {
+            outcome::ended(events::number_of(code));
+            code
+        }
+        Err(err) => failed(err),
+    };
+    // a report that cannot be written fails the run it is of
+    let code = match outcome::write() {
+        Ok(()) => code,
+        Err(err) => failed(err),
     };
     events::finish(code, &mut std::io::stderr())
 }
@@ -1012,7 +1096,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
     // stderr. Neither is held locked while the command runs, so each line
     // goes out as it did when it was printed.
     let (mut stdout, mut summary_err, err) =
-        (std::io::stdout(), std::io::stderr(), &mut std::io::stderr());
+        (outcome::Out, std::io::stderr(), &mut std::io::stderr());
     let out: &mut dyn std::io::Write = if events::stdout() {
         &mut summary_err
     } else {
@@ -1042,6 +1126,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             require_profile,
             census,
             programme,
+            expected_seconds,
             events: _,
         } => {
             let asked = api::VerifyOptions {
@@ -1059,6 +1144,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     .iter()
                     .filter_map(|p| api::Profile::from_id(p))
                     .collect(),
+                expected_seconds,
             };
             match piped(&file) {
                 Some(stdin) => stdin.and_then(|stdin| {
@@ -1136,6 +1222,8 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             binaural_lfe,
             keep_duplicates,
             on_error,
+            on_burst,
+            fill_missing,
             on_crc_error,
             start,
             threads,
@@ -1150,6 +1238,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             adm_interpolation,
             warp_mode,
             trim_mode,
+            drop_decoder_delay,
             core_only,
             no_dither,
             no_tpnp,
@@ -1177,15 +1266,18 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 json,
                 path: report.as_deref(),
             };
-            if (render.is_some() || matches!(format, FormatArg::Adm | FormatArg::Damf))
-                && json
-                && report
-                    .as_deref()
-                    .is_some_and(|p| p.as_os_str() == pipe::STDOUT)
+            if drop_decoder_delay
+                && (render.is_some() || matches!(format, FormatArg::Adm | FormatArg::Damf))
             {
-                break 'decode Err(anyhow::anyhow!(
-                    "--json and --report - both use standard output"
-                ));
+                break 'decode Err(anyhow::anyhow!(api::DROP_DELAY_IS_AC3_SAMPLES));
+            }
+            if fill_missing
+                && (start.is_some() || metadata_only || on_error == Some(OnErrorArg::Stop))
+            {
+                break 'decode Err(anyhow::anyhow!(api::FILL_KEEPS_THE_TIME));
+            }
+            if fill_missing && joc_tap.is_some() {
+                break 'decode Err(anyhow::anyhow!(TAP_IS_NOT_FILLED));
             }
             if metadata_only {
                 let conflict = [
@@ -1229,6 +1321,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         "cannot be combined with --joc-low-fir",
                     ),
                     (on_error.is_some(), "cannot be combined with --on-error"),
+                    (on_burst.is_some(), "cannot be combined with --on-burst"),
                     (threads.is_some(), "cannot be combined with --threads"),
                     (
                         pipeline_stats.is_some(),
@@ -1239,6 +1332,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     break 'decode Err(anyhow::anyhow!("--metadata-only {reason}"));
                 }
             }
+            let on_burst = on_burst.map(oadec_engine::burst::OnBurst::from);
             // The fill reaches every decode of an AC-3 family core and is
             // refused nowhere. What it says (`args::aht_coupling_fill_said`)
             // is said once the command line is accepted and the stream has
@@ -1336,6 +1430,8 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     channel_options: core_only || decorrelate || programme.is_some(),
                     keep_duplicates,
                     on_error,
+                    on_burst,
+                    fill_missing,
                     on_crc_error,
                     threads,
                     no_dither,
@@ -1385,8 +1481,8 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     Some(every::PROGRAMMES_ARE_FILES)
                 } else if given_beyond_samples
                     || on_error.is_some()
+                    || on_burst.is_some()
                     || keep_duplicates
-                    || threads.is_some()
                 {
                     // nor what a TrueHD decode takes besides its samples
                     Some(every::PROGRAMMES_TAKE_LITTLE)
@@ -1402,6 +1498,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     form: form.expect("an object output is refused above"),
                     pcm: api::PcmOptions {
                         order: order.map_or(Order::Interchange, Order::from),
+                        drop_decoder_delay,
                         core_only,
                         dither: !no_dither,
                         tpnp: !no_tpnp,
@@ -1409,9 +1506,11 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         decorrelate,
                         aht_coupling_fill,
                         on_crc_error,
+                        fill_missing,
                         ..api::PcmOptions::default()
                     },
                     fill_given,
+                    threads_given: threads,
                     every: oadec_engine::stream::Every::Programmes,
                     json,
                     report,
@@ -1451,6 +1550,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     // and every presentation is told as its decode alone
                     // tells it; the decode tells the codec apart.
                     if given_beyond_samples
+                        || drop_decoder_delay
                         || core_only
                         || no_dither
                         || no_tpnp
@@ -1467,11 +1567,14 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         pcm: api::PcmOptions {
                             order,
                             keep_duplicates,
+                            on_burst,
+                            fill_missing,
                             // a TrueHD stream: said to change nothing
                             aht_coupling_fill,
                             ..api::PcmOptions::default()
                         },
                         fill_given,
+                        threads_given: None,
                         every: oadec_engine::stream::Every::Presentations,
                         json,
                         report,
@@ -1486,6 +1589,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         if eac3::is_eac3(&source).unwrap_or(false) {
                             Err(anyhow::anyhow!(api::PRESENTATION_IS_TRUEHD))
                         } else if given_beyond_samples
+                            || drop_decoder_delay
                             || core_only
                             || no_dither
                             || no_tpnp
@@ -1503,12 +1607,15 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                                     form.expect("an object output is refused above"),
                                     order,
                                     keep_duplicates,
+                                    on_burst.unwrap_or_default(),
+                                    fill_missing,
                                     err,
                                 )
                             })
                         }
                     })
                     .map(|verdict| {
+                        outcome::record().judged(verdict);
                         if matches!(verdict, Verdict::Clean) {
                             eprintln!("done");
                         }
@@ -1596,7 +1703,10 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         keep_duplicates,
                         start,
                         on_error,
+                        on_burst,
+                        fill_missing,
                         on_crc_error,
+                        drop_decoder_delay,
                         core_only,
                         dither: !no_dither,
                         tpnp: !no_tpnp,
@@ -1679,6 +1789,8 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     // option that reads as applied while changing nothing is the
                     // defect named below.
                     Err(anyhow::anyhow!(api::ON_ERROR_IS_TRUEHD))
+                } else if on_burst.is_some() && eac3::is_eac3(&source).unwrap_or(false) {
+                    Err(anyhow::anyhow!(api::ON_BURST_IS_TRUEHD))
                 } else if on_crc_error.is_some() && !eac3::is_eac3(&source).unwrap_or(false) {
                     Err(anyhow::anyhow!(api::CRC_ERROR_IS_EAC3))
                 } else if start.is_some()
@@ -1700,6 +1812,9 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     // The objects are made from the channels as the standard
                     // has them, and a TrueHD stream has no coupling.
                     Err(anyhow::anyhow!(api::DECORRELATE_IS_AC3_SAMPLES))
+                } else if drop_decoder_delay && !eac3::is_eac3(&source).unwrap_or(false) {
+                    // an object output is refused above
+                    Err(anyhow::anyhow!(api::DROP_DELAY_IS_AC3_SAMPLES))
                 } else if (core_only || no_dither || no_tpnp || ecpl_spec)
                     && !eac3::is_eac3(&source).unwrap_or(false)
                 {
@@ -1715,8 +1830,6 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     Err(anyhow::anyhow!(api::JOC_READINGS_ARE_EAC3_OBJECTS))
                 } else if keep_duplicates && eac3::is_eac3(&source).unwrap_or(false) {
                     Err(anyhow::anyhow!(api::KEEP_DUPLICATES_IS_TRUEHD))
-                } else if threads.is_some() && eac3::is_eac3(&source).unwrap_or(false) {
-                    Err(anyhow::anyhow!(api::THREADS_ARE_TRUEHD))
                 } else if presentation.is_some()
                     && eac3::is_eac3(&source).unwrap_or(false)
                     && !matches!(format, Format::Damf | Format::Adm)
@@ -1774,11 +1887,13 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                             aht_coupling_fill,
                             // refused above for E-AC-3
                             on_error: None,
+                            on_burst: None,
+                            fill_missing,
                             render: None,
                             // refused below for E-AC-3
                             split: false,
-                            // and above
-                            threads: None,
+                            // changes nothing, and is said to
+                            threads,
                         };
                         // a dump that would be refused is refused before the
                         // decode it follows writes anything
@@ -1819,6 +1934,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     }
                 } else if eac3::is_eac3(&source).unwrap_or(false) {
                     crate::args::say_aht_coupling_fill(err, fill_given, true, !no_dither)?;
+                    crate::args::say_threads_do_nothing(err, threads)?;
                     joc_compat_does_nothing(joc_compat_given, err, |err| {
                         eac3::decode(
                             &progress::diagnosed(&source),
@@ -1826,6 +1942,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                             &eac3::DecodeOptions {
                                 format,
                                 order,
+                                drop_decoder_delay,
                                 core_only,
                                 dither: !no_dither,
                                 tpnp: !no_tpnp,
@@ -1834,6 +1951,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                                 decorrelate,
                                 aht_coupling_fill,
                                 on_crc_error,
+                                fill_missing,
                                 sample_format: sample_format.map(Into::into),
                                 split_mono,
                                 bext,
@@ -1874,6 +1992,8 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                         },
                         joc: JocOverrides::default(),
                         on_error,
+                        on_burst,
+                        fill_missing,
                         render: None,
                         split: on_layout_change == Some(LayoutChange::Split),
                         threads,
@@ -1899,6 +2019,8 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                                 keep_duplicates,
                                 start,
                                 on_error: on_error.unwrap_or(OnError::Conceal),
+                                on_burst: on_burst.unwrap_or_default(),
+                                fill_missing,
                                 sample_format: sample_format.map(Into::into),
                                 split_mono,
                                 bext,
@@ -1911,6 +2033,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 }
             });
             verdict.map(|verdict| {
+                outcome::record().judged(verdict);
                 // Said once, here, where every decode path's verdict becomes an
                 // exit code -- TrueHD and E-AC-3, samples and objects -- and only
                 // for a run that ended clean. A decode that wrote its output and

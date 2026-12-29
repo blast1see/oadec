@@ -511,6 +511,12 @@ mod tests {
             sd.decoded = 0;
             *sd.rows_before = [[0; MAX_CHANNELS]; MAX_SAMPLES_PER_AU];
         }
+        let mut lanes = lanes.clone();
+        for lane in &mut lanes {
+            // set at the start of every unit too
+            (lane.peaks, lane.measured) = ([0.; MAX_CHANNELS], 0);
+            lane.narrowest = MAX_CHANNELS;
+        }
         format!(
             "{config:?}{parser:?}{sub:?}{samples_per_au}{lanes:?}{on_config_change:?}\
              {stops_apart}{change:?}{given}{faults:?}{substream_decodes:?}{substream_faults:?}\

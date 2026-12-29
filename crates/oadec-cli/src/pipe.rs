@@ -29,6 +29,9 @@ pub(crate) const STDOUT: &str = "-";
 /// pipe early lets `oadec` do it too.
 pub(crate) const EXIT_RECEIVER_CLOSED: u8 = 141;
 
+/// What the log and the document of such a run call it.
+pub(crate) const RECEIVER_CLOSED: &str = "The receiver closed the sample output";
+
 /// What a decode is asked of where its output and its report go.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Asked<'a> {

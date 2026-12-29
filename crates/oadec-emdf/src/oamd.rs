@@ -565,7 +565,8 @@ pub struct ScreenRef {
 /// `object_render_info()` resolved to standard-precision codes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderInfo {
-    /// Position codes: x and y in 0..=62, z in −15..=15.
+    /// Position codes: x and y in 0..=63, z in −15..=15. 62 is the far wall;
+    /// [`RenderInfo::position`] limits 63 to it.
     pub position_code: [i8; 3],
     /// The position of this block was coded differentially.
     pub differential: bool,
@@ -635,8 +636,10 @@ impl RenderInfo {
                     (prev.position_code[2] + dz).clamp(-15, 15),
                 ];
             } else {
-                let x = (reader.read(6)? as i8).min(62);
-                let y = (reader.read(6)? as i8).min(62);
+                // 63 is past the wall. Clauses 5.6.1.1.8 and 5.6.1.1.9 limit
+                // the position with its extended step, not the code.
+                let x = reader.read(6)? as i8;
+                let y = reader.read(6)? as i8;
                 let sign: i8 = if reader.read_bool()? { 1 } else { -1 };
                 let z = reader.read(4)? as i8;
                 r.position_code = [x, y, sign * z];
@@ -1142,10 +1145,14 @@ pub struct Oamd {
 }
 
 impl Oamd {
-    /// Parses a payload.
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let mut reader = BitReader::new(bytes);
-        let r = &mut reader;
+    /// The programme a payload is of, without a look at its elements. That
+    /// those read is for [`Oamd::parse`] to say.
+    pub fn parse_program(bytes: &[u8]) -> Result<ProgramAssignment> {
+        Ok(Self::head(&mut BitReader::new(bytes))?.2)
+    }
+
+    /// `oa_md_version_bits`, `object_count` and `program_assignment()`.
+    fn head(r: &mut BitReader<'_>) -> Result<(u8, usize, ProgramAssignment)> {
         let mut version = r.read(2)? as u8;
         if version == 3 {
             version += r.read(3)? as u8;
@@ -1162,6 +1169,14 @@ impl Oamd {
                 program.objects()
             ));
         }
+        Ok((version, object_count, program))
+    }
+
+    /// Parses a payload.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        let mut reader = BitReader::new(bytes);
+        let r = &mut reader;
+        let (version, object_count, program) = Self::head(r)?;
         let alternate_object_data_present = r.read_bool()?;
         let mut elements_count = r.read(4)?;
         if elements_count == 0xF {
@@ -1321,7 +1336,8 @@ impl Oamd {
     /// `object_size_idx` 3 (table 17), `object_div_mode` 3 (table 40),
     /// `trim_surround` and `trim_height` 0 to 3 (tables 36 and 37),
     /// `global_trim_mode` 3 (table 33), `object_div_code` 0 (table 42) and
-    /// `zone_constraints_idx` 6 and 7 (table 20).
+    /// `zone_constraints_idx` 6 and 7 (table 20). Beside them the position
+    /// codes past the wall, which have a value: the wall.
     #[must_use]
     pub fn reserved_values(&self) -> ReservedValues {
         let mut r = ReservedValues::default();
@@ -1336,6 +1352,9 @@ impl Oamd {
                     };
                     r.sizes += coded().filter(|u| u.render.size_reserved).count();
                     r.zones += coded().filter(|u| u.render.zone_constraints >= 6).count();
+                    r.positions += coded()
+                        .filter(|u| u.render.position_code[..2].contains(&63))
+                        .count();
                 }
                 Element::ExtendedObject(x) => {
                     r.divergences += x.reserved_divergence.len();
@@ -1426,6 +1445,10 @@ pub struct ReservedValues {
     /// Updates whose `zone_constraints_idx` is the reserved 6 or 7
     /// (table 20), a reused one included.
     pub zones: usize,
+    /// Updates whose `pos3D_X_bits` or `pos3D_Y_bits` is 63, a reused one
+    /// included: 63 / 62 is past the wall, and clauses 5.6.1.1.8 and 5.6.1.1.9
+    /// limit it to 1. The value is the standard's, and nothing is lost.
+    pub positions: usize,
 }
 
 impl ReservedValues {
@@ -1438,6 +1461,7 @@ impl ReservedValues {
             && self.global_trim_modes == 0
             && self.divergence_codes == 0
             && self.zones == 0
+            && self.positions == 0
     }
 }
 
@@ -2746,6 +2770,93 @@ mod tests {
             let o = oamd.object_element().unwrap();
             assert_eq!(o.objects[1][0].render.zone_constraints, zone);
             assert_eq!(oamd.reserved_values().zones, 1, "zone {zone}");
+        }
+    }
+
+    /// One object with two blocks: at the codes `first`, then `next`.
+    fn two_positions(first: [u64; 2], next: impl Fn(&mut Bits)) -> Oamd {
+        let mut b = Bits::default();
+        b.push(2, 0); // sample offset 0
+        b.push(3, 1); // two blocks
+        for _ in 0..2 {
+            b.push(6, 0);
+            b.push(2, 0);
+        }
+        b.push(1, 1); // no reserved bits
+        b.push(1, 0); // the LFE, block 0: active, unity
+        b.push(2, 0);
+        b.push(1, 1);
+        b.push(1, 0);
+        b.push(1, 0); // block 1: reuse
+        b.push(2, 2);
+        b.push(1, 0);
+        b.push(1, 0); // the object, block 0: active, unity
+        b.push(2, 0);
+        b.push(1, 1);
+        b.push(6, first[0]);
+        b.push(6, first[1]);
+        b.push(1, 1);
+        b.push(4, 0);
+        b.push(1, 0); // no distance
+        b.push(3, 0);
+        b.push(1, 1);
+        b.push(2, 0); // size 0
+        b.push(1, 0);
+        b.push(1, 0);
+        b.push(1, 0);
+        b.push(1, 0); // block 1: basic reuse, render mixed, position alone
+        b.push(2, 2);
+        b.push(2, 3);
+        b.push(4, 0b0001);
+        next(&mut b);
+        b.push(1, 0); // no distance
+        b.push(1, 0);
+        b.push(1, 0);
+        Oamd::parse(&payload(2, false, &[(ELEMENT_OBJECT, b)])).unwrap()
+    }
+
+    /// The position of the object in each of the two blocks.
+    fn renders(oamd: &Oamd) -> [RenderInfo; 2] {
+        let blocks = &oamd.object_element().unwrap().objects[1];
+        [blocks[0].render, blocks[1].render]
+    }
+
+    /// Clauses 5.6.1.1.8 and 5.6.1.1.9 limit the position, code / 62 and the
+    /// extended step together, to 1, and not the code to 62: 63 with a step
+    /// back is still at the wall, where 62 with it is not. A differential
+    /// position (5.6.1.1.12) starts from the code as it was sent.
+    #[test]
+    fn r19_a_position_code_of_63_is_limited_with_its_step_and_not_before() {
+        let [wall, back] = renders(&two_positions([63, 63], |b| {
+            b.push(1, 1); // differential
+            b.push(3, 0b111); // -1
+            b.push(3, 0b110); // -2
+            b.push(3, 0);
+        }));
+        assert_eq!(wall.position_code, [63, 63, 0]);
+        assert_eq!(wall.position([0; 3]), [1.0, 1.0, 0.0]);
+        assert_eq!(wall.position([-1, -2, 0]), [1.0, 1.0, 0.0]);
+        assert_eq!(back.position([0; 3]), [1.0, 61.0 / 62.0, 0.0]);
+        let [at_62, _] = renders(&two_positions([62, 62], |b| {
+            b.push(1, 0);
+            b.push(17, 0);
+        }));
+        let [x, y, _] = at_62.position([-1, -2, 0]);
+        assert!(x < 0.997 && y < 0.994, "{x} {y}");
+    }
+
+    /// 63 is past the wall on either axis: it is counted, once per update, and
+    /// 62 is not.
+    #[test]
+    fn r19_a_position_code_of_63_is_counted() {
+        for (code, count) in [([63, 0], 1), ([0, 63], 1), ([63, 63], 1), ([62, 62], 0)] {
+            let oamd = two_positions(code, |b| {
+                b.push(1, 0); // absolute, 0 and 0
+                b.push(17, 0);
+            });
+            let reserved = oamd.reserved_values();
+            assert_eq!(reserved.positions, count, "{code:?}");
+            assert_eq!(reserved.is_empty(), count == 0, "{code:?}");
         }
     }
 }

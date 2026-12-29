@@ -34,6 +34,7 @@ pub struct Source {
     /// the source was given a watcher.
     watcher: Option<Arc<dyn Watcher>>,
     redirected_input: crate::output::OutputGuard,
+    record: crate::integrity::Record,
 }
 
 /// Who is told how far a walk over a source has got.
@@ -140,6 +141,9 @@ struct OnceStream {
     /// reader, the first or another.
     ended: bool,
     rest: Mutex<Option<Box<dyn Read + Send>>>,
+    /// The last bytes read of it: an output of a stream that ends inside a
+    /// unit is partial.
+    last: crate::output::LastBytes,
 }
 
 impl std::fmt::Debug for OnceStream {
@@ -164,6 +168,7 @@ impl Source {
             from: From::File(path.to_path_buf()),
             watcher: None,
             redirected_input: crate::output::OutputGuard::default(),
+            record: crate::integrity::Record::default(),
         }
     }
 
@@ -173,10 +178,23 @@ impl Source {
     /// # Errors
     /// When the file input cannot be inspected or held for reading.
     pub fn output_guard(&self) -> io::Result<crate::output::OutputGuard> {
-        match &self.from {
-            From::File(path) => crate::output::OutputGuard::for_input(path),
-            _ => Ok(self.redirected_input.clone()),
-        }
+        let guard = match &self.from {
+            From::File(path) => crate::output::OutputGuard::for_input(path)?,
+            // what is in memory tells its end as the file would
+            From::Memory(bytes) => self.redirected_input.ending_in(|last| last.push(bytes)),
+            From::Pieces(pieces) => self
+                .redirected_input
+                .ending_in(|last| pieces.iter().for_each(|piece| last.push(piece))),
+            From::Once(stream) => self.redirected_input.ending_as_read(&stream.last),
+        };
+        Ok(guard.recorded(&self.record))
+    }
+
+    /// What the outputs of the stream came to: every clone of the source, and
+    /// every guard it gives, has the same record.
+    #[must_use]
+    pub const fn record(&self) -> &crate::integrity::Record {
+        &self.record
     }
 
     /// Bytes in memory, under the name a report is to give them.
@@ -187,6 +205,7 @@ impl Source {
             from: From::Memory(bytes.into()),
             watcher: None,
             redirected_input: crate::output::OutputGuard::default(),
+            record: crate::integrity::Record::default(),
         }
     }
 
@@ -259,15 +278,19 @@ impl Source {
             }
         }
         head.truncate(held);
+        let last = crate::output::LastBytes::default();
+        last.push(&head);
         Ok(Self {
             name: name.into(),
             from: From::Once(Arc::new(OnceStream {
                 ended: held < HEAD,
                 head: head.into(),
                 rest: Mutex::new(Some(Box::new(from))),
+                last,
             })),
             watcher: None,
             redirected_input: crate::output::OutputGuard::default(),
+            record: crate::integrity::Record::default(),
         })
     }
 
@@ -303,6 +326,7 @@ impl Source {
             from: From::Pieces(pieces(from, PIECE)?.into()),
             watcher: None,
             redirected_input: crate::output::OutputGuard::default(),
+            record: crate::integrity::Record::default(),
         })
     }
 
@@ -488,7 +512,9 @@ impl Read for OnceReader {
                 None => return Err(io::Error::other(READ_ONCE)),
             }
         }
-        self.rest.as_mut().map_or(Ok(0), |rest| rest.read(buf))
+        let n = self.rest.as_mut().map_or(Ok(0), |rest| rest.read(buf))?;
+        self.stream.last.push(&buf[..n]);
+        Ok(n)
     }
 }
 
@@ -590,6 +616,7 @@ mod tests {
                 from: From::Pieces(pieces(&bytes[..], len).expect("read").into()),
                 watcher: None,
                 redirected_input: crate::output::OutputGuard::default(),
+                record: crate::integrity::Record::default(),
             };
             assert_eq!(source.size().expect("a size"), 1000);
             assert_eq!(all(&source), bytes, "pieces of {len}");

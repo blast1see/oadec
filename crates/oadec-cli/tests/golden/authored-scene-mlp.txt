@@ -613,6 +613,8 @@ exit 0
   "max_major_sync_interval": 125,
   "max_unit_bytes": 1182,
   "min_unit_bytes": 148,
+  "missing": [],
+  "missing_count": 0,
   "realtime_factor": "<masked>",
   "seconds": "<masked>",
   "substreams": [
@@ -1029,6 +1031,8 @@ exit 0
   "max_major_sync_interval": 125,
   "max_unit_bytes": 1182,
   "min_unit_bytes": 148,
+  "missing": [],
+  "missing_count": 0,
   "realtime_factor": "<masked>",
   "seconds": "<masked>",
   "substreams": [
@@ -1681,6 +1685,7 @@ channels: LFE obj1 obj2 obj3 obj4 obj5 obj6 obj7 obj8 obj9 obj10 obj11
 speed: <masked>
 render 5.1: 96000 frames x 6 channels (0:00:02.000) in <out>/render.wav
 render: the 5.1 of warp mode warping (docs/render.md)
+render: the presentation states a dialogue level of -26 dB; the gain of -5 dB that a player levels it to -31 dB with is not applied
 metadata: 63 payloads in 63 access units, 36 events (0 restating payloads, 0 out-of-order events), 0 payload errors
 done
 [file] render.wav: 2304116 bytes

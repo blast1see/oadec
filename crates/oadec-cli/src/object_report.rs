@@ -74,6 +74,16 @@ impl Asked<'_> {
                     false,
                 );
             }
+            let level = |field: &str| data.as_ref().map(|report| &report[field]);
+            let count = |of: &Value| of["samples"].as_u64().unwrap_or(0);
+            crate::events::clipping(level("clipped").map_or(0, count), 0, None);
+            if let Some(over) = level("above_full_scale").filter(|of| count(of) > 0) {
+                crate::events::warning(
+                    "above_full_scale",
+                    &format!("{} samples above full scale, kept", count(over)),
+                    None,
+                );
+            }
             if let Some(losses) = data
                 .as_ref()
                 .and_then(|value| value["object_output"]["losses"].as_object())
@@ -95,6 +105,7 @@ impl Asked<'_> {
                 }
             }
         }
+        source.record().found(None, &findings);
         let verdict = report_findings(&findings, err)?;
         if self.enabled() {
             let mut report = data.expect("a requested report has delivery details");
@@ -107,10 +118,11 @@ impl Asked<'_> {
                 Verdict::Lossy => "lossy",
                 Verdict::Faulty => "faulty",
             });
+            report["delivery"] = source.record().delivery().to_json();
             if let Some(path) = self.path {
                 let text = format!("{report:#}\n");
                 if path.as_os_str() == crate::pipe::STDOUT {
-                    io::stdout().write_all(text.as_bytes())?;
+                    crate::outcome::document(text);
                 } else {
                     // only now does every output have an identity, which an
                     // alias of one shares whatever its name is
@@ -121,17 +133,17 @@ impl Asked<'_> {
                         .filter_map(|part| part.as_str().map(PathBuf::from))
                         .collect();
                     made.extend(loss_report.map(Path::to_path_buf));
-                    source
-                        .output_guard()?
+                    let input = source.output_guard()?;
+                    input
                         .check_sidecar(path)
                         .map_err(anyhow::Error::from)
-                        .and_then(|()| crate::events::open_apart(path, &made, std::iter::empty()))
-                        .and_then(|mut file| Ok(file.write_all(text.as_bytes())?))
+                        .and_then(|()| crate::events::distinct(path, &made))
                         .with_context(|| format!("writing {}", path.display()))?;
+                    crate::samples::write_report(&input, path, text.as_bytes())?;
                 }
             }
             if self.json {
-                writeln!(io::stdout(), "{report}")?;
+                crate::outcome::document(format!("{report}\n"));
             }
         }
         Ok(verdict)

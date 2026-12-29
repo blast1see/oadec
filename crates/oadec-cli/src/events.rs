@@ -164,19 +164,8 @@ pub(crate) fn warning_at(
     });
 }
 
-pub(crate) fn error(error: anyhow::Error) {
-    with_log(|log| {
-        use oadec_engine::Error;
-        let error = Error::from(error);
-        let kind = match &error {
-            Error::Io(_) => "io",
-            Error::NoStream(_) => "no_stream",
-            Error::Refused(_) => "refused",
-            Error::Stream(_) => "error",
-        };
-        let chain: Vec<String> = error.cause().chain().map(ToString::to_string).collect();
-        log.write(json!({"type": "error", "kind": kind, "chain": chain}));
-    });
+pub(crate) fn error(kind: &str, chain: &[String]) {
+    with_log(|log| log.write(json!({"type": "error", "kind": kind, "chain": chain})));
 }
 
 pub(crate) fn member_error(error: &(dyn std::error::Error + 'static), member: Member) {
@@ -381,14 +370,84 @@ pub(crate) fn distinct(path: &Path, others: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
+/// Tells what the stream lacks, of every member that has a delivery.
+fn missing() {
+    for (id, parts, count) in crate::outcome::record().missing() {
+        let member = id.map(crate::outcome::member);
+        unlisted("missing_samples", count, member);
+        with_log(|log| {
+            let told = log
+                .warnings
+                .entry(("missing_samples".to_owned(), member))
+                .or_default();
+            let listed = parts.len().min(WARNING_LIMIT as usize);
+            told.written += listed as u64;
+            for part in &parts[..listed] {
+                let mut event = json!({"type": "warning", "kind": "missing_samples",
+                    "severity": "warning", "message": part.words(), "missing": part.to_json()});
+                if let Some(member) = member {
+                    event["member"] = json!(member);
+                }
+                log.write(event);
+            }
+        });
+    }
+}
+
+/// Tells the places at which access units are missing, of every member that
+/// has a delivery.
+fn suspect() {
+    const KIND: &str = "suspect_samples";
+    for (id, places) in crate::outcome::record().suspect() {
+        let member = id.map(crate::outcome::member);
+        let kept = places.kept();
+        let listed = kept.len().min(WARNING_LIMIT as usize);
+        with_log(|log| {
+            let told = log.warnings.entry((KIND.to_owned(), member)).or_default();
+            told.total += places.count();
+            told.written += listed as u64;
+            for place in &kept[..listed] {
+                let mut event = json!({"type": "warning", "kind": KIND, "severity": "warning",
+                    "message": place.to_string(), "suspect": place.to_json()});
+                if let Some(member) = member {
+                    event["member"] = json!(member);
+                }
+                log.write(event);
+            }
+        });
+    }
+}
+
+/// Tells what the decode found wrong, where nothing in the log says yet why
+/// the run ends with `code`.
+fn faults(code: ExitCode) {
+    if number_of(code) != 7 || with_log(|log| log.explained_fault) != Some(false) {
+        return;
+    }
+    for (id, found) in crate::outcome::record().wrong() {
+        let member = id.map(crate::outcome::member);
+        for message in found {
+            warning_at("integrity", Severity::Error, &message, member, true, false);
+        }
+    }
+}
+
+/// The number of an exit code, one of those oadec has.
+pub(crate) fn number_of(code: ExitCode) -> u8 {
+    [0, 2, 4, 7, pipe::EXIT_RECEIVER_CLOSED]
+        .into_iter()
+        .find(|&n| ExitCode::from(n) == code)
+        .unwrap_or(2)
+}
+
 pub(crate) fn finish(code: ExitCode, err: &mut dyn Write) -> ExitCode {
+    suspect();
+    missing();
+    faults(code);
     let Some(mut log) = LOG.with_borrow_mut(Option::take) else {
         return code;
     };
-    let number = [0, 2, 4, 7, pipe::EXIT_RECEIVER_CLOSED]
-        .into_iter()
-        .find(|&n| ExitCode::from(n) == code)
-        .unwrap_or(2);
+    let number = number_of(code);
     if (number == 4 && !log.explained_loss) || (number == 7 && !log.explained_fault) {
         let (kind, message) = if number == 4 {
             (
@@ -418,9 +477,13 @@ pub(crate) fn finish(code: ExitCode, err: &mut dyn Write) -> ExitCode {
     }
     if number == pipe::EXIT_RECEIVER_CLOSED {
         log.write(json!({"type": "error", "kind": "receiver_closed",
-            "chain": ["The receiver closed the sample output"]}));
+            "chain": [pipe::RECEIVER_CLOSED]}));
     }
-    log.write(json!({"type": "finish", "exit_code": number}));
+    let mut finish = json!({"type": "finish", "exit_code": number});
+    if let Some(delivery) = crate::outcome::delivery() {
+        finish["delivery"] = delivery;
+    }
+    log.write(finish);
     if let Some(error) = log.error {
         let _ = writeln!(err, "error: writing --events: {error}");
         return if code == ExitCode::SUCCESS {
@@ -497,4 +560,97 @@ impl Drop for Walk {
             log.walking = false;
         });
     }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/schema.rs"]
+mod schema;
+
+/// What the stream lacks is in the log of each member, the first parts one by
+/// one and the others by their number.
+#[cfg(test)]
+#[test]
+fn r19_p4_missing_parts_are_in_the_log() {
+    use oadec_engine::integrity::{Findings, Missing, MissingBasis, Record};
+    use std::rc::Rc;
+
+    struct Kept(Rc<RefCell<Vec<u8>>>);
+    impl Write for Kept {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let lacks = |count: u64| {
+        let mut findings = Findings::default();
+        for k in 0..count {
+            findings.miss(Missing {
+                byte_offset: 1_000 * k,
+                sample: (k > 0).then_some(1_536 * k),
+                samples: (k > 0).then_some(1_536),
+                filled: k % 2 == 1,
+                unfilled: None,
+                basis: MissingBasis::JocSequence,
+            });
+        }
+        findings
+    };
+    let record = Record::default();
+    record.found(Some(0), &lacks(2));
+    record.found(Some(1), &lacks(300));
+    record.found(Some(2), &lacks(0));
+    crate::outcome::recorded_in(&record);
+    let written = Rc::new(RefCell::new(Vec::new()));
+    LOG.with_borrow_mut(|log| {
+        *log = Some(Log {
+            writer: Box::new(Kept(written.clone())),
+            sequence: 0,
+            error: None,
+            warnings: BTreeMap::new(),
+            explained_fault: false,
+            explained_loss: false,
+            walking: false,
+            last_progress: None,
+            stdout: false,
+            stdin: false,
+        });
+    });
+    assert_eq!(
+        finish(ExitCode::SUCCESS, &mut io::sink()),
+        ExitCode::SUCCESS
+    );
+
+    let root = include_str!("../../../docs/schemas/events.schema.json");
+    let root: Value = serde_json::from_str(root).unwrap();
+    let text = String::from_utf8(written.borrow().clone()).unwrap();
+    let rows: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for row in &rows {
+        let mut errors = Vec::new();
+        schema::validate(&root, &root, row, "$", &mut errors);
+        assert!(errors.is_empty(), "{errors:?}: {row}");
+    }
+    let of = |id: u8| {
+        let mine = rows
+            .iter()
+            .filter(|row| row["kind"] == "missing_samples" && row["member"]["id"] == id);
+        mine.collect::<Vec<_>>()
+    };
+    assert_eq!((of(0).len(), of(1).len(), of(2).len()), (2, 20, 0));
+    assert!(of(0)[0]["missing"]["samples"].is_null());
+    assert_eq!(of(0)[1]["missing"]["samples"], 1_536);
+    assert_eq!(of(0)[1]["missing"]["filled"], true);
+    let omitted: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["kind"] == "warnings_omitted")
+        .collect();
+    assert_eq!(omitted.len(), 1, "{text}");
+    assert_eq!(omitted[0]["omitted_kind"], "missing_samples");
+    assert_eq!(omitted[0]["omitted"], 280);
+    assert_eq!(omitted[0]["member"]["id"], 1);
 }

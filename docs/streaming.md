@@ -27,7 +27,8 @@ decoded, long before the stream has ended.
 | `-p all` with `--json` or `--report` | every presentation in one pass, the stream read once, as a stream (below) |
 | `--programme all`, to files | every programme of an AC-3 or E-AC-3 stream in one pass, the stream read once, as a stream, from a file or a pipe (below) |
 
-The last row is the faster where the stream is a file. A TrueHD decode hands
+For one presentation of a TrueHD stream in a file, the row *a file to a file,
+with none of them* is the faster. A TrueHD decode hands
 every access unit to the checks when it reads its stream once, and the checks
 are then held to the decode; two readers of a file are not held to each
 other, and on a processor whose cores differ in speed the one-pass decode of
@@ -172,8 +173,11 @@ the same file on every run:
 | `events` | in the order of the units: `opened`, `config_change` (`unit`, `byte_offset`, `what`, `policy`, `old`, `old_rate`, `new`, `new_rate`), `finding` (`unit`, `byte_offset`, `rule`, `message`) |
 | `findings` | what the verdict rests on, as `integrity:` says it on standard error |
 | `first_problem` | the first problem the decode met, or `null` |
-| `verdict` | `clean`, `lossy` or `faulty` |
-| `exit_code` | 0, 4 or 7 |
+| `verdict` | `clean`, `lossy` or `faulty`; `failed` for a run or a member that failed |
+| `exit_code` | 0 or 7; 4 only for an object output with a declared loss; 2 for a failure, and 141 where the receiver closed standard output. A run that failed has [a document of its own](exit-codes.md#a-run-that-fails), without most of these fields |
+| `clipped` | only where `--sample-format` makes integers of floats, in a channel decode or a render, also where nothing was clipped ([its fields](output.md#sample-formats---sample-format)) |
+| `above_full_scale` | only in a render to floats: the samples above full scale, which are kept, with the fields of `clipped`; `gain_db` is the gain that brings the peak under full scale |
+| `delivery` | the [state of the output](exit-codes.md#the-state-of-a-delivery) |
 
 A `finding` is one of the findings the checks of `verify` list in full: the
 first twenty of each rule, every one of them counted in `findings` all the
@@ -372,7 +376,8 @@ processor time.
 
 The channels or the sampling frequency of a stream can change in the middle
 of it: a TrueHD stream at a major sync, an E-AC-3 programme when a dependent
-substream comes or goes. A receiver of headerless samples cannot be told that
+substream comes or goes, and an AC-3 or E-AC-3 stream where a sound frame of its
+independent substream says another sampling frequency. A receiver of headerless samples cannot be told that
 the width of a sample changed, so a decode to standard output never changes it
 silently. `--on-layout-change` says what is done:
 
@@ -383,7 +388,9 @@ silently. `--on-layout-change` says what is done:
 - `fixed`: the output keeps the layout of the first unit where the codec
   offers it. An E-AC-3 programme writes silence in the channels a frame group
   does not carry, as a decode to a file always has. The change is still a
-  fault and the run exits 7. A TrueHD decoder has no such layout, and a TrueHD
+  fault and the run exits 7. No layout holds two sampling frequencies: where
+  that of an AC-3 family stream changes, the output ends as under `stop`,
+  exit 7. A TrueHD decoder has no such layout, and a TrueHD
   stream refuses `fixed` (exit 2).
 - `split`, to a file only (`-o -` refuses it, exit 2): the decoder follows
   the change, and the samples after it go on in a file of their own with a
@@ -403,7 +410,9 @@ silently. `--on-layout-change` says what is done:
 
 A decode to a file does what it always did when the option is absent: a
 TrueHD stream ends its output at the change, and an E-AC-3 one keeps its
-layout. An object output takes `split` alone, and of a TrueHD stream alone
+layout. Since round 19 an AC-3 family stream ends its output, of samples or of
+objects, where its sampling frequency changes, exit 7 ([`eac3.md`](eac3.md)).
+An object output takes `split` alone, and of a TrueHD stream alone
 (below); `stop` and `fixed` with it, and `split` with the object output of an
 E-AC-3 programme or with `--render`, are refused (exit 2).
 
@@ -473,13 +482,14 @@ not one stream whose layout changes: the decoder of the dependent substream
 holds a frame of the first stream back, and at the join a frame group can
 come out with a layout neither stream has and a frame that never comes out,
 which is a fault. A programme whose dependent substream comes and goes inside
-one stream splits clean.
+one stream splits clean, and so do two streams of different sampling
+frequencies: at a change of it the decoders are finished and new ones begin, so
+that no frame is held across the join and each part is what its stream alone
+decodes to.
 
-The change is told at the unit the decoder marks. The decoder of an E-AC-3
-substream holds a frame back, and the frame group that comes out of it once
-the first frame of the new layout is in is the last group of the old one: the
-change is told one group early, and with `stop` that group is not written
-either. A stream cut inside its last frame group, which loses the dependent
+Where a dependent substream joins or leaves a programme cleanly, the change is
+told at the first frame group with the new layout, and with `stop` every group
+before it is written. A stream cut inside its last frame group, which loses the dependent
 substream of that group, has changed its channels by the same count.
 
 ## A receiver that closes the pipe
@@ -532,6 +542,11 @@ With `--threads N` a run of units is gathered before the decode comes to it,
 so that other threads can read it ahead ([`truehd.md`](truehd.md#a-decode-on-threads)).
 A queue that stays empty for 20 milliseconds is one the decode waits on: what
 was gathered is then decoded as it would be without the option, and goes out.
+
+In a TrueHD stream the units from one that arrives late to the restart header
+that ends the place, 128 at the most, wait for that header
+([`truehd.md`](truehd.md#after-a-loss)). `flush` does not hurry them, as what
+is told does not depend on it; nothing waits elsewhere.
 
 An AC-3 or E-AC-3 stream is checked by the pass that decodes it, as a decode
 of a file has always been. Its syncframes are cut from the bytes as the reader
@@ -619,7 +634,10 @@ one](exit-codes.md#every-programme-and-every-presentation).
 
 `presentations` stands where `programmes` does for `-p all`. Every entry
 holds every field of the report of the decode of that member alone, with the
-same values, its `parts` naming its file; and `id` and `file`. A member whose
+same values, its `parts` naming its file; and `id` and `file`. `file` is the
+name asked for. A partial output has another name, and an earlier file can still
+be at the one asked for: open `delivery.files[].path` to read what this run
+delivered. A member whose
 decode could not go on has the verdict `failed`, exit code 2 and its
 `error`. Syncframes concealed for a failed CRC that no programme's report
 counts are counted in `unassigned_crc_syncframes`, beside `programmes`, and
@@ -702,11 +720,15 @@ PCM blocks use interleaved signed 24-bit values stored in `i32`. The first
 sample of each block counts samples delivered since the start of the call.
 The section number is always zero in this version. TrueHD timing events
 report branches, duplicates and gaps on this axis, and gaps add no samples.
+A gap of zero bytes is one that the clocks of a TrueHD stream or the JOC
+sequence counter show, with the samples it lost where they are known: the same
+lengths `verify` gives, each the shortest its count allows.
 Other E-AC-3 byte gaps are delivered with the first frame group starting after them,
 or after the final PCM if no group follows. JOC rows can arrive after the
 group that describes them. A configuration change completes pending audio
 for the old configuration and returns `ObjectEnd::Stopped` with a typed
-reason. The last 1,217 JOC samples before a stop or EOF are synthesised with
+reason; `JocEnded` is the one where the JOC objects of an E-AC-3 stream end and
+its channels go on alone. The last 1,217 JOC samples before a stop or EOF are synthesised with
 silence after them and match a file decode cut at that point. An input or
 sink error stops delivery at the point of failure.
 
@@ -716,8 +738,11 @@ or the final result. Its `first_sample` marks delivery when the report was
 made, and the shortfall identifies the late unit.
 
 `Complete` with `errors: 0` is not a conformance verdict. Use `oadec verify`
-for conformance checks. Decoder counters are reported separately in
-`ObjectStats`.
+for conformance checks. `errors` counts every `Gap`, those of zero bytes among
+them, and every frame said to be damaged, a dependent E-AC-3 frame that would
+not decode among them: a stream with frames cut out of it cleanly can pass
+`oadec verify` and still end with `errors` above 0. Decoder counters are
+reported separately in `ObjectStats`.
 
 The reader sniffs up to 64 KiB before choosing the codec and bounds each
 subsequent read to 64 KiB. It can deliver data before EOF once the framer and
@@ -779,9 +804,12 @@ setting. It reports only mode-2 configuration losses in that mode. A
 DAMF header with stream trims also reports later declarations it cannot
 carry. The object stream starts at sample zero. The auditor
 checks that origin against the output timestamps and against FFOA or the
-BWF time reference when present. A TrueHD stream with a timing gap always
-differs: the reader adds no samples for the gap, and the written file is
-silent there.
+BWF time reference when present. A TrueHD stream whose decode fills a timing
+gap with silence always differs, since the reader adds no samples for the gap.
+The reader mutes nothing either: decode a TrueHD stream that lost access units
+with `--on-burst keep` to compare it.
+A gap the decode [leaves as it is](truehd.md#damaged-access-units)
+makes no such difference.
 
 The dump shares OAMD parsing and PCM decoding with OADEC. The Python
 auditor independently reconstructs event values, parses the exported
@@ -833,11 +861,18 @@ Diagnostics use the IDs in the [conformance rules](conformance-rules.md)
 and the names in the [loss report schema](schemas/loss-report.schema.json).
 Render's `object_output.losses` can also contain `render-*` keys for
 [unapplied render metadata](render.md#what-the-renderer-does-and-from-which-document).
-The other warning kinds are `clipping`, `layout_change`, `declared_loss`,
-`integrity` and `warnings_omitted`. Error kinds are `io`, `no_stream`,
+The other warning kinds are `clipping`, `above_full_scale`, `layout_change`,
+`declared_loss`, `integrity`, `missing_samples`, `suspect_samples` and
+`warnings_omitted`. A `missing_samples`
+warning, which `decode` alone writes, as it does the next, says where a part of the programme is missing in `missing`, as the
+`delivery` lists it, and a `suspect_samples` warning says in `suspect` which
+samples rest on missing access units and what was muted of them. An `integrity` warning has what the decode found wrong
+where no other says why the run exits 7. Error kinds are `io`, `no_stream`,
 `refused`, `error`, `member_failed` and `receiver_closed`. Error records
 carry a message chain. The `finish` record carries
-the exit code and ends the log. A destination rejected before opening,
+the exit code and ends the log; that of a decode also carries `delivery`,
+the [state of the output](exit-codes.md#the-state-of-a-delivery), whatever the
+exit code. A destination rejected before opening,
 an interrupted process or a failed log write can leave no finish record.
 Each line is flushed. If a write fails after the log opens, decoding
 continues, the failure is reported once on stderr, and a successful
@@ -848,14 +883,22 @@ the receiving program to standard output.
 `decode --json` and `decode --report FILE` also describe DAMF, ADM and
 `--render` deliveries. These reports include the files written, whether
 they carry audio, the input bed channel counts for each set, the bed
-conformance setting, the ADM profile status,
+conformance setting, the timing of a render (`render_timing`), the dialogue
+level of a TrueHD render where it is not -31 dB (`dialogue_level`: `db`, and
+`applied`, which is false), the ADM profile status,
 the render layout, the duration and counts keyed by loss kind.
 `object_output.sets` lists the files, rate, channel count and samples
 for each set. At the top level, `output.rate` and `output.channels` are
 null when their values differ between sets. Use
-`--report -` for a report on standard output. For split object sets
-and JOC taps, use `--json` or `--report -`.
+`--report -` for a report on standard output; the summary in text then goes
+to standard error. A named report also works with split object sets and with
+`--joc-tap`, as long as it is none of the files the run reads or writes and
+not inside the tap directory. Standard output holds one JSON document, written when the run
+has ended, also where the two are given together and where the run fails
+([`exit-codes.md`](exit-codes.md#a-run-that-fails)).
 
 The schemas cover [event records](schemas/events.schema.json) and
 [decode reports](schemas/decode-report.schema.json), of one delivery or of
-every programme or presentation.
+every programme or presentation, or of a run that failed. New fields can be
+added under the same schema version, so a reader passes over those it does not
+know; a field that is taken away or changes its meaning raises it.

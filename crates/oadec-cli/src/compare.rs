@@ -186,7 +186,11 @@ pub fn run(source: &Source, reference: &Path, opts: &Options, err: &mut dyn Writ
         Ok(())
     })?;
     let leftover = reference.remaining()?;
-    let leftover_samples = leftover / (opts.format.bytes() as u64 * channels.max(1) as u64);
+    let sample = opts.format.bytes() as u64;
+    let row = sample * channels.max(1) as u64;
+    // what is over divides into whole samples of every channel, and bytes that
+    // make none: a header skipped wrong, another format or a file cut short
+    let (leftover_samples, odd) = (leftover / row, leftover % row);
     if session.stats().is_none() {
         // Nothing framed: the file is not a stream to judge but an unsupported
         // input, exit 2, as it is for every command that reports one.
@@ -211,10 +215,16 @@ pub fn run(source: &Source, reference: &Path, opts: &Options, err: &mut dyn Writ
         println!(
             "reference continues for {leftover_samples} more samples after the decoded stream"
         );
-    } else {
+    } else if odd == 0 {
         println!("lengths agree");
     }
-    let equal = mismatches == 0 && !reference_short && leftover_samples == 0 && compared > 0;
+    if odd > 0 {
+        let from = opts.skip + compared * sample + leftover_samples * row;
+        println!(
+            "reference has {odd} bytes left over from byte {from}: no whole sample of {channels} channels"
+        );
+    }
+    let equal = mismatches == 0 && !reference_short && leftover == 0 && compared > 0;
     println!("result: {}", if equal { "BIT-EXACT" } else { "DIFFERENT" });
     let stream = oadec_engine::verify::join_stream_check(check)?;
     let clean =

@@ -1,14 +1,16 @@
 //! The TrueHD object clock, with bounded segment replay for ambiguous headers.
 
 use anyhow::{Result, bail};
-use oadec_bits::{CRC8_SUBSTREAM, CRC8_SUBSTREAM_INIT, xor_bytes};
-use oadec_truehd::segment::{PARITY_XOR, TERMINATOR};
+use oadec_truehd::segment::TERMINATOR;
 use oadec_truehd::{
     AccessUnit, ParserState, RestartHeader, SampleBuffer, Segment, StreamConfig, StreamTiming,
     TimingModel, Unit,
 };
 
-use crate::decode::{gap_samples, source_of};
+use crate::burst::{Places, restarts_of};
+use crate::decode::{gap_samples, segment_checks, source_of};
+use crate::integrity::{Missing, MissingBasis};
+use crate::missing::{self, MissingList};
 
 #[derive(Default)]
 pub(super) struct Clock {
@@ -23,6 +25,16 @@ pub(super) struct Clock {
     damaged: [bool; 4],
     pub(super) concealed: u64,
     pub(super) checksum_faults: u64,
+    /// Samples of a whole access unit.
+    per_unit: u64,
+    /// Samples given so far, silence among them.
+    position: u64,
+    /// Where access units are missing.
+    pub(super) missing: MissingList,
+    /// The stretches that rest on access units which are missing.
+    pub(super) suspect: Places,
+    /// The invalid branches of the configurations before this one.
+    invalid_before: u64,
 }
 
 pub(super) struct Span {
@@ -32,11 +44,23 @@ pub(super) struct Span {
 }
 
 impl Clock {
+    /// The jumps of the timing that are no valid seamless branch, which the
+    /// checks of `verify` count beside a decode that has audio.
+    pub(super) fn invalid_branches(&self) -> u64 {
+        let here = self
+            .timing
+            .as_ref()
+            .map_or(0, TimingModel::invalid_branches);
+        self.invalid_before + here as u64
+    }
+
     pub(super) fn begin_again(&mut self) {
+        self.invalid_before = self.invalid_branches();
         self.timing = None;
         self.channels = None;
         self.replay.reset();
         self.damaged.fill(false);
+        self.suspect.close();
     }
 
     /// Advance past a framed unit whose directory could not be read.
@@ -45,13 +69,26 @@ impl Clock {
         self.replay.reset();
         self.previous_segments.clear();
         self.previous_ends.clear();
+        if self.given != 0 && unit.gap_before.is_some() {
+            // it has no restart header that says what was in the bytes
+            self.missing.push(Missing {
+                byte_offset: unit.offset,
+                sample: Some(self.position),
+                samples: None,
+                filled: false,
+                unfilled: None,
+                basis: MissingBasis::SkippedBytes,
+            });
+        }
         self.given += 1;
         self.concealed += 1;
+        self.position += self.per_unit;
+        self.suspect.pass(self.per_unit);
         if let Some(timing) = &mut self.timing {
             if let Some(header) = unit.bytes.get(..4) {
                 let length_words = u16::from_be_bytes([header[0], header[1]]) & 0xfff;
                 let input_timing = u16::from_be_bytes([header[2], header[3]]);
-                timing.begin_unit(input_timing, u32::from(length_words));
+                timing.begin_unread_unit(input_timing, u32::from(length_words));
             }
             timing.end_unit();
         }
@@ -138,11 +175,13 @@ impl Clock {
         };
 
         timing.begin_unit(au.header.input_timing, u32::from(au.header.length_words));
+        let late = timing.late_arrival().is_some();
         for i in 0..top {
             if let Some(header) = RestartHeader::peek(&unit.bytes[au.segment_range(i)], config, i) {
                 timing.restart_header(i, header.output_timing);
             }
         }
+        self.per_unit = u64::from(config.samples_per_au);
         let mut top_timing = None;
         if let Some(parsed) = parsed {
             for header in parsed.blocks.into_iter().filter_map(|block| block.restart) {
@@ -155,6 +194,7 @@ impl Clock {
         }
         let late_channel_change = visible_channels.is_some() && self.channels != visible_channels;
         timing.end_unit();
+        let branch = timing.unit_branch();
 
         let segments = &unit.bytes[au.segments_start..au.segments_end()];
         let repeated = if keep_duplicates {
@@ -181,6 +221,24 @@ impl Clock {
             .unwrap_or_default(),
             _ => 0,
         };
+        if self.given != 0
+            && let Some((samples, basis)) = missing::before_unit(
+                unit.gap_before.map(|gap| gap.bytes),
+                top_timing.and_then(|r| r.output_delta),
+                branch,
+                self.bytes as f64 / self.units as f64,
+                u32::from(config.samples_per_au),
+            )
+        {
+            self.missing.push(Missing {
+                byte_offset: unit.offset,
+                sample: Some(self.position + before),
+                samples,
+                filled: before > 0 && samples.is_some(),
+                unfilled: None,
+                basis,
+            });
+        }
         self.given += 1;
         if concealed {
             self.concealed += 1;
@@ -188,31 +246,24 @@ impl Clock {
             self.units += 1;
             self.bytes += unit.bytes.len() as u64;
         }
-        if repeated && before == 0 {
-            return Ok(None);
-        }
         let samples = if repeated {
             0
         } else {
             u64::from(config.samples_per_au.saturating_sub(trimmed))
         };
+        // a unit without a restart header has no silence before it
+        let at = (unit.offset, Some(self.position));
+        self.suspect.take(late, restarts_of(au), mask, at, samples);
+        if repeated && before == 0 {
+            return Ok(None);
+        }
+        self.position += before + samples;
         Ok(Some(Span {
             before,
             samples,
             late_channel_change,
         }))
     }
-}
-
-fn segment_checks(segment: &[u8], crc_present: bool) -> bool {
-    if !crc_present {
-        return true;
-    }
-    let Some((body, &[parity, crc])) = segment.split_last_chunk::<2>() else {
-        return false;
-    };
-    (xor_bytes(body) ^ PARITY_XOR == parity)
-        && CRC8_SUBSTREAM.update_bytes(CRC8_SUBSTREAM_INIT, body) == crc
 }
 
 fn looks_like_trim(segment: &[u8], crc_present: bool) -> bool {
@@ -363,5 +414,16 @@ mod tests {
         replay.start();
         replay.keep(&[0; 16], &config, 3, false);
         assert_eq!(replay.segments.len(), 1);
+    }
+
+    #[test]
+    fn a_change_ends_a_stretch_whatever_substreams_it_waited_for() {
+        let mut clock = Clock::default();
+        clock.suspect.take(true, 0, 0b1111, (7, Some(0)), 40);
+        clock.begin_again();
+        // an object presentation of fewer substreams
+        clock.suspect.take(false, 0b1011, 0b1011, (8, Some(40)), 40);
+        let places = clock.suspect.end();
+        assert_eq!((places.count(), places.kept()[0].samples), (1, 40));
     }
 }

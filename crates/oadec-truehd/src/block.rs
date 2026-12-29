@@ -272,6 +272,7 @@ impl Block {
             block.header = Some(BlockHeader::parse(reader, state, substream)?);
             block.header_bits = Some((start, reader.position()));
         }
+        let samples_per_au = state.samples_per_au;
         let ss = &mut state.substream[substream];
         if !ss.restart_seen {
             return Err(Error::malformed(format!(
@@ -289,7 +290,7 @@ impl Block {
             block.block_data_bits = Some(bits as u16);
         }
         let start = reader.position();
-        read_block_data(reader, ss, block.block_size, buf, true)?;
+        read_block_data(reader, ss, block.block_size, samples_per_au, buf, true)?;
         if let Some(expected) = block.block_data_bits {
             block.block_data_bits_ok = reader.position() - start == usize::from(expected);
         }
@@ -318,7 +319,8 @@ impl Block {
 /// bytes from up to 39 bits ahead of the sample it is in.
 const FAST_LOOKAHEAD: usize = 104;
 
-/// Reads `block_size` samples of every coded channel into `buf`.
+/// Reads `block_size` samples of every coded channel into `buf`, which holds
+/// no more than the `samples_per_au` of an access unit.
 ///
 /// With `fast` (always, but for the tests that hold the two loops together)
 /// the samples that cannot run out of bits, whatever they hold, are read by a
@@ -335,10 +337,11 @@ fn read_block_data(
     reader: &mut BitReader<'_>,
     ss: &SubstreamState,
     block_size: usize,
+    samples_per_au: usize,
     buf: &mut SampleBuffer,
     fast: bool,
 ) -> Result<()> {
-    if buf.len + block_size > MAX_SAMPLES_PER_AU {
+    if buf.len + block_size > samples_per_au.min(MAX_SAMPLES_PER_AU) {
         return Err(Error::malformed(format!(
             "block of {block_size} samples overflows the access unit ({} already decoded)",
             buf.len
@@ -1054,7 +1057,14 @@ pub(crate) mod tests {
                     len: already,
                     ..SampleBuffer::default()
                 };
-                let r = read_block_data(&mut reader, ss, block_size, &mut buf, fast);
+                let r = read_block_data(
+                    &mut reader,
+                    ss,
+                    block_size,
+                    MAX_SAMPLES_PER_AU,
+                    &mut buf,
+                    fast,
+                );
                 (
                     format!("{r:?}"),
                     reader.position(),
@@ -1079,5 +1089,48 @@ pub(crate) mod tests {
             whole > 600 && failed > 600 && fast_samples > 1000,
             "{whole} {failed} {fast_samples}"
         );
+    }
+
+    /// The blocks of a segment hold no more samples than the access unit
+    /// has, at every rate: 40, 80 or 160.
+    #[test]
+    fn r19_p11_blocks_past_the_end_of_the_access_unit_are_refused() {
+        for samples_per_au in [40, 80, 160] {
+            for (sizes, holds) in [
+                ([24, 16], true),
+                ([32, 8], true),
+                ([24, 24], false),
+                ([40, 8], false),
+            ] {
+                let mut state = atmos_state();
+                state.samples_per_au = samples_per_au;
+                let mut buf = SampleBuffer {
+                    len: samples_per_au - 40,
+                    ..SampleBuffer::default()
+                };
+                let mut last = None;
+                for (k, size) in sizes.into_iter().enumerate() {
+                    let mut w = BitWriter::default();
+                    w.push(1, 1);
+                    w.push(1, u64::from(k == 0));
+                    if k == 0 {
+                        push_restart_header(&mut w, SYNC_A, 0, 0, 0, false);
+                    }
+                    push_plain_block_header(&mut w, size, 0, 0, 1);
+                    w.push(usize::from(size), 0);
+                    last = Some(Block::parse(
+                        &mut BitReader::new(&w.bytes),
+                        &mut state,
+                        0,
+                        &mut buf,
+                    ));
+                }
+                assert_eq!(
+                    last.unwrap().is_ok(),
+                    holds,
+                    "{sizes:?} of {samples_per_au}"
+                );
+            }
+        }
     }
 }

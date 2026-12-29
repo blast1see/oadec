@@ -24,8 +24,18 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use oadec_spatial::caf::{CafFormat, CafWriter};
+#[cfg(windows)]
+use oadec_spatial::staged::dos_device;
+use oadec_spatial::staged::{Closed, Settled, Staged, open_to_write, put_on_disk, settle};
+pub use oadec_spatial::staged::{Cut, Delivered};
 
 use crate::decode::{PcmSink, WavOut, WavSample, WavSpec};
+use crate::integrity::{Reason, Record, WrittenOutput};
+
+mod tail;
+use tail::Ending;
+pub(crate) use tail::LastBytes;
+pub use tail::{access_units_end_short, ends_inside_a_unit};
 
 /// The container of a decode to samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,6 +284,16 @@ impl Clipping {
         let gain = 10f64.powf(hundredths as f64 / 100.0 / 20.0);
         float_to_int(self.peak * gain as f32, self.bits).1
             || float_to_int((f64::from(self.peak) * gain) as f32, self.bits).1
+    }
+
+    /// What a report says of it.
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "samples": self.samples,
+            "peak_dbfs": self.peak_dbfs(),
+            "gain_db": self.gain_db(),
+        })
     }
 
     /// What a run says of it, on stderr; nothing where nothing was clipped.
@@ -594,24 +614,15 @@ impl Output {
 /// In the tests, a file of an output whose file name holds this (not a
 /// directory above it) is opened for reading once it is made, so that
 /// writing it fails as a full disk makes it fail: the failure is the
-/// system's, at the write it comes at. The feature `fails-to-write`, test
-/// only, puts it in a build for the tests of the command.
-#[cfg(any(test, feature = "fails-to-write"))]
+/// system's, at the write it comes at. [`Staged::create`] does it, where the
+/// feature `fails-to-write`, test only, puts it in the build.
+#[cfg(test)]
 pub(crate) const FAILS_TO_WRITE: &str = "fails-to-write";
 
-/// Makes a file of an output.
-fn create_file(path: &Path, input: &OutputGuard) -> io::Result<File> {
-    let file = input.create(path)?;
-    #[cfg(any(test, feature = "fails-to-write"))]
-    if path
-        .file_name()
-        .is_some_and(|n| n.to_string_lossy().contains(FAILS_TO_WRITE))
-    {
-        drop(file);
-        return File::open(path);
-    }
-    Ok(file)
-}
+/// In the tests, a file of an output whose file name holds this is written as
+/// any other and cannot be put on the disk, where it is asked to be.
+#[cfg(test)]
+pub(crate) const FAILS_TO_SYNC: &str = "fails-to-sync";
 
 /// Duplicates a standard stream only when it is a redirected regular file.
 ///
@@ -693,9 +704,57 @@ pub struct OutputGuard {
     identity: Option<(u64, u64)>,
     #[cfg(windows)]
     input: Option<std::sync::Arc<File>>,
+    /// Where the end of the input is looked at once it has been read.
+    ending: Ending,
+    /// Where the outputs of the input say what they came to.
+    record: Record,
 }
 
 impl OutputGuard {
+    /// The record the outputs of the input are written to as they are closed.
+    #[must_use]
+    pub const fn record(&self) -> &Record {
+        &self.record
+    }
+
+    /// The guard of an input whose outputs are written to `record`.
+    #[must_use]
+    pub fn recorded(mut self, record: &Record) -> Self {
+        self.record = record.clone();
+        self
+    }
+
+    /// Whether the input, once it was read, ended inside a unit: no output of
+    /// it is the whole programme.
+    #[must_use]
+    pub fn input_is_cut(&self) -> bool {
+        self.ending.is_inside_a_unit()
+    }
+
+    /// `reader`, which reads the input of this guard. The last bytes of an
+    /// input that cannot be read again, a pipe, are kept as they are read,
+    /// so that an output of it is partial where that of a file is.
+    pub fn follow(&mut self, reader: Box<dyn io::Read + Send>) -> Box<dyn io::Read + Send> {
+        self.ending.follow(reader)
+    }
+
+    /// The guard of an input whose last bytes are kept in `last` as they are
+    /// read.
+    pub(crate) fn ending_as_read(&self, last: &LastBytes) -> Self {
+        let mut guard = self.clone();
+        if let Ending::Unknown = guard.ending {
+            guard.ending = Ending::Read(last.clone());
+        }
+        guard
+    }
+
+    /// The guard of an input in memory, which `read` gives in order.
+    pub(crate) fn ending_in(&self, read: impl FnOnce(&LastBytes)) -> Self {
+        let last = LastBytes::default();
+        read(&last);
+        self.ending_as_read(&last)
+    }
+
     /// Protects the regular file redirected to standard input, if any.
     ///
     /// # Errors
@@ -745,12 +804,17 @@ impl OutputGuard {
             use std::os::unix::fs::MetadataExt as _;
             Ok(Self {
                 identity: Some((metadata.dev(), metadata.ino())),
+                ending: Ending::of(std::sync::Arc::new(File::open(path)?)),
+                record: Record::default(),
             })
         }
         #[cfg(windows)]
         {
+            let input = std::sync::Arc::new(File::open(path)?);
             Ok(Self {
-                input: Some(std::sync::Arc::new(File::open(path)?)),
+                input: Some(input.clone()),
+                ending: Ending::of(input),
+                record: Record::default(),
             })
         }
         #[cfg(not(any(unix, windows)))]
@@ -772,12 +836,17 @@ impl OutputGuard {
             use std::os::unix::fs::MetadataExt as _;
             Ok(Self {
                 identity: Some((metadata.dev(), metadata.ino())),
+                ending: Ending::of(std::sync::Arc::new(file.try_clone()?)),
+                record: Record::default(),
             })
         }
         #[cfg(windows)]
         {
+            let input = std::sync::Arc::new(file.try_clone()?);
             Ok(Self {
-                input: Some(std::sync::Arc::new(file.try_clone()?)),
+                input: Some(input.clone()),
+                ending: Ending::of(input),
+                record: Record::default(),
             })
         }
         #[cfg(not(any(unix, windows)))]
@@ -825,21 +894,15 @@ impl OutputGuard {
     }
 
     fn check_writable(&self, path: &Path) -> io::Result<()> {
-        let file = File::options().write(true).open(path)?;
-        if let Ok(metadata) = file.metadata()
-            && metadata.is_file()
-        {
-            self.check_regular(path, &metadata)?;
-        }
-        Ok(())
+        self.check_regular(path, &open_to_write(path)?)
     }
 
     /// Checks an existing target before opening any of a group of files.
     /// Special files are opened only when the writer is ready to use them.
     ///
     /// # Errors
-    /// On an alias of the input file or an existing file that cannot be
-    /// opened for writing on Windows.
+    /// On an alias of the input file or an existing file that is closed to
+    /// writing on Windows. One that another program holds is no error here.
     pub fn check(&self, path: &Path) -> io::Result<()> {
         #[cfg(unix)]
         if self.identity.is_some()
@@ -965,13 +1028,51 @@ impl OutputGuard {
         File::create(path)
     }
 
+    /// Makes the file to write for an accepted output, beside its name
+    /// ([`Staged`]): the file that is there stays as it is.
+    ///
+    /// # Errors
+    /// When the output cannot be made, when the file at its name is closed
+    /// to writing, or when it is the input.
+    fn stage(&self, path: &Path) -> io::Result<(Staged, File)> {
+        Staged::create_checked(path, |at, there| self.check_regular(at, there))
+    }
+
+    /// Why an output of the input, whose closed files are `files`, is not the
+    /// whole of it: `cut`, where the decode knows, or that the input ends
+    /// inside a unit.
+    pub(crate) fn cut(&self, cut: Option<Cut>, files: &[Closed]) -> Option<Cut> {
+        let moved = files.iter().any(|file| !file.is_direct());
+        cut.or_else(|| (moved && self.ending.is_inside_a_unit()).then_some(Cut::Input))
+    }
+
+    /// Ends an output of the input ([`settle`]): no file of it is kept under
+    /// the name of the input.
+    #[must_use]
+    pub fn settle(&self, files: Vec<Closed>, cut: Option<Cut>) -> Settled {
+        settle(files, cut, |name| self.check(name).is_err())
+    }
+
+    /// [`OutputGuard::check_new_file`] of a report that is written in place,
+    /// which no other program may hold.
+    ///
+    /// # Errors
+    /// Those of [`OutputGuard::check_new_file`], and that of opening it.
+    pub fn check_sidecar(&self, path: &Path) -> io::Result<()> {
+        self.check_new_file(path)?;
+        if path.metadata().is_ok_and(|m| m.is_file()) {
+            File::options().write(true).open(path)?;
+        }
+        Ok(())
+    }
+
     /// Checks a late-written report without creating it or truncating a
     /// previous report. A device or pipe is only opened for the actual write.
     ///
     /// # Errors
-    /// On an input alias, an inaccessible existing file, or a missing or
+    /// On an input alias, an existing file closed to writing, or a missing or
     /// invalid parent directory.
-    pub fn check_sidecar(&self, path: &Path) -> io::Result<()> {
+    pub fn check_new_file(&self, path: &Path) -> io::Result<()> {
         match path.metadata() {
             Ok(m) if m.is_file() || m.is_dir() => self.check_writable(path)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -1040,7 +1141,25 @@ fn same_existing_file(
         if a == b || a.canonicalize()? == b.canonicalize()? {
             return Ok(true);
         }
-        OutputGuard::same_open_file(&File::open(a)?, &File::open(b)?)
+        // The files of a set can be made in one moment. One that another
+        // program holds for itself alone cannot be opened: where the other
+        // name is open meanwhile, it leads to another file. Where neither can
+        // be opened, both can lead to the one file that is held.
+        let held = |e: &io::Error| matches!(e.raw_os_error(), Some(32 | 33));
+        let (open, other) = match File::open(a) {
+            Err(e) if held(&e) => (b, a),
+            _ => (a, b),
+        };
+        File::open(open)
+            .and_then(|open| match File::open(other) {
+                Ok(other) => OutputGuard::same_open_file(&open, &other),
+                Err(e) if held(&e) => Ok(false),
+                Err(e) => Err(e),
+            })
+            .map_err(|e| {
+                let (a, b) = (a.display(), b.display());
+                io::Error::new(e.kind(), format!("{a} cannot be told from {b}: {e}"))
+            })
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -1065,35 +1184,6 @@ pub fn location(path: &Path) -> io::Result<Option<PathBuf>> {
         return Ok(None);
     }
     resolved_path(path).map(Some)
-}
-
-#[cfg(windows)]
-fn dos_device(path: &Path) -> bool {
-    use std::path::{Component, Prefix};
-    if matches!(path.components().next(), Some(Component::Prefix(prefix)) if prefix.kind().is_verbatim())
-    {
-        return false;
-    }
-    let name = path.file_name().or_else(|| match path.components().next() {
-        Some(Component::Prefix(prefix)) => match prefix.kind() {
-            Prefix::DeviceNS(name) => Some(name),
-            _ => None,
-        },
-        _ => None,
-    });
-    name.is_some_and(|name| {
-        let upper = name.to_string_lossy().to_ascii_uppercase();
-        let stem = upper.split('.').next().unwrap_or_default().trim_end();
-        matches!(stem, "NUL" | "CON" | "PRN" | "AUX" | "CONIN$" | "CONOUT$")
-            || ["COM", "LPT"].iter().any(|&prefix| {
-                stem.strip_prefix(prefix).is_some_and(|n| {
-                    matches!(
-                        n,
-                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                    )
-                })
-            })
-    })
 }
 
 fn resolved_path(path: &Path) -> io::Result<PathBuf> {
@@ -1124,6 +1214,131 @@ fn resolved_path(path: &Path) -> io::Result<PathBuf> {
 /// reader to guess which one, and on which disk. The kind is kept.
 fn writing(path: &Path, e: io::Error) -> io::Error {
     io::Error::new(e.kind(), format!("writing {}: {e}", path.display()))
+}
+
+/// The line of an output whose files, `delivered`, are kept beside the names
+/// asked for.
+pub(crate) fn partial_said(delivered: &[Delivered]) -> Option<String> {
+    let why = delivered.iter().find_map(|file| file.partial)?;
+    let names: Vec<String> = delivered
+        .iter()
+        .map(|file| file.path.display().to_string())
+        .collect();
+    Some(format!(
+        "warning: the output is partial ({}): {}",
+        why.words(),
+        names.join(" ")
+    ))
+}
+
+/// One file written beside its name and moved onto it once it is whole: a
+/// report, or the stream a command writes. Dropped before
+/// [`NewFile::finish`] it leaves nothing, and the file that was at its name
+/// as it was; where the new one cannot be removed, that is said on standard
+/// error, unless [`NewFile::given_up`] was asked for it.
+#[derive(Debug)]
+pub struct NewFile {
+    /// `None` once the file is finished or given up, as `staged` is.
+    out: Option<BufWriter<File>>,
+    staged: Option<Staged>,
+    input: OutputGuard,
+    /// What a failure could not take back.
+    not_taken_back: Vec<String>,
+}
+
+impl NewFile {
+    /// Makes the file for the output `path` of a run that reads `input`.
+    ///
+    /// # Errors
+    /// When the file cannot be made, or `path` is the input.
+    pub fn create(path: &Path, input: OutputGuard) -> io::Result<Self> {
+        let (staged, file) = input.stage(path)?;
+        Ok(Self {
+            staged: Some(staged),
+            out: Some(BufWriter::with_capacity(1 << 20, file)),
+            input,
+            not_taken_back: Vec::new(),
+        })
+    }
+
+    /// Writes the last bytes out, and puts the file on the disk where it is to
+    /// replace another: what can still fail of [`NewFile::finish`] is its name.
+    /// Files of one run that end one by one are all made ready before the first
+    /// of them is finished. One that is `cut` replaces none.
+    ///
+    /// # Errors
+    /// When its bytes cannot be written, or do not get to the disk.
+    pub fn ready(&mut self, cut: Option<Cut>) -> io::Result<()> {
+        let mut ready = self.flush();
+        let Some(staged) = &mut self.staged else {
+            return ready;
+        };
+        if ready.is_ok() && cut.is_none() {
+            ready = put_on_disk(std::slice::from_mut(staged))
+                .map(|_| ())
+                .map_err(|(_, e)| e);
+        }
+        ready.map_err(|e| writing(staged.asked(), e))
+    }
+
+    /// Ends the file: at its name, or beside it where it is `cut`.
+    ///
+    /// # Errors
+    /// When its last bytes cannot be written, or its name cannot be had; the
+    /// error of the second says where the file is.
+    pub fn finish(&mut self, cut: Option<Cut>) -> io::Result<Delivered> {
+        let flushed = self.flush();
+        let staged = self.staged.as_ref().ok_or_else(ended)?;
+        flushed.map_err(|e| writing(staged.asked(), e))?;
+        self.out = None;
+        let closed = self.staged.take().map(|staged| Closed::file(staged, false));
+        let mut settled = self.input.settle(closed.into_iter().collect(), cut);
+        match settled.error {
+            Some(e) => {
+                self.not_taken_back.extend(settled.lines);
+                Err(e)
+            }
+            None => Ok(settled.delivered.remove(0)),
+        }
+    }
+
+    /// Removes the file, unless it is finished. Hands over a line for what
+    /// could not be taken back, for the error of the failure to carry
+    /// ([`carrying`]), and keeps none.
+    pub fn given_up(&mut self) -> Vec<String> {
+        // closed first, which Windows needs
+        self.out = None;
+        let left = self.staged.take().and_then(Staged::discard);
+        self.not_taken_back.extend(left);
+        std::mem::take(&mut self.not_taken_back)
+    }
+}
+
+/// The error of a [`NewFile`] used after its end.
+fn ended() -> io::Error {
+    io::Error::other("the file has ended")
+}
+
+impl Write for NewFile {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.out.as_mut().ok_or_else(ended)?.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.as_mut().ok_or_else(ended)?.flush()
+    }
+}
+
+impl Drop for NewFile {
+    #[allow(
+        clippy::print_stderr,
+        reason = "a file left behind is said, and a drop has no caller to tell"
+    )]
+    fn drop(&mut self) {
+        for line in self.given_up() {
+            eprintln!("{line}");
+        }
+    }
 }
 
 /// Bytes a file buffers before it writes: one file of every channel takes
@@ -1247,6 +1462,11 @@ pub fn causes(error: &anyhow::Error) -> impl Iterator<Item = &(dyn std::error::E
 ///
 /// # The files it removes
 ///
+/// The files are written beside the names asked for and take them, all
+/// together, when the output is finished (docs/output.md, *When output files
+/// open*): until then, and where it fails, the files that were there stay.
+/// Partial output is kept beside its name ([`PcmFile::delivered`]).
+///
 /// A `PcmFile` removes the files it made itself, and no other, in these
 /// cases only (docs/output.md, *When writing fails*):
 ///
@@ -1258,17 +1478,15 @@ pub fn causes(error: &anyhow::Error) -> impl Iterator<Item = &(dyn std::error::E
 /// - [`PcmSink::nothing`], which a decode calls where it refuses the
 ///   stream or the stream holds nothing;
 /// - a `PcmFile` dropped while its files are still open, `finish` never
-///   called: the files are closed with the samples they hold, as a decode
-///   that fails on its stream leaves them, and all removed only where
-///   closing one of them fails.
+///   called: files that hold samples are closed and kept as partial, as a
+///   decode that fails on its stream leaves them, and removed only where
+///   closing one of them fails; files that hold none are removed.
 ///
 /// A `PcmFile` finished, or dropped with its files closed, removes nothing.
 /// A file it cannot remove stays; the line that says so is kept for
 /// [`PcmFile::given_up`] to hand over, and a `PcmFile` dropped with
 /// lines nobody took says them on standard error, where nothing else could
-/// say them. The file
-/// [`PcmFile::create_as`] makes at once, over one of the same name, is a new
-/// file: the one there before is gone whatever happens next.
+/// say them.
 #[derive(Debug)]
 pub struct PcmFile {
     path: PathBuf,
@@ -1281,8 +1499,25 @@ pub struct PcmFile {
     masks: Vec<u32>,
     /// The file, or the file of each channel once the first frame is in.
     outs: Vec<Output>,
-    /// Every file made, in the order of the channels.
+    /// Every file, in the order of the channels: the names asked for, and
+    /// once the output is finished the names the files have.
     made: Vec<PathBuf>,
+    /// The files as they are written, beside those names, until the output
+    /// is finished or taken back.
+    staged: Vec<Staged>,
+    /// Where the files ended up ([`PcmFile::delivered`]).
+    delivered: Vec<Delivered>,
+    /// Why the output is not the whole of what was asked for, where it is
+    /// known to be not.
+    cut: Option<Cut>,
+    /// Samples were written.
+    sampled: bool,
+    /// Bytes handed over, and those of a sample of every channel.
+    taken: u64,
+    frame_bytes: u64,
+    rate: u32,
+    /// The member of the run the output is of ([`PcmFile::of_member`]).
+    member: Option<u8>,
     converter: Option<Converter>,
     /// Bytes of a sample written.
     sample_bytes: usize,
@@ -1301,6 +1536,9 @@ pub struct PcmFile {
     /// The label of a split output's file goes after the whole name
     /// ([`PcmFile::labels_after_the_name`]).
     labels_last: bool,
+    /// The name ends in a label or a number that is no extension
+    /// ([`PcmFile::ends_in_a_label`]).
+    label_ends: bool,
     converted: Vec<u8>,
     lanes: Vec<Vec<u8>>,
 }
@@ -1367,6 +1605,14 @@ impl PcmFile {
             masks: Vec::new(),
             outs: Vec::new(),
             made: Vec::new(),
+            staged: Vec::new(),
+            delivered: Vec::new(),
+            cut: None,
+            sampled: false,
+            taken: 0,
+            frame_bytes: 1,
+            rate: 0,
+            member: None,
             converter: None,
             sample_bytes: 0,
             begun: false,
@@ -1375,15 +1621,17 @@ impl PcmFile {
             not_taken_back: Vec::new(),
             first_sample: 0,
             labels_last: false,
+            label_ends: false,
             converted: Vec::new(),
             lanes: Vec::new(),
         }
     }
 
     fn open_single(&mut self) -> io::Result<()> {
-        let file = create_file(&self.path, &self.input)?;
+        let (staged, file) = self.input.stage(&self.path)?;
         self.outs
             .push(Output::Raw(BufWriter::with_capacity(self.buffer, file)));
+        self.staged.push(staged);
         self.made.push(self.path.clone());
         Ok(())
     }
@@ -1397,13 +1645,53 @@ impl PcmFile {
         self.labels_last = true;
     }
 
+    /// The name ends in what a decode put after a name without an
+    /// extension, `film.p0` of `film`: partial output is `film.p0.partial`,
+    /// and not `film.partial.p0`. The files of a split output of such a name
+    /// end in their labels, or in it, and are the same.
+    pub fn ends_in_a_label(&mut self) {
+        self.label_ends = true;
+    }
+
+    /// The output is of the member `id` of a run that writes several beside
+    /// one another.
+    pub fn of_member(&mut self, id: u8) {
+        self.member = Some(id);
+    }
+
+    /// Whether `.partial` goes at the end of the names of the files.
+    fn partial_at_the_end(&self) -> bool {
+        self.labels_last || self.label_ends || (self.form.split && self.path.extension().is_none())
+    }
+
+    /// The input of an output made without it.
+    pub(crate) fn of_input(&mut self, input: &OutputGuard) {
+        self.input = input.clone();
+    }
+
     /// The form the output was made with.
     #[must_use]
     pub const fn form(&self) -> PcmForm {
         self.form
     }
 
-    /// The files made, in the order of the channels of a split output.
+    /// Where the files are, in the order of the channels, once the output
+    /// is finished, and why where that is not at the names asked for: the
+    /// one record of it, for whatever reports the run.
+    #[must_use]
+    pub fn delivered(&self) -> &[Delivered] {
+        &self.delivered
+    }
+
+    /// The files are kept beside the names asked for, where they are.
+    #[must_use]
+    pub fn partial_said(&self) -> Option<String> {
+        partial_said(&self.delivered)
+    }
+
+    /// The files, in the order of the channels of a split output: under the
+    /// names asked for, and once the output is finished under those they
+    /// have.
     #[must_use]
     pub fn paths(&self) -> &[PathBuf] {
         &self.made
@@ -1446,25 +1734,151 @@ impl PcmFile {
 
     /// Closes the files, whatever closing them says, and removes them. A
     /// file that cannot be removed is kept to be said
-    /// ([`PcmFile::given_up`]).
+    /// ([`PcmFile::given_up`]). Files that have their names already are no
+    /// longer the output's to remove.
     fn take_back(&mut self) {
         // closed before they are removed, which Windows needs
         self.outs.clear();
-        for path in self.made.drain(..) {
-            self.not_taken_back
-                .extend(oadec_spatial::remove_taken_back(&path));
+        if !self.staged.is_empty() {
+            self.made.clear();
+        }
+        for file in self.staged.drain(..) {
+            self.not_taken_back.extend(file.discard());
         }
     }
 
-    /// The output is given up, as a decode that fails gives it up: a file
-    /// still open is closed with the samples it holds, as a `PcmFile`
-    /// dropped closes it (a close that fails takes every file back). Hands
-    /// over a line for each file a failure or [`PcmSink::nothing`] took back
-    /// and could not remove, in the order it tried, and keeps none: the
-    /// caller says them, before the error of the failure ([`carrying`]).
+    /// Closes the files: they are whole then and not yet under their names
+    /// ([`PcmFile::finish_together`]).
+    ///
+    /// # Errors
+    /// When a file cannot be closed; every file of the output is taken back
+    /// then.
+    pub fn seal(&mut self) -> io::Result<()> {
+        if self.failed {
+            return Err(io::Error::other("the output was taken back"));
+        }
+        let mut closed = Ok(());
+        let mut outs = std::mem::take(&mut self.outs).into_iter().enumerate();
+        for (k, out) in outs.by_ref() {
+            match out.finish() {
+                Ok(long) => self.long_form |= long,
+                Err(e) => {
+                    closed = Err(writing(&self.made[k], e));
+                    break;
+                }
+            }
+        }
+        // the files after a failed one are closed, and taken back with it
+        drop(outs);
+        self.failing(closed)
+    }
+
+    /// Closes the files, and puts them on the disk where they are to replace
+    /// others: what can still fail of [`PcmSink::finish`] is a name. Outputs
+    /// that end one by one, and are taken back together where one of them
+    /// cannot be written, are all made ready before the first of them is
+    /// finished. One that is cut replaces none.
+    ///
+    /// # Errors
+    /// When a file cannot be closed or its bytes do not get to the disk; every
+    /// file of the output is taken back then.
+    pub fn ready(&mut self) -> io::Result<()> {
+        self.seal()?;
+        if self.cut.is_some() || self.input.ending.is_inside_a_unit() {
+            return Ok(());
+        }
+        let on_disk = put_on_disk(&mut self.staged)
+            .map(|_| ())
+            .map_err(|(k, e)| writing(self.staged[k].asked(), e));
+        self.failing(on_disk)
+    }
+
+    /// Ends outputs of one input that make a whole together, the parts of a
+    /// decode: every file takes its name, or, where one of them is cut short
+    /// or the input ends inside a unit, every file is kept beside it as
+    /// partial, and the files that were there stay ([`PcmFile::delivered`]).
+    ///
+    /// # Errors
+    /// When a file cannot be closed or its bytes do not reach the disk:
+    /// every file is taken back then. When a name cannot be had: the files
+    /// are kept beside their names, and the error says where.
+    pub fn finish_together(files: &mut [&mut Self]) -> io::Result<()> {
+        let mut sealed = Ok(());
+        for file in files.iter_mut() {
+            sealed = sealed.and_then(|()| file.seal());
+        }
+        if sealed.is_err() {
+            for file in files.iter_mut() {
+                file.take_back();
+            }
+            return sealed;
+        }
+        let Some(first) = files.first() else {
+            return Ok(());
+        };
+        let input = first.input.clone();
+        let closed: Vec<Closed> = files
+            .iter_mut()
+            .flat_map(|file| {
+                let at_the_end = file.partial_at_the_end();
+                let staged = std::mem::take(&mut file.staged);
+                staged
+                    .into_iter()
+                    .map(move |file| Closed::file(file, at_the_end))
+            })
+            .collect();
+        let cut = input.cut(files.iter().find_map(|file| file.cut), &closed);
+        if cut.is_some() && !files.iter().any(|file| file.sampled) {
+            // nothing of the decode is in them
+            for file in files.iter_mut() {
+                file.made.clear();
+            }
+            let lines = closed.into_iter().flat_map(Closed::discard);
+            files[0].not_taken_back.extend(lines);
+            return Ok(());
+        }
+        if closed.is_empty() {
+            return Ok(());
+        }
+        let settled = input.settle(closed, cut);
+        // bytes that did not get to the disk are a failed write
+        let failed = settled.error.is_some() && settled.delivered.is_empty();
+        let mut delivered = settled.delivered.into_iter();
+        for file in files.iter_mut() {
+            file.failed = failed;
+            file.delivered = delivered.by_ref().take(file.made.len()).collect();
+            file.made = file.delivered.iter().map(|d| d.path.clone()).collect();
+            input.record.written(
+                file.member,
+                WrittenOutput {
+                    files: file.delivered.iter().map(Into::into).collect(),
+                    samples: file.taken / file.frame_bytes,
+                    rate: file.rate,
+                    // what is not moved, a device, is partial all the same
+                    cut: cut
+                        .or_else(|| input.input_is_cut().then_some(Cut::Input))
+                        .map(Reason::Cut),
+                },
+            );
+        }
+        files[0].not_taken_back.extend(settled.lines);
+        settled.error.map_or(Ok(()), Err)
+    }
+
+    /// The output is given up, as a decode that fails gives it up: files
+    /// that hold samples are closed and kept as partial, as a `PcmFile`
+    /// dropped keeps them (a close that fails takes every file back), and
+    /// files that hold none are removed. Hands over the line that says where
+    /// the files kept are, and a line for each file a failure or
+    /// [`PcmSink::nothing`] took back and could not remove, in the order it
+    /// tried, and keeps none: the caller says them, before the error of the
+    /// failure ([`carrying`]).
     pub fn given_up(&mut self) -> Vec<String> {
-        if !self.outs.is_empty() {
-            let _ = PcmSink::finish(self);
+        if !self.staged.is_empty() {
+            self.cut.get_or_insert(Cut::Decode);
+            if PcmSink::finish(self).is_ok() {
+                self.not_taken_back.extend(self.partial_said());
+            }
         }
         std::mem::take(&mut self.not_taken_back)
     }
@@ -1491,11 +1905,13 @@ impl PcmFile {
     }
 
     /// What a run says of the output after its summary: the files of a
-    /// split output, and the samples a conversion clipped.
+    /// split output, where partial output is, and the samples a conversion
+    /// clipped.
     #[must_use]
     pub fn said(&self) -> Vec<String> {
         self.files_said()
             .into_iter()
+            .chain(self.partial_said())
             .chain(self.clipping().and_then(|c| c.said()))
             .collect()
     }
@@ -1517,8 +1933,11 @@ impl PcmFile {
             paths.push(path);
         }
         for (k, path) in paths.into_iter().enumerate() {
-            let file = create_file(&path, &self.input)
+            let (staged, file) = self
+                .input
+                .stage(&path)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+            self.staged.push(staged);
             self.made.push(path);
             let raw = BufWriter::with_capacity(MONO_BUFFER, file);
             let mono = WavSpec {
@@ -1558,6 +1977,8 @@ impl PcmSink for PcmFile {
             return Ok(());
         }
         self.begun = true;
+        self.frame_bytes = (usize::from(spec.channels) * spec.sample.bytes()).max(1) as u64;
+        self.rate = spec.rate;
         let written = self.form.written(spec);
         self.converter = Converter::new(spec.sample, written.sample);
         self.sample_bytes = written.sample.bytes();
@@ -1591,6 +2012,8 @@ impl PcmSink for PcmFile {
     }
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.sampled |= !bytes.is_empty();
+        self.taken += bytes.len() as u64;
         let written = if self.failed {
             Err(io::Error::other("the output was taken back"))
         } else if !self.form.split && self.converter.is_none() {
@@ -1604,27 +2027,20 @@ impl PcmSink for PcmFile {
         self.failing(written)
     }
 
-    /// Closes the files. An output taken back ([`PcmFile::failed`]) has none
-    /// to close: finishing it fails, as writing to it does, so that no
-    /// caller takes it for a decode written.
+    /// Closes the files and gives them their names
+    /// ([`PcmFile::finish_together`]). An output taken back
+    /// ([`PcmFile::failed`]) has none to close: finishing it fails, as
+    /// writing to it does, so that no caller takes it for a decode written.
     fn finish(&mut self) -> io::Result<()> {
-        if self.failed {
-            return Err(io::Error::other("the output was taken back"));
-        }
-        let mut closed = Ok(());
-        let mut outs = std::mem::take(&mut self.outs).into_iter().enumerate();
-        for (k, out) in outs.by_ref() {
-            match out.finish() {
-                Ok(long) => self.long_form |= long,
-                Err(e) => {
-                    closed = Err(writing(&self.made[k], e));
-                    break;
-                }
-            }
-        }
-        // the files after a failed one are closed, and taken back with it
-        drop(outs);
-        self.failing(closed)
+        Self::finish_together(&mut [self])
+    }
+
+    fn left_out(&mut self) {
+        self.sampled = true;
+    }
+
+    fn ends_early(&mut self, why: Cut) {
+        self.cut.get_or_insert(why);
     }
 
     fn nothing(&mut self) {
@@ -1640,11 +2056,10 @@ impl PcmSink for PcmFile {
 
 impl Drop for PcmFile {
     /// A file still open, of a decode that failed on something other than
-    /// writing it, is closed with the samples it holds, as it always was;
+    /// writing it, is closed with the samples it holds and kept as partial;
     /// one whose closing fails is taken back with every other file of the
-    /// output, as a failed [`PcmSink::finish`] takes them. A file that could
-    /// not be taken back, and that nobody was told of
-    /// ([`PcmFile::given_up`]), is said here on standard error: there
+    /// output, as a failed [`PcmSink::finish`] takes them. What nobody was
+    /// told of ([`PcmFile::given_up`]) is said here on standard error: there
     /// is no one to hand it to.
     #[allow(
         clippy::print_stderr,
@@ -2174,9 +2589,9 @@ mod tests {
         let dir = temp("nothing");
         let one = dir.join("one.w64");
         let mut file = PcmFile::create_as(&one, PcmForm::of(Container::W64)).unwrap();
-        assert!(one.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         file.nothing();
-        assert!(!one.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         let name = dir.join("two.caf");
         let mut split = PcmFile::create_as(
             &name,
@@ -2188,7 +2603,7 @@ mod tests {
         .unwrap();
         split.channel_names(&["L".into(), "R".into()], &[0x1, 0x2]);
         split.begin(spec(2, 0x3, WavSample::Float32)).unwrap();
-        assert!(dir.join("two.L.caf").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         split.nothing();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2207,7 +2622,7 @@ mod tests {
             file.write(&s24_bytes(&[1, -1, 2, -2, 3, -3])).unwrap();
             // dropped without finish
         }
-        let b = std::fs::read(&path).unwrap();
+        let b = std::fs::read(dir.join("t.partial.w64")).unwrap();
         let u64_at = |at: usize| u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
         assert_eq!(b[..16], W64_RIFF);
         assert_eq!(u64_at(16), b.len() as u64);
@@ -2462,7 +2877,8 @@ mod tests {
             file.begin(spec(2, 0x3, WavSample::Int24)).unwrap();
             file.write(&s24_bytes(&[1, 2])).unwrap();
         }
-        let b = std::fs::read(&path).unwrap();
+        assert!(!path.exists());
+        let b = std::fs::read(dir.join("kept.partial.wav")).unwrap();
         let hl = crate::decode::WAV_HEADER_LEN as usize;
         assert_eq!(b.len(), hl + 6);
         assert_eq!(u32::from_le_bytes(b[hl - 4..hl].try_into().unwrap()), 6);
@@ -2511,8 +2927,13 @@ mod tests {
                 if finish {
                     file.finish().unwrap();
                 }
-                let paths = file.paths().to_vec();
+                let mut paths = file.paths().to_vec();
                 drop(file);
+                if !finish {
+                    for path in &mut paths {
+                        *path = oadec_spatial::staged::partial_name(path, false);
+                    }
+                }
                 let channels = if split { 1 } else { 3 };
                 let at = format!("{sample:?} split {split} bext {bext} finish {finish}");
                 for path in &paths {
@@ -2628,14 +3049,12 @@ mod tests {
         ));
     }
 
-    /// A file a failed write takes back that cannot be removed is handed
-    /// over once, by [`PcmFile::given_up`], with the system's reason, and
-    /// is not said: whole or split, at a write or at the close. An output
-    /// still open is closed by it and kept, with nothing to hand over.
-    #[cfg(windows)]
+    /// A write that fails leaves the file that was there as it was, whole or
+    /// split, at a write or at the close, even where a program holds it, and
+    /// there is nothing to say of it.
     #[test]
-    fn r12_p5_a_file_not_taken_back_is_handed_over_once() {
-        let dir = temp("handed-over");
+    fn r19_p1_a_failed_write_leaves_the_file_that_was_there() {
+        let dir = temp("failed-old");
         for split in [false, true] {
             for (bytes, at) in [(600, "finish"), (6 << 20, "write")] {
                 let form = PcmForm {
@@ -2643,67 +3062,93 @@ mod tests {
                     ..PcmForm::of(Container::Wav)
                 };
                 let path = dir.join(format!("{FAILS_TO_WRITE}.wav"));
-                let kept = if split {
+                let old = if split {
                     dir.join(format!("{FAILS_TO_WRITE}.R.wav"))
                 } else {
                     path.clone()
                 };
-                let hold = held(&kept);
+                #[cfg(windows)]
+                let hold = held(&old);
+                std::fs::write(&old, b"old").unwrap();
                 let (mut file, failed) = write_through(&path, form, bytes);
                 assert_eq!(failed, Some(at), "{split} {bytes}");
-                let lines = file.given_up();
-                assert_eq!(lines.len(), 1, "{split} {bytes}: {lines:?}");
-                assert!(
-                    lines[0].starts_with(&not_taken_back_line(&kept)),
-                    "{lines:?}"
-                );
                 assert!(file.given_up().is_empty());
                 drop(file);
+                #[cfg(windows)]
                 drop(hold);
-                assert!(kept.exists());
-                std::fs::remove_file(&kept).unwrap();
+                assert_eq!(std::fs::read(&old).unwrap(), b"old");
+                assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+                std::fs::remove_file(&old).unwrap();
             }
         }
-        // open, it is closed and kept
-        let path = dir.join("open.wav");
-        let mut file = PcmFile::create_as(&path, PcmForm::of(Container::Wav)).unwrap();
-        file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
-        file.write(&[1, 2, 3]).unwrap();
-        assert!(file.given_up().is_empty());
-        assert!(file.paths() == [path.clone()] && !file.failed());
-        drop(file);
-        assert!(path.exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A `PcmFile` dropped with lines nobody took says them on standard
-    /// error, where nothing else could: one whose write failed, and one
-    /// dropped open whose close then fails. The test runs itself in a
-    /// process of its own to read what it says there.
+    /// A new file that a program holds as the output is taken back stays, and
+    /// is said once.
     #[cfg(windows)]
     #[test]
-    fn r12_p5_a_file_dropped_says_what_it_could_not_take_back() {
-        const CHILD: &str = "OADEC_R12_P5_DROPPED";
-        if let Some(dir) = std::env::var_os(CHILD) {
-            let dir = PathBuf::from(dir);
-            let failed = dir.join(format!("w.{FAILS_TO_WRITE}.wav"));
-            let open = dir.join(format!("o.{FAILS_TO_WRITE}.wav"));
-            let holds = [held(&failed), held(&open)];
-            let (file, at) = write_through(&failed, PcmForm::of(Container::Wav), 6 << 20);
-            assert_eq!(at, Some("write"));
-            drop(file);
-            let mut file = PcmFile::create_as(&open, PcmForm::of(Container::Wav)).unwrap();
+    fn r19_p1_a_new_file_that_cannot_be_removed_is_said() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = temp("held-new");
+        let path = dir.join("o.wav");
+        let mut file = PcmFile::create_as(&path, PcmForm::of(Container::Wav)).unwrap();
+        file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
+        file.write(&[1, 2, 3]).unwrap();
+        let new = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+        let hold = File::options()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(new.path())
+            .unwrap();
+        file.nothing();
+        let lines = file.given_up();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].starts_with(&not_taken_back_line(&new.path())));
+        assert!(file.given_up().is_empty());
+        drop(hold);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A `PcmFile` or a `NewFile` dropped says on standard error what nobody
+    /// took from it: where the samples it held are, and a new file that could
+    /// not be removed, which only Windows refuses for being open. The test
+    /// runs itself in a process of its own to read what it says there.
+    #[test]
+    fn r19_a_file_dropped_says_what_nobody_was_told() {
+        const CHILD: &str = "OADEC_R19_DROPPED";
+        let open = |path: &Path| {
+            let mut file = PcmFile::create_as(path, PcmForm::of(Container::Wav)).unwrap();
             file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
             file.write(&[1, 2, 3]).unwrap();
-            drop(file);
-            drop(holds);
+            file
+        };
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            drop(open(&dir.join("open.wav")));
+            #[cfg(windows)]
+            {
+                let mut file = open(&dir.join("stays").join("o.wav"));
+                let new = std::fs::read_dir(dir.join("stays")).unwrap().next();
+                let _hold = held(&new.unwrap().unwrap().path());
+                file.nothing();
+                drop(file);
+                let stays = dir.join("report");
+                let report = NewFile::create(&stays.join("r.json"), OutputGuard::default());
+                let new = std::fs::read_dir(stays).unwrap().next();
+                let _hold = held(&new.unwrap().unwrap().path());
+                drop(report.unwrap());
+            }
             return;
         }
         let dir = temp("dropped");
+        for folder in ["stays", "report"] {
+            std::fs::create_dir(dir.join(folder)).unwrap();
+        }
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "output::tests::r12_p5_a_file_dropped_says_what_it_could_not_take_back",
+                "output::tests::r19_a_file_dropped_says_what_nobody_was_told",
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -2712,16 +3157,283 @@ mod tests {
             .unwrap();
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{said}");
-        let lines: Vec<&str> = said
-            .lines()
-            .filter(|l| l.contains("could not be taken back"))
+        let partial = dir.join("open.partial.wav");
+        assert!(partial.exists());
+        let kept = format!(
+            "warning: the output is partial (the decode could not go on): {}",
+            partial.display()
+        );
+        let stays: Vec<PathBuf> = ["stays", "report"]
+            .into_iter()
+            .flat_map(|folder| std::fs::read_dir(dir.join(folder)).unwrap())
+            .map(|new| new.unwrap().path())
             .collect();
-        assert_eq!(lines.len(), 2, "{said}");
-        for (line, name) in lines.iter().zip(["w", "o"]) {
-            let path = dir.join(format!("{name}.{FAILS_TO_WRITE}.wav"));
-            assert!(line.starts_with(&not_taken_back_line(&path)), "{said}");
-            assert!(path.exists());
+        assert_eq!(stays.len(), if cfg!(windows) { 2 } else { 0 });
+        #[cfg(windows)]
+        let stays = stays.iter().map(|new| not_taken_back_line(new));
+        #[cfg(not(windows))]
+        let stays = std::iter::empty();
+        for line in stays.chain([kept]) {
+            assert_eq!(said.matches(&line).count(), 1, "{line}\n{said}");
         }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file written whole that is given up is gone, and used no more; one
+    /// that is finished stays when it is given up or dropped.
+    #[test]
+    fn r19_a_new_file_given_up_is_gone_and_a_finished_one_stays() {
+        let dir = temp("new-given-up");
+        let path = dir.join("r.json");
+        let make = || {
+            let mut file = NewFile::create(&path, OutputGuard::default()).unwrap();
+            file.write_all(b"new").unwrap();
+            file
+        };
+        let mut file = make();
+        assert_eq!(file.given_up(), Vec::<String>::new());
+        assert!(file.write_all(b"more").is_err() && file.ready(None).is_err());
+        assert!(file.finish(None).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let mut file = make();
+        assert_eq!(file.finish(None).unwrap().path, path);
+        assert_eq!(file.given_up(), Vec::<String>::new());
+        drop(file);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file that cannot be ended is taken back as it is ended: one that
+    /// stays then is said once, to who asks. Only Windows keeps a file that is
+    /// open.
+    #[cfg(windows)]
+    #[test]
+    fn r19_a_new_file_that_cannot_be_ended_says_that_it_stays() {
+        let dir = temp("not-ended");
+        // to replace a file, its bytes have to get to the disk
+        let path = dir.join("fails-to-sync");
+        let mut file = NewFile::create(&path, OutputGuard::default()).unwrap();
+        let new = std::fs::read_dir(&dir).unwrap().next().unwrap();
+        let new = new.unwrap().path();
+        std::fs::write(&path, b"old").unwrap();
+        let hold = held(&new);
+        assert!(file.finish(None).is_err());
+        let lines = file.given_up();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(&not_taken_back_line(&new)),
+            "{lines:?}"
+        );
+        assert_eq!(file.given_up(), Vec::<String>::new());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        drop(hold);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Of outputs that end together, one that cannot be closed takes back
+    /// the others: none is left to be kept as partial.
+    #[test]
+    fn r19_p1_a_part_that_cannot_be_closed_takes_back_the_others() {
+        let dir = temp("together");
+        let mut parts = ["a".to_string(), format!("b.{FAILS_TO_WRITE}")].map(|name| {
+            let path = dir.join(name + ".wav");
+            let mut file = PcmFile::create_as(&path, PcmForm::of(Container::Wav)).unwrap();
+            file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
+            file.write(&[1, 2, 3]).unwrap();
+            file
+        });
+        let [a, b] = &mut parts;
+        assert!(PcmFile::finish_together(&mut [&mut *a, &mut *b]).is_err());
+        assert!(a.given_up().is_empty() && b.given_up().is_empty());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        drop(parts);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An output whose bytes do not get to the disk is taken back and says so,
+    /// alone, split and of parts that end together; what was there stays, and
+    /// it is not finished as written after that. Under new names nothing is
+    /// put on the disk, and nothing fails. One that is whole and cannot have
+    /// its name has not failed either.
+    #[test]
+    fn r19_p2_an_output_that_does_not_reach_the_disk_has_failed() {
+        let dir = temp("no-disk");
+        let names = ["a.wav".to_string(), format!("b.{FAILS_TO_SYNC}.wav")];
+        for (split, count, old) in [
+            (false, 1, true),
+            (true, 1, true),
+            (false, 2, true),
+            (false, 2, false),
+        ] {
+            let case = format!("{split} {count} {old}");
+            let form = PcmForm {
+                split,
+                ..PcmForm::of(Container::Wav)
+            };
+            let mut parts: Vec<PcmFile> = names[2 - count..]
+                .iter()
+                .map(|name| {
+                    let mut file = PcmFile::create_as(&dir.join(name), form).unwrap();
+                    file.channel_names(&["L".into(), "R".into()], &[0x1, 0x2]);
+                    file.begin(spec(2, 0x3, WavSample::Int24)).unwrap();
+                    file.write(&[7; 6]).unwrap();
+                    file
+                })
+                .collect();
+            let made: Vec<PathBuf> = parts.iter().flat_map(|f| f.paths().to_vec()).collect();
+            for path in made.iter().filter(|_| old) {
+                std::fs::write(path, b"old").unwrap();
+            }
+            let mut all: Vec<&mut PcmFile> = parts.iter_mut().collect();
+            let ended = PcmFile::finish_together(&mut all);
+            assert_eq!(ended.is_err(), old, "{case}");
+            for file in &mut parts {
+                assert_eq!(file.failed(), old, "{case}");
+                assert_eq!(file.paths().is_empty(), old, "{case}");
+                assert_eq!(file.finish().is_err(), old, "{case}");
+                assert!(file.given_up().is_empty(), "{case}");
+            }
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), made.len());
+            for path in &made {
+                assert_eq!(std::fs::read(path).unwrap() == b"old", old, "{case}");
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        let path = dir.join("a.wav");
+        let mut file = PcmFile::create_as(&path, PcmForm::of(Container::Wav)).unwrap();
+        file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
+        file.write(&[1, 2, 3]).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        file.finish().unwrap_err();
+        assert!(!file.failed());
+        assert_eq!(file.paths(), [dir.join("a.partial.wav")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Two names of one file are not taken for two files where another
+    /// program keeps the file to itself, so that it cannot be told; nor are
+    /// two files of one time that are both kept so. One that is, beside one
+    /// that is not, is another file, whichever comes first.
+    #[cfg(windows)]
+    #[test]
+    fn r19_p2_two_names_of_a_held_file_are_not_told_apart() {
+        use std::os::windows::fs::{FileTimesExt as _, OpenOptionsExt as _};
+        let dir = temp("held-alias");
+        let [a, link, b] = ["a.json", "link.json", "b.json"].map(|name| dir.join(name));
+        std::fs::write(&a, b"old").unwrap();
+        std::fs::hard_link(&a, &link).unwrap();
+        std::fs::write(&b, b"old").unwrap();
+        let made = std::fs::FileTimes::new()
+            .set_created(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30));
+        for path in [&a, &b] {
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_times(made).unwrap();
+        }
+        OutputGuard::check_distinct(&a, &link).unwrap_err();
+        OutputGuard::check_distinct(&a, &b).unwrap();
+        for share in [0x0, 0x4, 0x2 | 0x4] {
+            let hold = |path: &Path| {
+                let mut options = File::options();
+                options.read(true).share_mode(share).open(path).unwrap()
+            };
+            let one = hold(&a);
+            for (x, y) in [(&a, &link), (&link, &a)] {
+                let e = OutputGuard::check_distinct(x, y).unwrap_err().to_string();
+                assert!(e.contains("a.json") && e.contains("link.json"), "{e}");
+            }
+            for (x, y) in [(&a, &b), (&b, &a), (&link, &b)] {
+                OutputGuard::check_distinct(x, y).unwrap();
+            }
+            let both = hold(&b);
+            OutputGuard::check_distinct(&a, &b).unwrap_err();
+            drop((one, both));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A report that is moved onto its name may be held by another program
+    /// before the decode; one that is written in place may not.
+    #[cfg(windows)]
+    #[test]
+    fn r19_p1_only_a_report_written_in_place_is_refused_where_it_is_held() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = temp("held-report");
+        let path = dir.join("report.json");
+        std::fs::write(&path, b"old").unwrap();
+        let holding = File::options()
+            .read(true)
+            .share_mode(0x1)
+            .open(&path)
+            .unwrap();
+        let guard = OutputGuard::default();
+        guard.check_new_file(&path).unwrap();
+        guard.check_sidecar(&path).unwrap_err();
+        drop(holding);
+        guard.check_sidecar(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Input in memory tells its end as a file
+    /// of it does.
+    #[test]
+    fn r19_p1_input_in_memory_tells_where_it_ends() {
+        use crate::source::Source;
+        let stream = include_bytes!("../../oadec-cli/tests/fixtures/truehd-51-88k.thd");
+        for (cut, short) in [(0, false), (5, true)] {
+            let bytes = &stream[..stream.len() - cut];
+            let whole = Source::memory("stream", bytes.to_vec());
+            let guard = whole.output_guard().unwrap();
+            assert_eq!(guard.ending.is_inside_a_unit(), short, "{cut}");
+        }
+    }
+
+    /// An output given up while it is open is closed and kept beside its
+    /// name, which is said once, and one without a sample leaves nothing.
+    /// Its record says what was asked for, where it is and why. One that was
+    /// finished is not touched by what comes after.
+    #[test]
+    fn r19_p1_an_output_given_up_is_kept_as_partial() {
+        let dir = temp("given-up");
+        let path = dir.join("open.wav");
+        let partial = dir.join("open.partial.wav");
+        std::fs::write(&path, b"old").unwrap();
+        let open = |samples: &[u8]| {
+            let mut file = PcmFile::create_as(&path, PcmForm::of(Container::Wav)).unwrap();
+            file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
+            file.write(samples).unwrap();
+            file
+        };
+        let mut file = open(&[]);
+        assert!(file.given_up().is_empty());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let mut file = open(&[1, 2, 3]);
+        let want = format!(
+            "warning: the output is partial (the decode could not go on): {}",
+            partial.display()
+        );
+        assert_eq!(file.given_up(), [want]);
+        assert!(file.given_up().is_empty());
+        assert_eq!(
+            file.delivered(),
+            [Delivered {
+                asked: path.clone(),
+                path: partial.clone(),
+                partial: Some(Cut::Decode),
+            }]
+        );
+        assert!(file.paths() == [partial.clone()] && !file.failed());
+        file.nothing();
+        drop(file);
+        assert!(partial.exists());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old");
+        let mut file = open(&[1, 2, 3]);
+        file.finish().unwrap();
+        file.nothing();
+        assert_eq!(file.given_up(), Vec::<String>::new());
+        assert_eq!(file.delivered()[0].partial, None);
+        drop(file);
+        assert_ne!(std::fs::read(&path).unwrap(), b"old");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

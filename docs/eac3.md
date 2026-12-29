@@ -457,7 +457,8 @@ four are the same specification, and for enhanced coupling they disagree.
   record; the rule above replaces the fitted weight.
 - **Decoder delay.** The first 256 output samples are the first block's
   half window over silence. The Dolby decoder drops them; FFmpeg and oadec
-  keep them. Object metadata counts time from the first frame's first
+  keep them, and `decode --drop-decoder-delay` leaves them out
+  ([`output.md`](output.md#--drop-decoder-delay)). Object metadata counts time from the first frame's first
   sample, so the object output drops them too; with them dropped, output
   sample `n·1536` is the first sample of frame `n` on the encoder's
   timeline, and an event is placed there plus its `smploffst` with nothing
@@ -577,6 +578,10 @@ extend it. Four clauses settle everything a decoder needs.
   `--programme N` on `decode`, `compare`, `info` and `verify`; a programme the
   stream does not carry ends the run with exit 2, names the ones it does, and
   leaves no output (to standard output nothing is written, not even a header).
+  The same holds without the option for `decode`, `info` and `verify` of a
+  stream that carries other programmes and not programme 0: they do not let it
+  pass for an empty one. `compare` finds nothing in it to compare, says so and
+  exits 7, as for any stream without a decodable frame.
 - **A programme whose channels change.** With `LayoutPolicy::Fixed` the
   programme keeps the channels of its first group; a group with another set is
   flagged and counted in `layout_changes`, the channels it lacks are silent and
@@ -587,8 +592,16 @@ extend it. Four clauses settle everything a decoder needs.
   without waiting for the pending window. On the command line
   `decode --on-layout-change split` decodes with `Follow` and writes each
   layout to a file of its own (`docs/streaming.md`); `fixed`, and a decode to
-  a file without the option, decode with `Fixed`. `--core-only` keeps the
-  channels of the first frame's independent substream by the same rule.
+  a file without the option, decode with `Fixed`. Under `--core-only` it is
+  the core whose channels are kept, followed or end the output: a programme
+  that gains or loses a dependent substream around the same core changes
+  nothing there, and a core that hands channels to a dependent is a change,
+  though the programme keeps them all. The verdict, the findings and the
+  events of the run are of the core in this too (`program.layout_change`);
+  `compare --core-only` judges its decode by the same rule;
+  `verify`, which reads the programme, may find a change where the core has
+  none, and none where it has one. A dependent frame that is damaged or does
+  not decode is a fault of the stream under `--core-only` as without it.
 
 **Two maps occur in the wild, and the file name does not say which.** Sweeping
 the 40 eight-channel E-AC-3 tracks in one library, ten seconds from ten minutes
@@ -1196,6 +1209,72 @@ stream is repaired, and nothing of the frame is decoded. `decode
 --on-crc-error decode`, `verify`, `info`, `oamd`, `emdf` and `compare` cut the
 stream as they always did.
 
+## A stream that does not begin with a syncframe
+
+A recording can begin inside a frame. Such a stream is one of the AC-3 family
+if frames follow each other in its first 64 KiB: four of them, each with a
+header that reads and the next sync word where it ends, or fewer that end with
+the stream itself, but not one alone. A sync word is two bytes and stands in
+any 64 KiB by chance, so it says nothing by itself. A TrueHD stream is looked
+for first, and an MP4 or Matroska file is refused as before: its frames are not
+one run of bytes. The bytes before the first frame are skipped and told
+(`frame.sync` and `frame.skipped`, exit 7), of a file as of a pipe, and the
+output is that of the stream from its first whole frame on. Up to 0.21.0 a
+stream had to begin with the sync word, and any other was refused (exit 2).
+
+## A change of the sampling frequency
+
+A stream may be two streams laid end to end, and the second may have another
+sampling frequency. The two have no sample in common, and no output of one
+rate holds both, so the first ends where the second begins:
+
+- the decoder is finished there as at the end of the stream, and a new one
+  takes what follows. Neither the overlap, the dither, the frame a tool looks
+  ahead to nor the matrices of the objects reach across; the frame groups are
+  numbered through.
+- a decode to samples ends there with exit 7, to a file and to standard output,
+  under `--on-layout-change stop` and `fixed` and without the option; the file
+  is partial then ([`output.md`](output.md)). An object
+  output (DAMF, ADM, `--render`) ends there, exit 7, and is partial too.
+- `split` goes on in the next part, at the new rate. As with a change of the
+  channels that it follows, nothing of what it wrote is wrong: the change is an
+  event of the run (`config_change`) and no finding, and the run exits 0 where
+  nothing else is wrong. The new decoder begins with its own delay, so
+  `--drop-decoder-delay` leaves 256 samples out of the new part too, as it does
+  where the channels of the core change, at which the overlap is given up.
+- `verify` files `program.rate_change`, an error, at the byte the new rate
+  begins, and the duration `verify` and `info` give is that of each part at
+  its own rate.
+
+Only a frame of the independent substream that is whole and whose checksum
+holds changes the rate. A frame whose CRC fails or whose header does not read
+may say another one because the damage is there, and it changes nothing; the
+frames that follow say what is so. The price is paid at a change whose first
+frame is damaged: that frame belongs to the part before, and the change is at
+the next.
+
+The first frame of a stream is the exception, because the output begins with
+it. Where its checksum fails and it is decoded all the same (AC-3 under either
+policy, E-AC-3 under `--on-crc-error decode`, and `verify`, which decodes every
+frame), the output has the rate that frame says, and the first sound frame that
+says another ends it. So where nothing but the damage made the rate wrong, a
+stream of one rate is written as that one frame, at the wrong rate, and the run
+stops there with exit 7; `split` leaves the frame a part of its own and writes
+the rest at its rate. Under the default policy a damaged first frame of E-AC-3
+is concealed at the rate of the stream, and nothing changes. A stream of which
+no frame of the new rate is sound has no change of rate: its damaged frames
+stay in the part they are in, and the run exits 7 for them.
+
+Measured (round 19) on streams made for it: tones encoded with FFmpeg at 48,
+44.1 and 32 kHz as AC-3, E-AC-3 stereo and 5.1, and E-AC-3 with JOC payloads
+put in, joined in the six orders two rates have. Decoded from a file and from a
+pipe, under every value of the option and without it, with `--core-only` and
+`--decorrelate` too, each part is byte for byte what its frames alone decode
+to, and so are the DAMF set, the ADM file and the 5.1 render of the part before
+the change. Before, all of these but the render, which did end there, wrote one
+file at the first rate, every sample of the second part at the wrong speed, and
+exited 0. The tests are `crates/oadec-cli/tests/cli_rate_change.rs`.
+
 ## A frame that will not decode
 
 A frame of the independent substream that will not decode keeps its place. A
@@ -1306,7 +1385,7 @@ a rule of its own, at the frame and substream it is in:
 | `frame.five_eighths` | AC-3: the syncinfo, the bsi and blocks 0 and 1 past the first five eighths of the frame, or the mantissas of block 5, the auxiliary data the frame declares and the error check over the last three eighths | 4.5, items 1 and 2; 6.10.1, Table 6.34 |
 | `substream.order` | a stream that does not begin with independent substream 0, an independent or a dependent substream out of the order of its ids, a dependent substream after one converted from AC-3 | E.1.3.1.1, E.1.3.1.2 |
 | `substream.alignment` | an independent substream after 0 with another block count or sample rate | E.1.3.1.2 |
-| `emdf.payload_frequency` | more than one Object Audio Metadata or JOC payload in a frame | TS 103 420, 8.2 and Table 55 |
+| `emdf.payload_frequency` | more than one Object Audio Metadata or JOC payload in a frame; of two JOC payloads a decode uses the first | TS 103 420, 8.2 and Table 55 |
 | `disc.bd_primary` (an error, under `--require-disc bd` alone) | a stream no Blu-ray Disc takes as primary audio: Dolby Digital over 640 kbit/s or 5.1, Dolby Digital Plus over 4.736 Mbit/s or 7.1, a sample rate other than 48 kHz | BDA white paper 2.5, 3.4.1, Figure 3-4 |
 | `disc.bd_secondary` (an error, under `--require-profile bd-secondary` alone) | a stream no Blu-ray Disc takes as secondary audio: Dolby Digital, or Dolby Digital Plus over 256 kbit/s or 5.1, a sample rate other than 48 kHz | BDA white paper 2.5, 3.4.2, Figure 3-5 |
 | `profile.atsc` (an error, under `--require-profile atsc` alone) | an access unit without six blocks of every substream, counted, in frames of fewer than six blocks, from the first frame with `convsync` set, or one that opens at a syncframe of stream type 2 | A/52:2018, Annex G, 3.3 |
@@ -1517,8 +1596,9 @@ elevenths and fifteenths of tables 6.19 to 6.23, to fifteen fractional bits.
 Against the writer's samples with those levels rounded so, it is at 138,5 to
 138,9 dB on every channel of every reference; against the fractions it is
 nearest where the fewest mantissas are that coarse, and by the arithmetic a
-stream with no others would leave it at 96 dB. This decoder keeps the
-fractions, as FFmpeg's does.
+stream with no others would leave it at 96 dB. This decoder kept the
+fractions when this was measured, as FFmpeg's does. It has since taken the
+levels to the nearest `2^-15` too (*The precision of a coefficient*, above).
 
 ### The questions
 
@@ -1567,10 +1647,10 @@ neither does this one.
 past its array. The two outside decoders agree that such a frame is not to be
 decoded.
 
-For the last three `verify` has no rule yet: laid out as this decoder reads
-them, it finds the streams clean and `decode` writes their samples with exit
-code 0. The tests hold the commands to exactly that, so that the rules, when
-they are written, change it on purpose.
+`verify` had no rule for the last three when this was written. It warns of each
+since: `audblk.parameter_reuse`, `audblk.delta_reserved` and
+`audblk.delta_range`. A warning leaves the exit code of `verify` and of `decode`
+at 0, unless `verify --fail-on warning` asks for 7.
 
 ### What it gave the tests
 
@@ -1684,7 +1764,8 @@ as it has reset the matrices at a splice. `verify` follows it too, and files:
 object decode prints (`splices: … restarted the sequence counter, … did not
 follow the previous one`) counts the same two things, and a test holds the
 two to each other on a stream put behind itself and on one with a frame
-taken out.
+taken out. A frame that is there without a payload that is used had its number,
+and leaves no gap; where the objects end, the count begins anew.
 
 All five are at `info`. They fail nothing but a `verify --fail-on info`, and
 a decode keeps its verdict. What each is worth is a question for a count of
@@ -1716,6 +1797,53 @@ branch or a change of reel is not in this count, and is why none of the five
 is more than information yet.
 
 Measured: `audit/evidence/engine-round-2026-11/31-ac3-census-rules.json`.
+
+### What is missing from the stream
+
+The counter says more than that it does not follow on: it says how many frame
+groups are not there. The reports name the place and the length, in the
+fields of the [TrueHD section](truehd.md#what-is-missing-from-the-stream):
+the text of a decode and of `verify` in a `missing:` line, `verify --json` in
+`missing` and `missing_count`, and the JSON report of a decode in the same
+fields of [`delivery.length`](exit-codes.md#the-state-of-a-delivery), with
+`joc_sequence_counter` as the `basis`. The reports of `emdf` and `oamd` do not
+have them. `verify` gives the sample a decode of
+the core would write at. No sample, verdict or exit code changes with it.
+
+A length is given where everything it rests on is seen: the two groups the
+counter does not follow on between touch, byte to byte; each has one JOC
+payload, in a carrier whose checksum holds; both are as long; and the counter
+moves on by no more than half a turn. That is what a stream has where groups
+were cut out of it. In every other case the place is told and the length is
+not known (`null`):
+
+- Other bytes lie between the two groups, those of another programme among
+  them. `verify`, and a decode under
+  `--on-crc-error decode`, hold a syncframe to the sync word after it and skip
+  a sound one right before bytes of no frame, so that a group among those
+  bytes may not be missing at all.
+- A group without a payload that is used, one whose carrier does not decode, or
+  a concealed one, lies between
+  them. It is there and is counted, and nothing says what its counter was.
+- A group has two payloads, whether both read or not, so that a step of the
+  counter is no group.
+- The counter moves on by more than half a turn, which is as well a step back:
+  a group that came twice, or a stream laid behind a part of itself.
+
+A length is the shortest the counter allows, modulo 1 023 groups: a cut may be
+any number of turns longer. Groups that changed places are told as places of
+their own, though none is missing. A counter of 0 begins another stream, so
+what is missing before it is not told, and neither is what is missing at the
+end. In a stream without JOC nothing counts the frames: skipped bytes are told
+as a place of unknown length (`skipped_bytes`). At a change of the sampling
+frequency another stream begins, with a counter of its own; a decode that ends
+there tells nothing of what is behind it.
+
+The groups after the place follow the ones before it, and their object
+metadata stays on their samples. `decode --fill-missing` puts silence there
+where the counters beside the place bear the length out, and nowhere in a
+stream without JOC or in one of several programmes
+([`truehd.md`](truehd.md#filling-what-is-missing)).
 
 ### The same container in a TrueHD access unit
 

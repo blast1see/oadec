@@ -8,13 +8,22 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use oadec_truehd::{AccessUnit, ChannelLabel, DecodeStats, Decoder, OnConfigChange, Unit};
+use oadec_bits::{CRC8_SUBSTREAM, CRC8_SUBSTREAM_INIT, xor_bytes};
+use oadec_truehd::segment::PARITY_XOR;
+use oadec_truehd::{
+    AccessUnit, ChannelLabel, DecodeStats, Decoder, DirectoryEntry, OnConfigChange, StreamConfig,
+    Unit,
+};
 
+use crate::burst::{Guard, Heard, OnBurst, Reach, SuspectList};
+use crate::fill::{NOT_KNOWN, Restarts};
 use crate::input;
-use crate::integrity::{Findings, Verdict};
+use crate::integrity::{Findings, Missing, Verdict};
+use crate::missing::{self, MissingList};
 use crate::output::carrying;
 use crate::source::Source;
 use crate::threads::{self, Ahead, Sections};
+use crate::vouch::{Ear, Lookout};
 
 /// Output container.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +97,17 @@ pub struct Concealment {
     pub gap_samples: u64,
     /// Gaps left as they were: byte offset, bytes, and why.
     pub gaps_unfilled: Vec<(u64, u64, &'static str)>,
+    /// Where the clocks or the skipped bytes show that access units are
+    /// missing, filled or not.
+    pub missing: MissingList,
+    /// The stretches that rest on access units which are missing, and what
+    /// was muted of them.
+    pub suspect: SuspectList,
     in_region: bool,
+    /// The clock does not run on from a region to the unit after it: the last
+    /// unit concealed can be the last of a stream, which can be shorter than
+    /// the silence for it.
+    ends_in_region: bool,
 }
 
 /// The samples a gap of `bytes` took, from the output clock's jump at the
@@ -218,6 +237,9 @@ pub struct Shaper {
     on_error: OnError,
     /// What concealment did.
     pub concealment: Concealment,
+    /// Told to fill what the clock alone shows is missing
+    /// ([`Session::fill_missing`]), and what says that it may.
+    fill: Option<Restarts>,
     /// Samples handed out so far, silence included: where the next unit
     /// begins in the output.
     position: u64,
@@ -225,6 +247,10 @@ pub struct Shaper {
     /// measured with.
     bytes_seen: u64,
     units_seen: u64,
+    /// Finds what follows access units that are missing, and mutes it.
+    guard: Guard,
+    /// The unit is of a stretch whose lossless check holds ([`Lookout`]).
+    pub(crate) sound: bool,
 }
 
 impl Shaper {
@@ -244,10 +270,23 @@ impl Shaper {
             clipped: 0,
             on_error,
             concealment: Concealment::default(),
+            fill: None,
             position: 0,
             bytes_seen: 0,
             units_seen: 0,
+            guard: Guard::new(OnBurst::Keep),
+            sound: false,
         }
+    }
+
+    /// See [`Session::on_burst`].
+    pub fn on_burst(&mut self, mode: OnBurst) {
+        self.guard.on = mode;
+    }
+
+    /// See [`Session::fill_missing`].
+    pub fn fill_missing(&mut self, on: bool) {
+        self.fill = on.then(Restarts::default);
     }
 
     /// The frame of access unit `unit`, the `index`-th the decoder decoded,
@@ -300,6 +339,52 @@ impl Shaper {
                 )),
             }
         }
+        let lack = (index > 0)
+            .then(|| {
+                missing::before_unit(
+                    unit.gap_before.map(|gap| gap.bytes),
+                    decoded.output_delta,
+                    decoded.branch,
+                    average,
+                    samples_per_unit,
+                )
+            })
+            .flatten();
+        let mut unfilled = None;
+        if let Some(restarts) = &mut self.fill {
+            if changed {
+                restarts.change();
+            }
+            // what bytes were skipped for is filled above, or is not
+            let samples = lack
+                .and_then(|(samples, _)| samples)
+                .filter(|_| unit.gap_before.is_none());
+            let borne_out = restarts.unit(
+                decoded.output_delta,
+                decoded.concealed,
+                samples.map(|n| n / u64::from(samples_per_unit)),
+            );
+            match (samples, borne_out) {
+                (Some(n), Ok(())) => {
+                    lead_silence = n as usize;
+                    self.concealment.gaps_filled += 1;
+                    self.concealment.gap_samples += n;
+                }
+                (Some(_), Err(why)) => unfilled = Some(why),
+                (None, _) if lead_silence == 0 => unfilled = Some(NOT_KNOWN),
+                (None, _) => {}
+            }
+        }
+        if let Some((samples, basis)) = lack {
+            self.concealment.missing.push(Missing {
+                byte_offset: unit.offset,
+                sample: Some(self.position + lead_silence as u64),
+                samples,
+                filled: lead_silence > 0 && samples.is_some(),
+                unfilled,
+                basis,
+            });
+        }
         if fault.is_none() && !decoded.concealed {
             self.bytes_seen += unit.bytes.len() as u64;
             self.units_seen += 1;
@@ -320,6 +405,7 @@ impl Shaper {
                 }
             }
         } else {
+            c.ends_in_region |= c.in_region && decoded.output_delta != Some(0);
             c.in_region = false;
         }
         if decoded.duplicate {
@@ -333,6 +419,26 @@ impl Shaper {
         } else {
             decoded.pcm
         };
+        let heard = Heard {
+            lost_before: decoded.lost_before,
+            suspect: decoded.suspect,
+            concealed: decoded.concealed,
+            sound: self.sound,
+            byte_offset: unit.offset,
+            sample: self.position + lead_silence as u64,
+            rate: sampling_frequency,
+        };
+        if changed {
+            self.guard.change(&mut self.concealment.suspect);
+        }
+        if lead_silence > 0 {
+            self.guard.silence();
+        }
+        self.guard.reach = Reach::of(decoded.channels, self.labels.len());
+        let suspect = &mut self.concealment.suspect;
+        let pcm = self
+            .guard
+            .take(pcm, decoded.channels, decoded.peaks, heard, suspect);
         self.position += (lead_silence + pcm.len()) as u64;
         if self.order.len() != decoded.channels {
             self.order = match self.order_kind {
@@ -374,6 +480,10 @@ pub struct Session {
     /// Access units swallowed before the start, and the sample they cover.
     skipped_units: u64,
     skipped_samples: u64,
+    /// The units among them that a decode from the first drops as repeated,
+    /// and the segments of the last unit, which tell the next one.
+    skipped_repeats: u64,
+    skipped_segments: Vec<Vec<u8>>,
     /// Where the decode actually began, once it has.
     pub started_at_sample: Option<u64>,
     /// The stream's own rate, read from the first major sync. A start that is
@@ -400,6 +510,8 @@ pub struct Session {
     /// What is read of the units to come, in a decode on threads
     /// ([`crate::threads`]).
     ahead: Option<Ahead>,
+    /// The decode has ended before the stream does.
+    pub(crate) over: bool,
 }
 
 /// The substream whose matrices make presentation `p` of `config`: the
@@ -409,6 +521,19 @@ pub(crate) fn source_of(config: &oadec_truehd::StreamConfig, p: usize) -> usize 
         oadec_truehd::PresentationKind::CopyOf(i) => i,
         _ => p,
     }
+}
+
+/// Whether the parity and the checksum of a substream segment hold, where it
+/// has them.
+pub(crate) fn segment_checks(segment: &[u8], crc_present: bool) -> bool {
+    if !crc_present {
+        return true;
+    }
+    let Some((body, &[parity, crc])) = segment.split_last_chunk::<2>() else {
+        return false;
+    };
+    (xor_bytes(body) ^ PARITY_XOR == parity)
+        && CRC8_SUBSTREAM.update_bytes(CRC8_SUBSTREAM_INIT, body) == crc
 }
 
 impl Session {
@@ -422,6 +547,8 @@ impl Session {
             skip_config: None,
             skipped_units: 0,
             skipped_samples: 0,
+            skipped_repeats: 0,
+            skipped_segments: Vec::new(),
             started_at_sample: None,
             skip_per_unit: 0,
             skip_rate: 0,
@@ -433,6 +560,7 @@ impl Session {
             sync: None,
             gone: false,
             ahead: None,
+            over: false,
         }
     }
 
@@ -455,6 +583,20 @@ impl Session {
     /// stops at one unless told to conceal it.
     pub fn on_error(&mut self, mode: OnError) {
         self.shaper.on_error = mode;
+    }
+
+    /// Fills with silence what the clock of the stream shows is missing
+    /// where no bytes were skipped, as well, if the distance between restart
+    /// headers bears its length out (`docs/truehd.md`, *Filling what is
+    /// missing*). For a session that conceals.
+    pub fn fill_missing(&mut self, on: bool) {
+        self.shaper.fill_missing(on);
+    }
+
+    /// Sets what to do with a burst after access units that are missing; a
+    /// session keeps it unless told to mute it.
+    pub fn on_burst(&mut self, mode: OnBurst) {
+        self.shaper.on_burst(mode);
     }
 
     /// Asks the decode to begin `seconds` into the stream, at the first access
@@ -482,12 +624,58 @@ impl Session {
                  swallowed and nothing was decoded"
             ));
         }
-        let samples = units * self.skip_per_unit;
+        let samples = self.samples_skipped(self.skip_per_unit);
         let length = samples as f64 / f64::from(self.skip_rate);
         Some(format!(
             "--start {seconds} s is past the end of the stream, which is {length:.3} s long \
              ({units} access units, {samples} samples)"
         ))
+    }
+
+    /// The samples of the units swallowed before the start, in the output of
+    /// a decode from the first unit.
+    fn samples_skipped(&self, per_unit: u64) -> u64 {
+        (self.skipped_units - self.skipped_repeats) * per_unit
+    }
+
+    /// Whether a unit before the start is the one before it again, which a
+    /// decode from the first unit drops: the segments are the same byte for
+    /// byte, and with them the output timing of the presentation's restart
+    /// header. One the presentation cannot read is silence and is kept.
+    fn repeats_a_skipped_unit(
+        &mut self,
+        unit: &Unit,
+        au: &AccessUnit,
+        config: &StreamConfig,
+    ) -> bool {
+        let segments: Vec<Vec<u8>> = (0..au.directory.len())
+            .map(|i| unit.bytes[au.segment_range(i)].to_vec())
+            .collect();
+        let top = source_of(config, self.presentation);
+        let mask = config.presentations.mask(top);
+        let entries = || au.directory.iter().enumerate();
+        let restarts = entries().any(|(i, entry)| i == top && !entry.restart_nonexistent);
+        let reads = |(i, entry): (usize, &DirectoryEntry)| {
+            mask & (1 << i) == 0 || segment_checks(&segments[i], entry.crc_present)
+        };
+        let repeats = !self.keep_duplicates
+            && restarts
+            && segments == self.skipped_segments
+            && entries().all(reads);
+        self.skipped_segments = segments;
+        repeats
+    }
+
+    /// Whether `unit`, the next to decode, is late
+    /// ([`Decoder::would_be_late`]).
+    pub(crate) fn is_late(&self, unit: &Unit) -> bool {
+        let mut decoder = self.decoder.iter();
+        !self.over && !self.gone && decoder.any(|decoder| decoder.would_be_late(&unit.bytes))
+    }
+
+    /// A copy of the decoder, to read ahead of it.
+    pub(crate) fn copy(&self) -> Option<Decoder> {
+        self.decoder.clone()
     }
 
     /// Decodes one access unit; `None` for a dropped duplicate or one before the
@@ -498,6 +686,12 @@ impl Session {
     pub fn decode(&mut self, unit: &Unit, remarks: &mut dyn Write) -> Result<Option<Frame<'_>>> {
         if self.decoder.is_none() {
             let (au, cfg) = AccessUnit::parse(&unit.bytes, self.skip_config.as_ref())?;
+            if self.start_seconds.is_some() && self.repeats_a_skipped_unit(unit, &au, &cfg) {
+                self.skip_config = Some(cfg);
+                self.skipped_units += 1;
+                self.skipped_repeats += 1;
+                return Ok(None);
+            }
             self.skip_config = Some(cfg);
             let Some(ms) = &au.major_sync else {
                 // Before the start there is nothing to complain about: a stream
@@ -518,7 +712,7 @@ impl Session {
                 let target = (seconds * f64::from(config.sampling_frequency)).max(0.0) as u64;
                 self.skip_per_unit = per_unit;
                 self.skip_rate = config.sampling_frequency;
-                self.skipped_samples = self.skipped_units * per_unit;
+                self.skipped_samples = self.samples_skipped(per_unit);
                 if self.skipped_samples + per_unit <= target {
                     self.skipped_units += 1;
                     return Ok(None);
@@ -619,6 +813,7 @@ impl Session {
                 return Ok(None);
             }
             Err(e) => {
+                self.over = true;
                 return Err(anyhow::Error::new(e)
                     .context(format!("decoding access unit at byte {}", unit.offset)));
             }
@@ -671,13 +866,17 @@ impl Shaper {
     /// decoded it, for the summary a command prints.
     #[must_use]
     pub fn summary(&self, stats: Option<&DecodeStats>) -> Summary {
+        let mut concealment = self.concealment.clone();
+        if let Some(place) = self.guard.still_open() {
+            concealment.suspect.push(place);
+        }
         Summary {
             stats: stats.cloned(),
             sampling_frequency: self.sampling_frequency,
             channels: self.order.len(),
             duplicates_dropped: self.duplicates_dropped,
             clipped: self.clipped,
-            concealment: self.concealment.clone(),
+            concealment,
             labels: self
                 .order
                 .iter()
@@ -892,9 +1091,17 @@ pub fn print_concealment(
 /// Notes what concealment did in a verdict: a decode that stood silence in
 /// for damage, or filled a gap, did not deliver the stream as it was.
 pub fn note_concealment(c: &Concealment, f: &mut Findings) {
-    f.note(c.units, "access units concealed with silence");
+    let units = "access units concealed with silence";
+    if c.regions == 0 || c.in_region || c.ends_in_region {
+        // the last unit can be shorter than the silence for it
+        f.note(c.units, units);
+    } else {
+        f.note_in_place(c.units, units);
+    }
     f.note(c.gaps_filled, "gaps filled with silence");
     f.note(c.gaps_unfilled.len() as u64, "gaps left unfilled");
+    c.missing.tell(f);
+    f.suspect(&c.suspect);
 }
 
 /// Prints the decoder summary to stderr.
@@ -915,9 +1122,13 @@ pub fn print_summary(session: &Summary, elapsed: f64, err: &mut dyn Write) -> io
     )?;
     writeln!(
         err,
-        "lossless checks: {} performed, {} failed; max_bits violations: {}; segment problems: {}",
+        "lossless checks: {} performed, {} failed{}; max_bits violations: {}; segment problems: {}",
         stats.lossless_checks,
         stats.lossless_mismatches,
+        match stats.lossless_checks_skipped {
+            0 => String::new(),
+            n => format!(", {n} skipped"),
+        },
         stats.max_bits_violations,
         stats.segment_problems
     )?;
@@ -950,6 +1161,11 @@ pub struct Options {
     pub start: Option<f64>,
     /// What to do with an access unit that cannot be read.
     pub on_error: OnError,
+    /// What to do with a burst after access units that are missing.
+    pub on_burst: OnBurst,
+    /// Fill what the clock alone shows is missing
+    /// ([`Session::fill_missing`]).
+    pub fill_missing: bool,
     /// The sample format written (`--sample-format`); `None` for the 24-bit
     /// integers the decode makes.
     pub sample_format: Option<WavSample>,
@@ -1331,6 +1547,12 @@ pub trait PcmSink {
     /// What writing gives.
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<()>;
 
+    /// A frame decoded to samples, and all of them were left out as was asked
+    /// ([`crate::api::PcmOptions::drop_decoder_delay`]). An output that holds
+    /// none for that is not one the decode never came to: cut short, it is
+    /// partial, and is kept. The others have no use for it.
+    fn left_out(&mut self) {}
+
     /// Every sample is in.
     ///
     /// # Errors
@@ -1339,6 +1561,13 @@ pub trait PcmSink {
 
     /// The stream held nothing to decode: there is no output to keep.
     fn nothing(&mut self);
+
+    /// What was written is not all there was to write: the output ends
+    /// before the stream does, and `why`. Said before `finish`; a file is
+    /// then kept as partial, and the others have no use for it.
+    fn ends_early(&mut self, why: crate::output::Cut) {
+        let _ = why;
+    }
 
     /// The first sample of the output is the sample `sample` of the stream,
     /// counted from its first: where `--start` began the decode. Said
@@ -1534,6 +1763,8 @@ impl Delivery {
     pub(crate) fn new(opts: &Options, presentation: usize) -> Result<Self> {
         let mut session = Session::new(presentation, opts.keep_duplicates, opts.order);
         session.on_error(opts.on_error);
+        session.on_burst(opts.on_burst);
+        session.fill_missing(opts.fill_missing);
         if let Some(seconds) = opts.start {
             if seconds < 0.0 {
                 bail!("--start takes a time in seconds, not {seconds}");
@@ -1550,14 +1781,16 @@ impl Delivery {
         })
     }
 
-    /// Decodes `unit` and writes its samples to `sink`; what the decode has
-    /// to say goes to `remarks`.
+    /// Decodes `unit`, whose sound is vouched for or not ([`Lookout`]), and
+    /// writes its samples to `sink`; what the decode has to say goes to
+    /// `remarks`.
     ///
     /// # Errors
     /// What the decode gives where it cannot go on, and what the sink gives.
     pub(crate) fn take(
         &mut self,
         unit: &Unit,
+        sound: bool,
         sink: &mut dyn PcmSink,
         remarks: &mut dyn Write,
     ) -> Result<Taken> {
@@ -1566,6 +1799,7 @@ impl Delivery {
             return Ok(Taken::Nothing);
         }
         let session = &mut self.session;
+        session.shaper.sound = sound;
         let index = session.stats().map_or(0, |s| s.units);
         let frame = match session.decode(unit, remarks) {
             Ok(frame) => frame,
@@ -1651,6 +1885,7 @@ pub fn run(source: &Source, output: &Path, opts: &Options, err: &mut dyn Write) 
         }
     }
     let findings = decoded.findings_for(Some((source, err)))?;
+    source.record().found(None, &findings);
     Ok(findings.report_clean(err)?)
 }
 
@@ -1698,11 +1933,28 @@ pub fn decode(
     if let Some(sections) = &sections {
         delivery.session.take_from(sections.ahead());
     }
+    let mut lookout = Lookout::default();
+    let mut take = |delivery: &mut Delivery, unit: &Unit, sound: bool| {
+        delivery.take(unit, sound, sink, remarks).map(|_| ())
+    };
     let pass = threads::walk(
         sections,
-        |unit| delivery.take(unit, sink, remarks).map(|_| ()),
+        |unit| {
+            let session = &delivery.session;
+            let ear = || Ear::of(vec![session.copy()]);
+            match lookout.hear(unit, session.is_late(unit), ear) {
+                None => take(&mut delivery, unit, false),
+                Some(ready) => ready
+                    .iter()
+                    .try_for_each(|(unit, sound)| take(&mut delivery, unit, *sound != 0)),
+            }
+        },
         |each| input::for_each_unit(source, |unit| each(Cow::Owned(unit))),
-    )?;
+    );
+    for (unit, sound) in lookout.end() {
+        take(&mut delivery, &unit, sound != 0)?;
+    }
+    let pass = pass?;
     let Delivery {
         session,
         samples,
@@ -1719,6 +1971,9 @@ pub fn decode(
             bail!("{complaint}");
         }
         return Err(crate::info::no_stream(source));
+    }
+    if stopped.is_some() {
+        sink.ends_early(crate::output::Cut::Layout);
     }
     sink.finish()?;
     Ok(Decoded {
@@ -1780,6 +2035,10 @@ struct Written {
     stopped: Option<ConfigStop>,
 }
 
+/// The decoder of every presentation, with the samples of a unit, and what
+/// is made of each.
+type Every = (Option<(oadec_truehd::MultiDecoder, u32)>, Vec<Written>);
+
 /// A write that fails ends the run, and takes back the files of every
 /// presentation with its own (docs/output.md): where one of `files` failed
 /// to write, every one of them is taken back. A pass that fails on its
@@ -1804,22 +2063,13 @@ fn take_back_if_one_failed(files: &mut [&mut PcmFile]) -> Option<Vec<String>> {
 }
 
 /// The pass over the stream failed. Where a write failed, every file is
-/// taken back; where the stream failed, each file is closed with what it
-/// holds, and a close that fails is a failed write, which takes back the
-/// files of every presentation, those closed before it too. Returns a line
-/// for each file that could not be removed, in the order the run tried
-/// ([`take_back_if_one_failed`]), and then those of files taken back
-/// before.
+/// taken back; where the stream failed, each file that holds samples is
+/// kept as partial, but for one that cannot be closed. Returns a line for
+/// each file that could not be removed, in the order the run tried
+/// ([`take_back_if_one_failed`]), or for each kept.
 fn end_failed_pass(files: &mut [&mut PcmFile]) -> Vec<String> {
-    if !files.iter().any(|f| f.failed()) {
-        for file in files.iter_mut() {
-            if PcmSink::finish(*file).is_err() {
-                break;
-            }
-        }
-    }
     let mut lines = take_back_if_one_failed(files).unwrap_or_default();
-    // the files a file that could not be made took back
+    // the files kept, and those a file that could not be made took back
     lines.extend(files.iter_mut().flat_map(|f| f.given_up()));
     lines
 }
@@ -1838,12 +2088,18 @@ fn end_failed_pass(files: &mut [&mut PcmFile]) -> Vec<String> {
 /// # Errors
 /// When the stream cannot be read or holds no stream, when a file cannot be
 /// written, and when a decode cannot go on.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is an option of the command line"
+)]
 pub fn run_every(
     source: &Source,
     output: &Path,
     form: crate::output::PcmForm,
     order: Order,
     keep_duplicates: bool,
+    on_burst: OnBurst,
+    fill_missing: bool,
     err: &mut dyn Write,
 ) -> Result<Verdict> {
     let started = Instant::now();
@@ -1854,8 +2110,7 @@ pub fn run_every(
     // them
     let check = crate::verify::spawn_stream_check(source);
     let wav = form.container.states_the_channels();
-    let mut decoder: Option<(oadec_truehd::MultiDecoder, u32)> = None;
-    let mut every: Vec<Written> = Vec::new();
+    let mut of: Every = (None, Vec::new());
     let mut buf = Vec::with_capacity(160 * 16 * 3);
     let member_failed = |presentation, error: &(dyn std::error::Error + 'static)| {
         if let Some(watcher) = source.diagnostic_watcher() {
@@ -1865,7 +2120,7 @@ pub fn run_every(
             );
         }
     };
-    let pass = input::for_each_unit(source, |unit| {
+    let mut on_unit = |(decoder, every): &mut Every, unit: &Unit, sound: u8| {
         if decoder.is_none() {
             let (au, _) = AccessUnit::parse(&unit.bytes, None)?;
             let Some(ms) = au.major_sync else {
@@ -1885,9 +2140,18 @@ pub fn run_every(
                         .inspect_err(|error| member_failed(p, error))?;
                 }
                 let mut shaper = Shaper::new(order, OnError::Conceal);
+                shaper.on_burst(on_burst);
+                shaper.fill_missing(fill_missing);
                 shaper.labels = ChannelLabel::presentation(&ms, source_of(&config, p));
                 shaper.sampling_frequency = config.sampling_frequency;
-                let file = PcmFile::deferred(&path, form, input_guard.clone());
+                let mut file = PcmFile::deferred(&path, form, input_guard.clone());
+                if output.extension().is_none() {
+                    file.ends_in_a_label();
+                }
+                if let Ok(id) = u8::try_from(p) {
+                    file.of_member(id);
+                    source.record().member(id);
+                }
                 every.push(Written {
                     presentation: p,
                     file,
@@ -1898,7 +2162,7 @@ pub fn run_every(
                     stopped: None,
                 });
             }
-            decoder = Some((made, u32::from(config.samples_per_au)));
+            *decoder = Some((made, u32::from(config.samples_per_au)));
         }
         let Some((multi, samples_per_unit)) = decoder.as_mut() else {
             return Ok(());
@@ -1911,6 +2175,9 @@ pub fn run_every(
             .iter()
             .map(|w| multi.stats(w.presentation).map_or(0, |s| s.units))
             .collect();
+        for (k, w) in every.iter_mut().enumerate() {
+            w.shaper.sound = sound & 1 << k != 0;
+        }
         let decoded = match multi.decode_concealing(&unit.bytes) {
             Ok(decoded) => decoded,
             Err(e) => {
@@ -1958,7 +2225,7 @@ pub fn run_every(
                 continue;
             };
             let Some(frame) = w.shaper.shape(
-                &unit,
+                unit,
                 index,
                 *samples_per_unit,
                 decoded,
@@ -1993,7 +2260,31 @@ pub fn run_every(
             w.shaper.clipped += clipped;
         }
         Ok(())
+    };
+    let mut lookout = Lookout::default();
+    let mut pass = input::for_each_unit(source, |unit| {
+        let (decoder, every) = &of;
+        let decoder = decoder.as_ref().map(|(multi, _)| multi);
+        let goes_on = every.iter().any(|w| w.stopped.is_none());
+        let late = goes_on && decoder.is_some_and(|multi| multi.would_be_late(&unit.bytes));
+        let ear = || {
+            let presentations = every.iter().map(|w| w.presentation).collect();
+            Ear::of_every(decoder.expect("one is late").clone(), presentations)
+        };
+        match lookout.hear(&unit, late, ear) {
+            None => on_unit(&mut of, &unit, 0),
+            Some(ready) => ready
+                .iter()
+                .try_for_each(|(unit, sound)| on_unit(&mut of, unit, *sound)),
+        }
     });
+    for (unit, sound) in lookout.end() {
+        if let Err(e) = on_unit(&mut of, &unit, sound) {
+            pass = Err(e);
+            break;
+        }
+    }
+    let (decoder, mut every) = of;
     let pass = match pass {
         Ok(pass) => pass,
         Err(e) => {
@@ -2002,13 +2293,29 @@ pub fn run_every(
             return Err(carrying(e, lines));
         }
     };
-    for k in 0..every.len() {
-        if let Err(e) = PcmSink::finish(&mut every[k].file) {
-            member_failed(every[k].presentation, &e);
-            let lines = take_back_if_one_failed(
-                &mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>(),
-            );
-            return Err(carrying(e.into(), lines.unwrap_or_default()));
+    // a close is a write, and so is the way to the disk of a file that is to
+    // replace another: one that fails takes back every presentation
+    for w in &mut every {
+        if w.stopped.is_some() {
+            w.file.ends_early(crate::output::Cut::Layout);
+        }
+        if let Err(e) = w.file.ready() {
+            member_failed(w.presentation, &e);
+            let lines =
+                end_failed_pass(&mut every.iter_mut().map(|w| &mut w.file).collect::<Vec<_>>());
+            return Err(carrying(e.into(), lines));
+        }
+    }
+    // all are whole: one that cannot have its name does not keep the others
+    // from theirs
+    let mut held = None;
+    for w in &mut every {
+        if let Err(e) = PcmSink::finish(&mut w.file) {
+            member_failed(w.presentation, &e);
+            held.get_or_insert(e);
+        }
+        for line in w.file.given_up() {
+            writeln!(err, "{line}")?;
         }
     }
     let Some((multi, _)) = decoder else {
@@ -2021,7 +2328,12 @@ pub fn run_every(
     let mut worst = Verdict::Clean;
     for w in every {
         let stats = multi.stats(w.presentation);
-        writeln!(err, "presentation {}: {}", w.presentation, w.path.display())?;
+        // where its file is; the files of a split output are said below
+        let path = match w.file.delivered() {
+            [file] if !form.split => &file.path,
+            _ => &w.path,
+        };
+        writeln!(err, "presentation {}: {}", w.presentation, path.display())?;
         if let Some(stop) = &w.stopped {
             stop.print(w.samples, err)?;
         }
@@ -2049,6 +2361,7 @@ pub fn run_every(
         if let Some(stop) = &w.stopped {
             stop.note(&mut f);
         }
+        source.record().found(u8::try_from(w.presentation).ok(), &f);
         let verdict = f.report(err)?;
         worst = match (worst, verdict) {
             (Verdict::Faulty, _) | (_, Verdict::Faulty) => Verdict::Faulty,
@@ -2056,12 +2369,63 @@ pub fn run_every(
             _ => Verdict::Clean,
         };
     }
-    Ok(worst)
+    held.map_or(Ok(worst), |e| Err(e.into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A gap filled with silence before a repeated unit, which writes no
+    /// samples of its own: what fades down after it does so from silence.
+    #[test]
+    fn a_burst_after_a_filled_gap_fades_down_from_silence() {
+        let mut shaper = Shaper::new(Order::Stream, OnError::Conceal);
+        shaper.on_burst(OnBurst::Mute);
+        shaper.sampling_frequency = 48_000;
+        let mut unit = Unit {
+            offset: 0,
+            bytes: vec![0; 100],
+            has_major_sync: false,
+            resynced: false,
+            gap_before: None,
+        };
+        let sound = [[1_000; 16]; 40];
+        let burst = [[8_000_000; 16]; 40];
+        let decoded = oadec_truehd::Decoded {
+            pcm: &sound,
+            channels: 2,
+            duplicate: false,
+            concealed: false,
+            peaks: None,
+            output_delta: Some(0),
+            branch: None,
+            lost_before: false,
+            suspect: false,
+        };
+        shaper.shape(&unit, 0, 40, decoded, None, false).unwrap();
+        unit.gap_before = Some(oadec_truehd::Gap {
+            bytes: 100,
+            ..oadec_truehd::Gap::default()
+        });
+        let repeated = oadec_truehd::Decoded {
+            duplicate: true,
+            output_delta: Some(40),
+            ..decoded
+        };
+        let frame = shaper.shape(&unit, 1, 40, repeated, None, false).unwrap();
+        assert_eq!((frame.lead_silence, frame.pcm.len()), (40, 0));
+        unit.gap_before = None;
+        let lost = oadec_truehd::Decoded {
+            pcm: &burst,
+            output_delta: None,
+            lost_before: true,
+            suspect: true,
+            ..decoded
+        };
+        let frame = shaper.shape(&unit, 2, 40, lost, None, false).unwrap();
+        assert!(frame.pcm.iter().all(|row| row[..2] == [0; 2]));
+    }
 
     #[cfg(windows)]
     #[test]
@@ -2111,6 +2475,8 @@ mod tests {
             keep_duplicates: false,
             start: None,
             on_error: OnError::Conceal,
+            on_burst: OnBurst::Mute,
+            fill_missing: false,
             sample_format: None,
             split_mono: false,
             bext: false,
@@ -2394,20 +2760,24 @@ mod tests {
                 failing
             );
             drop((a, b));
-            assert_eq!(first.exists(), !failing, "the other presentation");
+            // never finished here, it is kept as partial or taken back
+            assert!(!first.exists());
+            let partial = dir.join("x.p0.partial.wav");
+            assert_eq!(partial.exists(), !failing, "the other presentation");
             assert_eq!(second.exists(), !failing, "the one that failed");
+            let _ = std::fs::remove_file(&partial);
             let _ = std::fs::remove_file(&first);
             let _ = std::fs::remove_file(&second);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A pass that fails on its stream closes the file of each
-    /// presentation with what it holds; where one of them cannot be closed,
-    /// that is a failed write, and the files of every presentation go, the
-    /// one closed before it too.
+    /// A pass that fails on its stream keeps the file of each presentation
+    /// as partial, with what it holds, and says where in their order; one
+    /// that cannot be closed goes alone. Where a write failed before, every
+    /// one goes. The files that were there stay.
     #[test]
-    fn r11_p4_a_close_that_fails_after_the_stream_did_takes_back_every_one() {
+    fn r19_p1_a_pass_that_fails_keeps_each_presentation_as_partial() {
         let dir = std::env::temp_dir().join(format!("oadec-every-close-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2417,13 +2787,16 @@ mod tests {
             mask: 0,
             sample: WavSample::Int24,
         };
-        for failing in [false, true] {
+        for (closes, writes) in [(true, true), (false, true), (false, false)] {
             let first = dir.join("x.p0.wav");
-            let second = if failing {
-                dir.join(format!("x.p1.{}.wav", crate::output::FAILS_TO_WRITE))
-            } else {
+            let second = if closes {
                 dir.join("x.p1.wav")
+            } else {
+                dir.join(format!("x.p1.{}.wav", crate::output::FAILS_TO_WRITE))
             };
+            for old in [&first, &second] {
+                std::fs::write(old, b"old").unwrap();
+            }
             let form = crate::output::PcmForm::of(crate::output::Container::Wav);
             let mut a = PcmFile::create_as(&first, form).unwrap();
             let mut b = PcmFile::create_as(&second, form).unwrap();
@@ -2431,84 +2804,44 @@ mod tests {
                 PcmSink::begin(f, spec).unwrap();
                 PcmSink::write(f, &[1, 2, 3]).unwrap();
             }
-            end_failed_pass(&mut [&mut a, &mut b]);
-            assert_eq!(b.failed(), failing);
-            assert_eq!(first.exists(), !failing, "the presentation closed first");
-            assert_eq!(second.exists(), !failing, "the one whose close failed");
+            if !writes {
+                assert!(PcmSink::write(&mut b, &vec![0; 9 << 20]).is_err());
+            }
+            let lines = end_failed_pass(&mut [&mut a, &mut b]);
+            assert_eq!(b.failed(), !closes);
             drop((a, b));
-            assert_eq!(first.exists(), !failing, "dropped");
-            if !failing {
+            for old in [&first, &second] {
+                assert_eq!(std::fs::read(old).unwrap(), b"old");
+                std::fs::remove_file(old).unwrap();
+            }
+            let mut kept = Vec::new();
+            if writes {
+                kept.push(dir.join("x.p0.partial.wav"));
+            }
+            if closes {
+                kept.push(dir.join("x.p1.partial.wav"));
+            }
+            assert_eq!(lines.len(), kept.len(), "{lines:?}");
+            for (line, path) in lines.iter().zip(&kept) {
+                assert!(line.ends_with(&format!(": {}", path.display())), "{line}");
                 // closed, with the sizes of what they hold
-                let bytes = std::fs::read(&first).unwrap();
+                let bytes = std::fs::read(path).unwrap();
                 let size_at = WAV_DATA_SIZE_POS as usize;
                 assert_eq!(bytes[size_at..size_at + 4], 3u32.to_le_bytes());
+                std::fs::remove_file(path).unwrap();
             }
-            let _ = std::fs::remove_file(&first);
-            let _ = std::fs::remove_file(&second);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// `-p all`: what the files of the presentations could not take back
-    /// is handed over in the order the run tried: the file that failed
-    /// first, which took itself back as it failed, then the others in
-    /// order; where a close failed after the pass, and where a close failed
-    /// after the stream did.
-    #[cfg(windows)]
+    /// A decode to a file whose write fails, on one thread and on two, and
+    /// `-p all` where a presentation's file cannot be made, leave the files
+    /// that were there, even where a program holds them, and have nothing to
+    /// say of them.
     #[test]
-    fn r12_p5_the_presentations_hand_over_in_the_order_they_were_taken_back() {
-        use crate::output::{held, not_taken_back_line};
-        let dir = std::env::temp_dir().join(format!("oadec-every-order-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let spec = WavSpec {
-            channels: 1,
-            rate: 48_000,
-            mask: 0,
-            sample: WavSample::Int24,
-        };
-        for after in ["the pass", "the stream"] {
-            let first = dir.join("x.p0.wav");
-            let second = dir.join(format!("x.p1.{}.wav", crate::output::FAILS_TO_WRITE));
-            let holds = [held(&first), held(&second)];
-            let form = crate::output::PcmForm::of(crate::output::Container::Wav);
-            let mut a = PcmFile::create_as(&first, form).unwrap();
-            let mut b = PcmFile::create_as(&second, form).unwrap();
-            for f in [&mut a, &mut b] {
-                PcmSink::begin(f, spec).unwrap();
-                PcmSink::write(f, &[1, 2, 3]).unwrap();
-            }
-            let lines = if after == "the pass" {
-                assert!(PcmSink::finish(&mut b).is_err());
-                take_back_if_one_failed(&mut [&mut a, &mut b]).unwrap()
-            } else {
-                end_failed_pass(&mut [&mut a, &mut b])
-            };
-            assert_eq!(lines.len(), 2, "{after}: {lines:?}");
-            assert!(
-                lines[0].starts_with(&not_taken_back_line(&second)),
-                "{after}: {lines:?}"
-            );
-            assert!(
-                lines[1].starts_with(&not_taken_back_line(&first)),
-                "{after}: {lines:?}"
-            );
-            assert!(a.given_up().is_empty() && b.given_up().is_empty());
-            drop((a, b, holds));
-            std::fs::remove_file(&first).unwrap();
-            std::fs::remove_file(&second).unwrap();
-        }
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// A decode to a file whose write fails hands what it could not take
-    /// back over with its error, on one thread and on two, and so does
-    /// `-p all` where a presentation's file cannot be made: nothing is
-    /// left to a file dropped to say (round 12, P5).
-    #[cfg(windows)]
-    #[test]
-    fn r12_p5_a_decode_hands_over_with_its_error_what_it_could_not_take_back() {
-        use crate::output::{held, not_taken_back, not_taken_back_line};
+    fn r19_p1_a_decode_that_cannot_be_written_leaves_the_files_that_were_there() {
+        use crate::output::not_taken_back;
         let dir = std::env::temp_dir().join(format!("oadec-run-handed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -2516,9 +2849,17 @@ mod tests {
             &Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../oadec-cli/tests/fixtures/truehd-51-88k.thd"),
         );
+        let old = |path: &Path| {
+            #[cfg(windows)]
+            let hold = crate::output::held(path);
+            std::fs::write(path, b"old").unwrap();
+            #[cfg(not(windows))]
+            let hold = std::fs::File::open(path).unwrap();
+            hold
+        };
         for threads in [1, 2] {
             let out = dir.join(format!("a{threads}.{}.wav", crate::output::FAILS_TO_WRITE));
-            let hold = held(&out);
+            let _hold = old(&out);
             let opts = Options {
                 presentation: None,
                 format: Format::Wav,
@@ -2526,22 +2867,19 @@ mod tests {
                 keep_duplicates: false,
                 start: None,
                 on_error: OnError::Conceal,
+                on_burst: OnBurst::Mute,
+                fill_missing: false,
                 sample_format: None,
                 split_mono: false,
                 bext: false,
                 threads,
             };
             let e = run(&source, &out, &opts, &mut io::sink()).unwrap_err();
-            let lines = not_taken_back(&e);
-            assert_eq!(lines.len(), 1, "{threads}: {lines:?}");
-            assert!(
-                lines[0].starts_with(&not_taken_back_line(&out)),
-                "{lines:?}"
-            );
-            drop(hold);
+            assert_eq!(not_taken_back(&e), Vec::<String>::new(), "{threads}");
+            assert_eq!(std::fs::read(&out).unwrap(), b"old");
         }
         let first = dir.join("f.p0.wav");
-        let hold = held(&first);
+        let _hold = old(&first);
         std::fs::create_dir_all(dir.join("f.p1.wav").join("inside")).unwrap();
         let form = crate::output::PcmForm::of(crate::output::Container::Wav);
         let e = run_every(
@@ -2550,16 +2888,59 @@ mod tests {
             form,
             Order::Interchange,
             false,
+            OnBurst::Mute,
+            false,
             &mut io::sink(),
         )
         .unwrap_err();
-        let lines = not_taken_back(&e);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].starts_with(&not_taken_back_line(&first)),
-            "{lines:?}"
-        );
-        drop(hold);
+        assert_eq!(not_taken_back(&e), Vec::<String>::new());
+        assert_eq!(std::fs::read(&first).unwrap(), b"old");
+        // the three files that were there, and the folder
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+        drop(_hold);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A decode that cannot go on says where what it wrote is with its error,
+    /// and not on standard error: a caller of the library has no other way to
+    /// know.
+    #[test]
+    fn r19_a_decode_that_cannot_go_on_hands_over_where_its_output_is() {
+        let dir = std::env::temp_dir().join(format!("oadec-run-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut stream =
+            include_bytes!("../../oadec-cli/tests/fixtures/truehd-51-88k.thd").to_vec();
+        let middle = stream.len() / 2;
+        for b in &mut stream[middle..middle + 40] {
+            *b ^= 0x5A;
+        }
+        let source = Source::memory("damaged", stream);
+        for threads in [1, 2] {
+            let opts = Options {
+                presentation: None,
+                format: Format::Wav,
+                order: Order::Interchange,
+                keep_duplicates: false,
+                start: None,
+                on_error: OnError::Stop,
+                on_burst: OnBurst::Mute,
+                fill_missing: false,
+                sample_format: None,
+                split_mono: false,
+                bext: false,
+                threads,
+            };
+            let out = dir.join(format!("a{threads}.wav"));
+            let e = run(&source, &out, &opts, &mut io::sink()).unwrap_err();
+            let partial = dir.join(format!("a{threads}.partial.wav"));
+            assert!(partial.metadata().unwrap().len() > 1000, "{threads}");
+            let line = format!(
+                "warning: the output is partial (the decode could not go on): {}",
+                partial.display()
+            );
+            assert_eq!(crate::output::not_taken_back(&e), [line], "{threads}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

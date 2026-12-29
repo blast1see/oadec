@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use oadec_emdf::oamd::{BedChannel, Gain};
 
@@ -22,6 +22,7 @@ use crate::loss::{LossKind, LossLedger};
 use crate::program::{
     BedState, ElementState, Event, IsfPolicy, ObjectState, Program, STANDARD_BED, WarpMode,
 };
+use crate::staged::{Closed, Staged, settle};
 
 /// Interpolation length of every block after the first, in samples.
 pub const INTERPOLATION_SAMPLES: u32 = 250;
@@ -233,6 +234,17 @@ pub enum AdmError {
         "bed channel {0:?} is carried by more than one bed instance, and a Dolby Atmos master ADM bed has one track for it"
     )]
     RepeatedBedChannel(BedChannel),
+    /// The file could not be written or closed, as [`AdmError::Io`] says it,
+    /// and could not be taken back: `lines` says so, as
+    /// [`crate::remove_taken_back`] returns it, for the caller to say before
+    /// the error. Written as `error` alone.
+    #[error("{error}")]
+    NotTakenBack {
+        /// What failed.
+        error: io::Error,
+        /// The line of the file.
+        lines: Vec<String>,
+    },
 }
 
 /// Per-bed-channel constants of the profile (name suffix, speaker label, position).
@@ -319,12 +331,16 @@ impl Events for MemoryEvents {
     }
 }
 
-/// Streaming ADM BWF writer. `E` is where the object events wait for
+/// Streaming ADM BWF writer. The file is written beside its name ([`Staged`])
+/// and takes it once it is whole; a writer that is dropped leaves nothing,
+/// and the file that was there as it was. `E` is where the object events wait for
 /// [`AdmWriter::finish`]: memory unless a store is given.
 #[derive(Debug)]
 pub struct AdmWriter<E: Events = MemoryEvents> {
     out: BufWriter<File>,
-    path: PathBuf,
+    /// The file made, beside its name until it is whole. It is dropped after
+    /// `out`, which has it open.
+    staged: Staged,
     sample_rate: u32,
     channels: usize,
     slots: Vec<Slot>,
@@ -341,6 +357,11 @@ pub struct AdmWriter<E: Events = MemoryEvents> {
     /// The last state seen per bed channel id: a DirectSpeakers block has no
     /// time, so every later change is a loss to count.
     bed_last: BTreeMap<u32, BedState>,
+    /// Per object id, for each of its events: whether it is one only for the
+    /// state it differs from, so that it is left out where the file holds
+    /// what it says ([`Event::unasked`]). What the file holds is known once
+    /// the events are in the order of time and end with the audio.
+    unasked: BTreeMap<u32, Vec<bool>>,
     losses: LossLedger,
 }
 
@@ -437,7 +458,7 @@ impl<E: Events> AdmWriter<E> {
             });
         }
 
-        let file = crate::create_file(path).map_err(|e| crate::making(path, e))?;
+        let (staged, file) = Staged::create(path).map_err(|e| crate::making(path, e))?;
         let mut out = BufWriter::with_capacity(4 << 20, file);
         out.write_all(b"RIFF")?;
         out.write_all(&0u32.to_le_bytes())?;
@@ -457,8 +478,8 @@ impl<E: Events> AdmWriter<E> {
         out.write_all(b"data")?;
         out.write_all(&0u32.to_le_bytes())?;
         Ok(Self {
+            staged,
             out,
-            path: path.to_path_buf(),
             sample_rate,
             channels,
             slots,
@@ -470,6 +491,7 @@ impl<E: Events> AdmWriter<E> {
             options: options.clone(),
             frame: Vec::with_capacity(channels * 3 * 160),
             bed_last: BTreeMap::new(),
+            unasked: BTreeMap::new(),
             losses,
         })
     }
@@ -505,7 +527,7 @@ impl<E: Events> AdmWriter<E> {
         }
         self.out
             .write_all(&self.frame)
-            .map_err(|e| crate::writing(&self.path, e))
+            .map_err(|e| crate::writing(self.staged.asked(), e))
     }
 
     /// Records an event. Object events become blocks. Bed channels have static
@@ -514,12 +536,10 @@ impl<E: Events> AdmWriter<E> {
     pub fn push_event(&mut self, event: &Event) {
         match &event.state {
             ElementState::Object(s) => {
-                // Counted per event, not per block: an event that only changed
-                // the depth or height never becomes a block, and is a loss.
-                if s.size_axes_differ() {
-                    self.losses
-                        .note(LossKind::SizeAxesCollapsed, event.id, event.sample_pos);
-                }
+                self.unasked
+                    .entry(event.id)
+                    .or_default()
+                    .push(event.unasked());
                 if let Err(e) = self.events.push(event.id, event.sample_pos, s)
                     && self.events_error.is_none()
                 {
@@ -567,10 +587,58 @@ impl<E: Events> AdmWriter<E> {
         }
     }
 
-    /// Writes the metadata chunks, patches the sizes and closes the file.
-    /// A write or a close of the file that fails names it.
-    pub fn finish(mut self) -> Result<AdmSummary, AdmError> {
-        let path = self.path.clone();
+    /// Closes the file and gives it its name. One that cannot have it is kept
+    /// beside it, and the error says where.
+    ///
+    /// # Errors
+    /// Those of [`AdmWriter::seal`], and where the name cannot be had.
+    pub fn finish(self) -> Result<AdmSummary, AdmError> {
+        let (summary, closed) = self.seal()?;
+        let settled = settle(vec![closed], None, |_| false);
+        match settled.error {
+            Some(error) if settled.lines.is_empty() => Err(error.into()),
+            Some(error) => Err(AdmError::NotTakenBack {
+                error,
+                lines: settled.lines,
+            }),
+            None => Ok(summary),
+        }
+    }
+
+    /// Writes the metadata chunks, patches the sizes and closes the file: it
+    /// is whole then and not yet under its name ([`settle`]).
+    ///
+    /// # Errors
+    /// When the file cannot be written or closed, which names it. It is taken
+    /// back then.
+    pub fn seal(mut self) -> Result<(AdmSummary, Closed), AdmError> {
+        let summary = self.write_out();
+        let Self { staged, out, .. } = self;
+        // closed before it is taken back or moved, which Windows needs. Its
+        // last bytes were written above, or do not matter.
+        drop(out.into_parts());
+        match summary {
+            Ok(summary) => Ok((summary, Closed::file(staged, false))),
+            Err(e) => match (e, staged.discard()) {
+                (AdmError::Io(error), Some(line)) => Err(AdmError::NotTakenBack {
+                    error,
+                    lines: vec![line],
+                }),
+                (e, _) => Err(e),
+            },
+        }
+    }
+
+    /// Takes the file made away. Gives a line where it could not be removed.
+    #[must_use]
+    pub fn discard(self) -> Vec<String> {
+        drop(self.out.into_parts());
+        self.staged.discard().into_iter().collect()
+    }
+
+    /// Writes what follows the samples, and the sizes.
+    fn write_out(&mut self) -> Result<AdmSummary, AdmError> {
+        let path = self.path().to_path_buf();
         let named = |e: io::Error| AdmError::Io(crate::writing(&path, e));
         let data_bytes = self.frames * self.channels as u64 * 3;
         if data_bytes % 2 == 1 {
@@ -607,11 +675,10 @@ impl<E: Events> AdmWriter<E> {
         );
         write_chunk(&mut self.out, b"dbmd", &dbmd).map_err(named)?;
         self.out.flush().map_err(named)?;
-        let mut file = self.out.into_inner().map_err(|e| named(e.into_error()))?;
+        let file = self.out.get_mut();
         let total = file.metadata().map_err(named)?.len();
-        let rf64 =
-            crate::patch_riff_sizes(&mut file, total, DATA_SIZE_POS, data_bytes, self.frames)
-                .map_err(named)?;
+        let rf64 = crate::patch_riff_sizes(file, total, DATA_SIZE_POS, data_bytes, self.frames)
+            .map_err(named)?;
         file.flush().map_err(named)?;
         Ok(AdmSummary {
             frames: self.frames,
@@ -619,7 +686,7 @@ impl<E: Events> AdmWriter<E> {
             blocks,
             rf64,
             bytes: total,
-            losses: self.losses,
+            losses: std::mem::take(&mut self.losses),
             profile,
         })
     }
@@ -627,7 +694,7 @@ impl<E: Events> AdmWriter<E> {
     /// Path of the file.
     #[must_use]
     pub fn path(&self) -> &Path {
-        &self.path
+        self.staged.asked()
     }
 
     fn timecode(&self, samples: u64) -> String {
@@ -747,6 +814,7 @@ impl<E: Events> AdmWriter<E> {
         }
         // channel formats: objects, one block per event
         let mut blocks_total = 0u64;
+        let mut collapsed: Vec<(u64, u32)> = Vec::new();
         let real = self.options.interpolation == Interpolation::Real;
         let interpolation_text = |n: usize, s: &ObjectState| -> String {
             match self.options.interpolation {
@@ -774,19 +842,35 @@ impl<E: Events> AdmWriter<E> {
             x.push_str(&format!(
                 "\t\t\t\t<audioChannelFormat audioChannelFormatID=\"AC_{id:08x}\" audioChannelFormatName=\"Atmos_Obj_{k}\" typeDefinition=\"Objects\" typeLabel=\"0003\">\n"
             ));
-            let mut events: Vec<(u64, ObjectState)> = self.events.of(element_id)?;
+            let unasked = self.unasked.get(&element_id).into_iter().flatten();
+            let mut events: Vec<((u64, ObjectState), bool)> = self
+                .events
+                .of(element_id)?
+                .into_iter()
+                .zip(unasked.copied())
+                .collect();
             // Blocks tile in time; the events may not have arrived in it. The
             // sort is stable, so two events at one sample keep their order.
-            events.sort_by_key(|(pos, _)| *pos);
+            events.sort_by_key(|((pos, _), _)| *pos);
             // Nothing can start at or after the end, and the last block ends at
             // `frames` (Dolby's converters drop such events the same way).
-            let in_range = events.partition_point(|(pos, _)| *pos < self.frames);
-            for (pos, _) in events.drain(in_range..) {
+            let in_range = events.partition_point(|((pos, _), _)| *pos < self.frames);
+            for ((pos, _), _) in events.drain(in_range..) {
                 ledger.note(LossKind::EventBeyondEndDropped, element_id, pos);
             }
+            // One that says what the event before it said is none here.
+            events.dedup_by(|(event, unasked), (before, _)| *unasked && event.1 == before.1);
+            // Counted per event, not per block: an event that only changed
+            // the depth or height never becomes a block, and is a loss.
+            collapsed.extend(
+                events
+                    .iter()
+                    .filter(|((_, s), _)| s.size_axes_differ())
+                    .map(|((pos, _), _)| (*pos, element_id)),
+            );
             // Two events at one sample: the last one is the block.
             let mut deduped: Vec<(u64, ObjectState)> = Vec::with_capacity(events.len());
-            for e in events {
+            for (e, _) in events {
                 if deduped.last().is_some_and(|(p, _)| *p == e.0) {
                     ledger.note(LossKind::SamePositionSuperseded, element_id, e.0);
                     deduped.pop();
@@ -959,6 +1043,10 @@ impl<E: Events> AdmWriter<E> {
         x.push_str(
             "\t\t\t</audioFormatExtended>\n\t\t</format>\n\t</coreMetadata>\n</ebuCoreMain>\n",
         );
+        collapsed.sort_unstable();
+        for (pos, id) in collapsed {
+            ledger.note(LossKind::SizeAxesCollapsed, id, pos);
+        }
         Ok((x, blocks_total, ledger))
     }
 }

@@ -308,3 +308,69 @@ fn a_tone_can_sound_for_a_part_of_the_scene() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The master that was at the names stays, byte for byte, where a scene is
+/// refused, where a write fails (the build of the tests makes a file whose name
+/// holds `fails-to-write` fail) and where another program holds a file of it.
+/// The new one is then beside it, and never in the place of the scene.
+#[test]
+fn r19_p2_a_master_takes_its_names_only_when_it_is_whole() {
+    let dir = temp("whole");
+    let good = scene("", "");
+    let refused = scene(r#", "fps": "24.5""#, "");
+    let file = dir.join("master.partial.atmos");
+    let old = ["", ".audio", ".metadata"];
+    let mut cases = vec![
+        ("master", &good, false),
+        ("master", &refused, false),
+        ("fails-to-write", &good, false),
+    ];
+    if cfg!(windows) {
+        cases.push(("master", &good, true));
+    }
+    for (name, scene, held) in cases {
+        std::fs::write(&file, scene).unwrap();
+        for end in old {
+            std::fs::write(dir.join(format!("{name}.atmos{end}")), b"old").unwrap();
+        }
+        #[cfg(windows)]
+        let hold = held.then(|| {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x1)
+                .open(dir.join("master.atmos.metadata"))
+                .unwrap()
+        });
+        let base = dir.join(name);
+        let out = oadec(&[
+            "atmos-author",
+            file.to_str().unwrap(),
+            "-o",
+            base.to_str().unwrap(),
+        ]);
+        #[cfg(windows)]
+        drop(hold);
+        let said = String::from_utf8_lossy(&out.stderr);
+        let whole = name == "master" && scene == &good && !held;
+        let code = if whole { 0 } else { 2 };
+        assert_eq!(out.status.code(), Some(code), "{name}: {said}");
+        for end in old {
+            let path = dir.join(format!("{name}.atmos{end}"));
+            let bytes = std::fs::read(&path).unwrap();
+            assert_eq!(bytes != b"old", whole, "{name}{end}: {said}");
+            std::fs::remove_file(path).unwrap();
+            let kept = dir.join(format!("master.partial-2.atmos{end}"));
+            assert_eq!(kept.exists(), held, "{name}{end}: {said}");
+            assert!(!held || said.contains(kept.to_str().unwrap()), "{said}");
+            let _ = std::fs::remove_file(kept);
+        }
+        assert_eq!(&std::fs::read_to_string(&file).unwrap(), scene);
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "{name}: {said}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

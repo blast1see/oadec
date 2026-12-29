@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use oadec_engine::output::{OutputGuard, location, mono_file, regular_handle};
 use oadec_engine::source::STDIN;
+use oadec_spatial::staged::{partial_names, whole_name};
 
 use crate::Command;
 use crate::args::{FormatArg, LayoutChangeArg, PresentationArg};
@@ -38,7 +39,9 @@ pub(crate) fn check(command: &Command, event_paths: &mut Vec<PathBuf>) -> Result
             let stdout = *json
                 || output.as_os_str() == STDOUT
                 || report.as_ref().is_some_and(|p| p.as_os_str() == STDOUT)
-                || events.as_ref().is_some_and(|p| p.as_os_str() == STDOUT);
+                || events.as_ref().is_some_and(|p| p.as_os_str() == STDOUT)
+                // a decode of E-AC-3 prints its report without being asked
+                || regular_handle(&io::stdout())?.is_some();
             let mut reports: Vec<_> = report
                 .iter()
                 .chain(events)
@@ -110,6 +113,8 @@ pub(crate) fn check(command: &Command, event_paths: &mut Vec<PathBuf>) -> Result
                     && object
                     && let Some(report) = loss_report
                 {
+                    // the report of a part can have the name of a set
+                    ends.extend(audio.iter().cloned());
                     reports.extend(
                         generated_paths(std::slice::from_ref(report), &ends, true, false, None)?
                             .into_iter()
@@ -142,34 +147,30 @@ pub(crate) fn check(command: &Command, event_paths: &mut Vec<PathBuf>) -> Result
             }
 
             let stdin = file.as_os_str() == STDIN;
-            let inputs = hrir
-                .iter()
-                .map(PathBuf::as_path)
-                .chain((!stdin).then_some(file.as_path()));
+            let input = (!stdin).then_some(file.as_path());
             if let Some(log) = events {
                 event_paths.extend(audio.iter().chain(&reports).filter(|p| *p != log).cloned());
-                event_paths.extend(inputs.clone().map(Path::to_path_buf));
+                event_paths.extend(hrir.iter().cloned());
+                event_paths.extend(input.map(Path::to_path_buf));
             }
             // Metadata-only DAMF replaces each directory entry. Two hard
             // links in that set can be replaced independently.
             if object && *metadata_only {
-                let inputs: Vec<_> = inputs.collect();
                 for path in &audio {
-                    check_paths(
-                        std::slice::from_ref(path),
-                        inputs.iter().copied(),
-                        stdin,
-                        stdout,
-                    )?;
+                    check_paths(std::slice::from_ref(path), input, &hrir, stdin, stdout)?;
                 }
                 for report in &reports {
                     crate::events::distinct(report, &audio)?;
+                    partial_names_apart(report, &audio)?;
                 }
-                return check_paths(&reports, inputs, stdin, stdout);
+                for path in &audio {
+                    partial_names_apart(path, &reports)?;
+                }
+                return check_paths(&reports, input, &hrir, stdin, stdout);
             }
             let mut writes = audio;
             writes.extend(reports);
-            check_paths(&writes, inputs, stdin, stdout)
+            check_paths(&writes, input, &hrir, stdin, stdout)
         }
         Command::Verify {
             file,
@@ -187,7 +188,13 @@ pub(crate) fn check(command: &Command, event_paths: &mut Vec<PathBuf>) -> Result
                 event_paths.extend(trace_fifo.iter().cloned());
                 event_paths.extend((!stdin).then(|| file.clone()));
             }
-            check_paths(&writes, (!stdin).then_some(file.as_path()), stdin, true)
+            check_paths(
+                &writes,
+                (!stdin).then_some(file.as_path()),
+                &[],
+                stdin,
+                true,
+            )
         }
         Command::Info { file, .. }
         | Command::Emdf { file, .. }
@@ -196,44 +203,52 @@ pub(crate) fn check(command: &Command, event_paths: &mut Vec<PathBuf>) -> Result
         | Command::Eac3Blocks { file, .. }
         | Command::Eac3Fields { file, .. } => {
             let stdin = file.as_os_str() == STDIN;
-            check_paths(&[], (!stdin).then_some(file.as_path()), stdin, true)
+            check_paths(&[], (!stdin).then_some(file.as_path()), &[], stdin, true)
         }
         Command::AtmosAuthor { scene, output } => check_paths(
             &crate::events::object_paths(output, FormatArg::Damf, false)?,
-            [scene.as_path()],
+            Some(scene),
+            &[],
             false,
             false,
         ),
         Command::ThdDemux { file, output, core } => {
             let writes: Vec<_> = std::iter::once(output).chain(core).cloned().collect();
-            check_paths(&writes, [file.as_path()], false, false)
+            check_paths(&writes, Some(file), &[], false, true)
         }
         Command::Eac3EcplInject {
             file, output, plan, ..
         } => check_paths(
             std::slice::from_ref(output),
-            std::iter::once(file.as_path()).chain(plan.as_deref()),
+            Some(file),
+            plan.as_slice(),
             false,
-            false,
+            true,
         ),
         Command::Repair { file, output, .. } => {
-            check_paths(std::slice::from_ref(output), [file.as_path()], false, true)
+            check_paths(std::slice::from_ref(output), Some(file), &[], false, true)
         }
         Command::Eac3JocConfig { file, output, .. }
         | Command::Eac3JocOffset { file, output, .. } => {
-            check_paths(std::slice::from_ref(output), [file.as_path()], false, false)
+            check_paths(std::slice::from_ref(output), Some(file), &[], false, true)
         }
         _ => Ok(()),
     }
 }
 
-fn check_paths<'a>(
+/// Checks that the files of a command are apart: `writes` from each other and
+/// from what is read, the `input` and the `others`. The names a file of
+/// `writes` can be kept under as partial are as good as its own, but for the
+/// input: a partial file is decoded again to the name it is partial of, and
+/// its [`OutputGuard`] has it passed over.
+fn check_paths(
     writes: &[PathBuf],
-    inputs: impl IntoIterator<Item = &'a Path>,
+    input: Option<&Path>,
+    others: &[PathBuf],
     stdin: bool,
     stdout: bool,
 ) -> Result<()> {
-    let inputs: Vec<_> = inputs.into_iter().collect();
+    let inputs: Vec<&Path> = others.iter().map(PathBuf::as_path).chain(input).collect();
     let in_file = if stdin {
         regular_handle(&io::stdin())?
     } else {
@@ -279,15 +294,41 @@ fn check_paths<'a>(
             })?;
         }
         crate::events::distinct(path, &writes[..index])?;
+        partial_names_apart(path, writes.iter().chain(others))?;
         if let Some(input) = &redirected_in {
             input
                 .check_open_target(path)
                 .with_context(|| format!("checking {} against standard input", path.display()))?;
         }
         if let Some(output) = &redirected_out {
-            output
-                .check_open_target(path)
-                .with_context(|| format!("checking {} against standard output", path.display()))?;
+            for name in std::iter::once(path.clone()).chain(partial_names(path)) {
+                output.check_open_target(&name).with_context(|| {
+                    format!("checking {} against standard output", name.display())
+                })?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks that none of `others` has a name that partial output of `path` is
+/// kept under.
+fn partial_names_apart<'a>(
+    path: &Path,
+    others: impl IntoIterator<Item = &'a PathBuf>,
+) -> Result<()> {
+    for other in others {
+        // as it is named, and as a link leads to it
+        for name in [Some(other.clone()), location(other).ok().flatten()] {
+            if let Some(whole) = name.as_deref().and_then(whole_name)
+                && OutputGuard::check_distinct(path, &whole).is_err()
+            {
+                anyhow::bail!(
+                    "{} is a name partial output of {} is kept under",
+                    other.display(),
+                    path.display()
+                );
+            }
         }
     }
     Ok(())
@@ -320,6 +361,13 @@ fn generated_paths(
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
+        // the partial file of a part or a channel stands for it
+        names.extend(
+            names
+                .iter()
+                .filter_map(|name| whole_name(name))
+                .collect::<Vec<_>>(),
+        );
         for path in names {
             let base_path = oadec_engine::output::base_file(&path);
             let Some(name) = base_path.file_name() else {

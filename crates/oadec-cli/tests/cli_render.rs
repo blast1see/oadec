@@ -20,6 +20,8 @@ mod bits;
 mod carrier;
 #[path = "support/hrir.rs"]
 mod hrir;
+#[path = "support/schema.rs"]
+mod schema;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -350,8 +352,18 @@ fn a_bed_channel_trim_bypass_is_reported_when_its_layout_trim_applies() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// FNV-1a of the 7.1.4 feeds of `authored-scene.mlp` as oadec 0.21.0 wrote
+/// them.
+const STREAM_714: u64 = 0x9c93_6791_8a4f_d16f;
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
 #[test]
-fn render_timing_requires_a_render_and_defaults_to_the_stream() {
+fn render_timing_requires_a_render_and_defaults_to_the_player() {
     let dir = temp("timing");
     let no_render = dir.join("no-render.wav");
     let input = fixture("authored-scene.mlp");
@@ -366,21 +378,31 @@ fn render_timing_requires_a_render_and_defaults_to_the_stream() {
     assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
     assert!(stderr(&o).contains("--render-timing requires --render"));
     assert!(!no_render.exists());
+    let hrir = write_hrir(&dir, 48_000);
+    let binaural = ["--hrir", hrir.to_str().unwrap()];
     for (name, player_matches_stream) in
         [("authored-scene.mlp", false), ("authored-scene.ec3", true)]
     {
         let input = fixture(name);
-        let output = |timing: &str| {
-            let path = dir.join(format!("{name}-{timing}.wav"));
-            let args = ["--render-timing", timing];
-            let extra = if timing.is_empty() { &[][..] } else { &args };
-            let o = render(input.to_str().unwrap(), "7.1.4", &path, extra);
-            assert!(o.status.success(), "{}", stderr(&o));
-            Wave::read(&path).data
-        };
-        let stream = output("stream");
-        assert!(output("") == stream, "{name}: omitted timing differs");
-        assert_eq!(output("player") == stream, player_matches_stream, "{name}");
+        for (layout, of_layout) in [("7.1.4", &[][..]), ("binaural", &binaural[..])] {
+            let output = |timing: &str| {
+                let path = dir.join(format!("{name}-{layout}-{timing}.wav"));
+                let args = ["--render-timing", timing];
+                let extra = if timing.is_empty() { &[][..] } else { &args };
+                let extra = [of_layout, extra].concat();
+                let o = render(input.to_str().unwrap(), layout, &path, &extra);
+                assert!(o.status.success(), "{}", stderr(&o));
+                Wave::read(&path).data
+            };
+            let player = output("player");
+            assert!(output("") == player, "{name} {layout}: omitted timing");
+            let stream = output("stream");
+            assert_eq!(player == stream, player_matches_stream, "{name} {layout}");
+            if (name, layout) == ("authored-scene.mlp", "7.1.4") {
+                // the samples oadec 0.21.0 wrote, where `stream` was the default
+                assert_eq!(fnv1a64(&stream), STREAM_714, "{:#x}", fnv1a64(&stream));
+            }
+        }
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1364,7 +1386,9 @@ fn a_render_stops_where_the_sampling_frequency_changes() {
         let o = render(input.to_str().unwrap(), layout, &out, &extra);
         let said = stderr(&o);
         assert_eq!(o.status.code(), Some(7), "{layout}: {said}");
-        let w = Wave::read(&out);
+        // a part of the programme does not take the name asked for
+        assert!(!out.exists(), "{layout}: {said}");
+        let w = Wave::read(&dir.join(format!("{layout}.partial.wav")));
         assert!(
             said.contains(&format!(
                 "stopped at frame group {}: the sampling frequency changed from 48000 Hz to \
@@ -1657,4 +1681,100 @@ fn a_render_takes_the_trims_of_a_truehd_stream() {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A render says in its report what it says on stderr of its level: the
+/// samples an integer output clipped, or a float one kept above full scale,
+/// with their peak and the gain that would avoid it, as the report of a
+/// channel decode does; the events say it too, and nothing of the audio or
+/// of the exit code changes. The dialogue level of the presentation, which
+/// no gain is applied for, is said where it is not the -31 dB of full scale.
+#[test]
+fn a_render_reports_its_level() {
+    let dir = temp("level");
+    let hrir = write_hrir(&dir, 48_000);
+    let hrir = hrir.to_str().unwrap();
+    // the 5 bits of the dialogue level after the channel meaning of the sync
+    let level = |code: u8| {
+        (0..5).fold(lfe_scene(24), |s, b| {
+            with_major_sync_bit(&s, 212 + b, code >> (4 - b) & 1 != 0)
+        })
+    };
+    let input = dir.join("loud.thd");
+    let input = input.to_str().unwrap();
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../docs/schemas/decode-report.schema.json"
+    ))
+    .unwrap();
+    let whole = dir.join("o.wav");
+    let mut audio = Vec::new();
+    for code in [27, 31, 0] {
+        std::fs::write(input, level(code)).unwrap();
+        for form in ["f32", "s24"] {
+            let extra = ["--hrir", hrir, "--sample-format", form];
+            let o = render(input, "binaural", &whole, &extra);
+            let said = stderr(&o);
+            assert_eq!(o.status.code(), Some(0), "{said}");
+            let bytes = std::fs::read(&whole).unwrap();
+            let same = audio.iter().find(|(f, _): &&(&str, Vec<u8>)| *f == form);
+            match same {
+                Some((_, first)) => assert!(*first == bytes, "{code} {form}"),
+                None => audio.push((form, bytes)),
+            }
+            let events = dir.join("events.jsonl");
+            let json = [
+                &extra[..],
+                &["--json", "--events", events.to_str().unwrap()],
+            ]
+            .concat();
+            let o = render(input, "binaural", &whole, &json);
+            assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+            let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+            let mut errors = Vec::new();
+            schema::validate(&schema, &schema, &report, "$", &mut errors);
+            assert!(errors.is_empty(), "{errors:?}");
+            let (there, not) = match form {
+                "f32" => ("above_full_scale", "clipped"),
+                _ => ("clipped", "above_full_scale"),
+            };
+            let found = &report[there];
+            assert!(report.get(not).is_none(), "{report}");
+            let (samples, peak, gain) = (
+                found["samples"].as_u64().unwrap(),
+                found["peak_dbfs"].as_f64().unwrap(),
+                found["gain_db"].as_f64().unwrap(),
+            );
+            assert!(samples > 0 && peak > 3.0 && gain < -3.0, "{found}");
+            let line = said
+                .lines()
+                .find(|l| l.contains(&format!("{samples} samples")))
+                .expect(&said);
+            assert!(line.contains(&format!("(peak {peak:+.2} dBFS)")), "{line}");
+            assert!(line.contains(&format!("{gain:.2} dB")), "{line}");
+            let kind = if form == "f32" {
+                "above_full_scale"
+            } else {
+                "clipping"
+            };
+            let rows = std::fs::read_to_string(&events).unwrap();
+            assert_eq!(
+                rows.lines()
+                    .filter(|r| r.contains(&format!("\"{kind}\"")))
+                    .count(),
+                1,
+                "{rows}"
+            );
+            let output = &report["object_output"];
+            assert_eq!(output["render_timing"], "player");
+            let line = "render: the presentation states a dialogue level of -27 dB; the gain of -4 dB that a player levels it to -31 dB with is not applied";
+            assert_eq!(said.contains(line), code == 27, "{said}");
+            assert_eq!(said.contains("dialogue level"), code == 27, "{said}");
+            let stated = serde_json::json!({"db": -27, "applied": false});
+            assert_eq!(
+                output.get("dialogue_level"),
+                (code == 27).then_some(&stated)
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

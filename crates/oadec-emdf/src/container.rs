@@ -310,44 +310,16 @@ fn read_config(
 /// as it always was.
 pub fn parse(reader: &mut BitReader<'_>, flavor: Flavor) -> Result<Container, ContainerError> {
     let start = reader.position();
-
-    let mut version = reader.read(2)?;
-    if version == 3 {
-        version = escaped(version, read_variable(reader, 2)?)?;
-    }
-    let mut key_id = reader.read(3)?;
-    if key_id == 7 {
-        key_id = escaped(key_id, read_variable(reader, 3)?)?;
-    }
-
+    let bytes = reader.data();
     let mut payloads = Vec::new();
-    loop {
-        let mut id = reader.read(5)?;
-        if id == 0 {
-            break;
-        }
-        if id == 0x1F {
-            id = escaped(id, read_variable(reader, 5)?)?;
-        }
-        let config = read_config(reader, flavor)?;
-        let size = read_variable(reader, 8)? as usize;
-        if size > reader.remaining() / 8 {
-            return Err(ContainerError::Malformed(
-                "payload size exceeds the container",
-            ));
-        }
-        let mut data = Vec::with_capacity(size);
-        let data_bit = reader.position();
-        for _ in 0..size {
-            data.push(reader.read(8)? as u8);
-        }
+    let (version, key_id) = read_payloads(reader, flavor, |id, config, data_bit, size| {
         payloads.push(Payload {
             id,
             config,
-            data,
+            data: whole_bytes(bytes, data_bit, size),
             data_bit,
         });
-    }
+    })?;
 
     let mut container = Container {
         version,
@@ -370,6 +342,45 @@ pub fn parse(reader: &mut BitReader<'_>, flavor: Flavor) -> Result<Container, Co
             Err(ContainerError::ProtectionTruncated(Box::new(container)))
         }
     }
+}
+
+/// The container up to its protection block: gives `each` payload with where
+/// its bytes begin and how many they are, and returns the version and the key
+/// id.
+fn read_payloads(
+    reader: &mut BitReader<'_>,
+    flavor: Flavor,
+    mut each: impl FnMut(u32, PayloadConfig, usize, usize),
+) -> Result<(u32, u32), ContainerError> {
+    let mut version = reader.read(2)?;
+    if version == 3 {
+        version = escaped(version, read_variable(reader, 2)?)?;
+    }
+    let mut key_id = reader.read(3)?;
+    if key_id == 7 {
+        key_id = escaped(key_id, read_variable(reader, 3)?)?;
+    }
+
+    loop {
+        let mut id = reader.read(5)?;
+        if id == 0 {
+            break;
+        }
+        if id == 0x1F {
+            id = escaped(id, read_variable(reader, 5)?)?;
+        }
+        let config = read_config(reader, flavor)?;
+        let size = read_variable(reader, 8)? as usize;
+        if size > reader.remaining() / 8 {
+            return Err(ContainerError::Malformed(
+                "payload size exceeds the container",
+            ));
+        }
+        let data_bit = reader.position();
+        reader.skip(8 * size)?;
+        each(id, config, data_bit, size);
+    }
+    Ok((version, key_id))
 }
 
 /// `emdf_protection()` (clause H.2.1.4), or, where the data ends inside it,
@@ -439,6 +450,18 @@ pub fn joined(skip_fields: &[Vec<u8>]) -> Vec<u8> {
     data
 }
 
+/// The `size` bytes that begin at bit `at` of `data`, which has them.
+fn whole_bytes(data: &[u8], at: usize, size: usize) -> Vec<u8> {
+    let (from, shift) = (at / 8, at % 8);
+    if shift == 0 {
+        return data[from..from + size].to_vec();
+    }
+    data[from..=from + size]
+        .windows(2)
+        .map(|pair| pair[0] << shift | pair[1] >> (8 - shift))
+        .collect()
+}
+
 /// Every place in `data` where the EMDF sync word stands, in order, with the
 /// container that opens there or the reason none does.
 ///
@@ -491,6 +514,51 @@ impl Iterator for Candidates<'_> {
         }
         None
     }
+}
+
+/// How many bytes of a payload [`first_bytes`] gives.
+pub const FIRST_BYTES: usize = 32;
+
+/// The id and the first bytes of every payload in the containers of `data`,
+/// nothing of them kept: for a look at each frame of a stream. False where a
+/// sync word opens no container, and [`candidates`] is to say what is there.
+pub fn first_bytes(data: &[u8], mut each: impl FnMut(u32, &[u8])) -> bool {
+    let sync = EMDF_SYNCWORD.to_be_bytes();
+    let mut at = 0;
+    while at + 4 <= data.len() {
+        if data[at..at + 2] != sync {
+            at += 1;
+            continue;
+        }
+        let length = usize::from(u16::from_be_bytes([data[at + 2], data[at + 3]]));
+        let Some(bytes) = data.get(at + 4..at + 4 + length) else {
+            return false;
+        };
+        let mut reader = BitReader::new(bytes);
+        let read = read_payloads(&mut reader, Flavor::Emdf, |id, _, data_bit, size| {
+            let mut first = [0; FIRST_BYTES];
+            let first = &mut first[..size.min(FIRST_BYTES)];
+            let mut payload = BitReader::new(bytes);
+            if payload.skip(data_bit).is_ok() {
+                for byte in &mut *first {
+                    *byte = payload.read(8).unwrap_or(0) as u8;
+                }
+            }
+            each(id, first);
+        });
+        let closed = read.is_ok() && skip_protection(&mut reader).is_ok();
+        if !closed || reader.position().div_ceil(8) != length {
+            return false;
+        }
+        at += length.max(4);
+    }
+    true
+}
+
+/// Passes `emdf_protection()`, as [`read_protection`] reads it.
+fn skip_protection(reader: &mut BitReader<'_>) -> Result<(), ContainerError> {
+    let sizes = [reader.read(2)?, reader.read(2)?].map(|code| PROTECTION_SIZES[code as usize]);
+    Ok(reader.skip(8 * (sizes[0] + sizes[1]))?)
 }
 
 /// Parses an EMDF container that starts with its sync word and byte length (the form
@@ -741,6 +809,19 @@ mod tests {
     }
 
     #[test]
+    fn whole_bytes_are_those_a_reader_gives_from_any_bit() {
+        let data: Vec<u8> = (0..40u8).map(|i| i.wrapping_mul(97) ^ 0x5A).collect();
+        for at in 0..24 {
+            for size in 0..=(data.len() * 8 - at) / 8 {
+                let mut reader = BitReader::new(&data);
+                reader.skip(at).unwrap();
+                let read: Vec<u8> = (0..size).map(|_| reader.read(8).unwrap() as u8).collect();
+                assert_eq!(whole_bytes(&data, at, size), read, "{size} from {at}");
+            }
+        }
+    }
+
+    #[test]
     fn parses_two_payloads_and_protection() {
         let bytes = oamd_like_frame(Flavor::Evolution);
         let c = parse_evolution(&bytes).unwrap();
@@ -933,6 +1014,50 @@ mod tests {
         assert_eq!(opened(&[]), []);
         assert_eq!(opened(&[0x58, 0x38, 0x00]), []);
         assert_eq!(opened(&joined(&[])), []);
+    }
+
+    /// The look at the first bytes says what the walk says, or that it is to
+    /// be asked: of two containers, and of each byte of them damaged or cut.
+    #[test]
+    fn the_first_bytes_are_those_of_the_walk() {
+        let long: Vec<u8> = (0..40).collect();
+        let mut whole = wrapped(&long, 0);
+        whole.extend([0; 3]);
+        whole.extend(wrapped(&[7, 7], 0));
+        let looked = |data: &[u8]| {
+            let mut seen = Vec::new();
+            first_bytes(data, |id, first| seen.push((id, first.to_vec()))).then_some(seen)
+        };
+        let walked = |data: &[u8]| {
+            let mut seen = Vec::new();
+            for (_, read) in candidates(data) {
+                for p in read.ok()?.0.payloads {
+                    seen.push((p.id, p.data[..p.data.len().min(FIRST_BYTES)].to_vec()));
+                }
+            }
+            Some(seen)
+        };
+        let seen = looked(&whole).expect("both open");
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].1, long[..FIRST_BYTES]);
+        let (mut open, mut shut) = (0, 0);
+        let mut check = |data: &[u8]| {
+            let seen = looked(data);
+            assert_eq!(seen, walked(data), "{data:x?}");
+            *(if seen.is_some() { &mut open } else { &mut shut }) += 1;
+        };
+        check(&[]);
+        for end in 0..=whole.len() {
+            check(&whole[..end]);
+        }
+        for at in 0..whole.len() {
+            for value in 0..=255 {
+                let mut data = whole.clone();
+                data[at] = value;
+                check(&data);
+            }
+        }
+        assert!(open > 100 && shut > 100, "{open} and {shut}");
     }
 
     /// A payload is not searched: a container whose payload is the bytes of

@@ -33,6 +33,7 @@ use oadec_truehd::Tally;
 pub use oadec_truehd::disc::Disc;
 use serde_json::Value;
 
+pub use crate::burst::OnBurst;
 use crate::calls::refusal;
 pub use crate::damf::{Options as ObjectOptions, Warp, Written as TrueHdObjects};
 pub use crate::decode::{
@@ -74,6 +75,10 @@ pub const PROFILE_IS_AC3: &str = "--require-profile holds an AC-3 or E-AC-3 stre
      secondary audio of Blu-ray Disc (bd-secondary), the access units of ATSC A/52 (atsc) or a \
      CMAF track (cmaf); a TrueHD stream has --require-disc";
 
+/// What `--expected-seconds` on a TrueHD stream is told.
+pub const EXPECTED_IS_AC3: &str = "--expected-seconds is for an AC-3 or E-AC-3 stream, whose \
+     frames need not be counted; the output timing of a TrueHD stream says what is missing";
+
 /// What `--on-crc-error` on a TrueHD stream is told.
 pub const CRC_ERROR_IS_EAC3: &str =
     "--on-crc-error chooses what an E-AC-3 decode does with a failed frame checksum";
@@ -81,6 +86,15 @@ pub const CRC_ERROR_IS_EAC3: &str =
 /// What `--on-error` on an AC-3 family stream is told.
 pub const ON_ERROR_IS_TRUEHD: &str = "--on-error chooses what a TrueHD decode does with an \
      access unit it cannot read; it does not apply to an E-AC-3 stream";
+
+/// What `--on-burst` on an AC-3 family stream is told.
+pub const ON_BURST_IS_TRUEHD: &str = "--on-burst chooses what a TrueHD decode does with a burst \
+     after access units that are missing; it does not apply to an E-AC-3 stream";
+
+/// What `--fill-missing` is told beside an option that breaks the time it
+/// keeps.
+pub const FILL_KEEPS_THE_TIME: &str = "--fill-missing keeps what follows a missing part in its \
+    place in time, so it cannot be combined with --on-error stop, --start or --metadata-only";
 
 /// What `--start` on an AC-3 family stream, or with an object output, is told.
 pub const START_IS_TRUEHD_SAMPLES: &str = "--start begins a TrueHD decode at a major sync, which \
@@ -112,9 +126,12 @@ pub const PRESENTATION_IS_TRUEHD: &str = "--presentation names one of the presen
 pub const KEEP_DUPLICATES_IS_TRUEHD: &str = "--keep-duplicates keeps the access units a TrueHD \
      stream flags as duplicates at a seamless branch; it does not apply to an AC-3 or E-AC-3 stream";
 
-/// What `--threads` on an AC-3 family stream is told.
-pub const THREADS_ARE_TRUEHD: &str = "--threads decodes a TrueHD stream on several threads; an \
-     AC-3 or E-AC-3 stream is decoded on one";
+/// What `--threads` says on stderr on an AC-3 family stream. It is not
+/// refused, so that one command line serves a batch of streams of every kind,
+/// and what is written is the same for every number of threads of a TrueHD
+/// stream too.
+pub const THREADS_NOTHING_TO_DO: &str = "threads: --threads changes nothing here: it applies to \
+     the decode of a TrueHD stream";
 
 /// What the options of an object output with a sample output are told.
 pub const OBJECT_OPTIONS_ARE_OBJECTS: &str = "--no-bed-conform, --all-events, --loss-report, \
@@ -143,6 +160,13 @@ pub const DECORRELATE_IS_AC3_SAMPLES: &str = "--decorrelate turns on the experim
      decorrelation of the coupled channels in the decode of an AC-3 or E-AC-3 stream to samples \
      (--format pcm, wav, caf or w64); an object output and a TrueHD stream are never \
      decorrelated";
+
+/// What `--drop-decoder-delay` on a TrueHD stream, with an object output or
+/// with a render, is told.
+pub const DROP_DELAY_IS_AC3_SAMPLES: &str = "--drop-decoder-delay leaves the first 256 samples, \
+     the decoder's delay, out of the decode of an AC-3 or E-AC-3 stream to samples (--format pcm, \
+     wav, caf or w64); a TrueHD decode has no such delay, and the object outputs and --render \
+     never have it";
 
 /// What `--programme` on a TrueHD stream, or with an object output, is told.
 pub const PROGRAMME_IS_AC3: &str = "--programme names a programme of an AC-3 or E-AC-3 \
@@ -256,6 +280,10 @@ pub struct VerifyOptions {
     /// Of an AC-3 family stream: the delivery profiles it must fit for the
     /// run to pass. A TrueHD stream refuses it.
     pub require_profile: Vec<Profile>,
+    /// Of an AC-3 family stream: how long the programme should be, in
+    /// seconds. The report has the difference, and the verdict does not
+    /// change with it. A TrueHD stream refuses it.
+    pub expected_seconds: Option<f64>,
 }
 
 /// What `verify` found.
@@ -372,6 +400,7 @@ fn verified(
                 programme: options.programme,
                 require_bd: !options.require_disc.is_empty(),
                 require_profile: options.require_profile.iter().copied().collect(),
+                expected_seconds: options.expected_seconds,
             },
         )?));
     }
@@ -380,6 +409,9 @@ fn verified(
     }
     if !options.require_profile.is_empty() {
         return Err(refusal(PROFILE_IS_AC3));
+    }
+    if options.expected_seconds.is_some() {
+        return Err(refusal(EXPECTED_IS_AC3));
     }
     Ok(Verified::TrueHd(of_truehd(
         name,
@@ -565,8 +597,23 @@ pub struct PcmOptions {
     /// TrueHD: what to do with an access unit that cannot be read; `None`
     /// for the default, which is to conceal it.
     pub on_error: Option<OnError>,
+    /// TrueHD: what to do with a burst after access units that are missing
+    /// (`docs/truehd.md`, *After a loss*); `None` for the default, which is
+    /// to mute it.
+    pub on_burst: Option<OnBurst>,
+    /// Write silence where the stream shows how much of it is missing
+    /// (`docs/truehd.md`, *Filling what is missing*). Not with
+    /// [`Self::start`] or [`OnError::Stop`].
+    pub fill_missing: bool,
     /// How to handle a failed E-AC-3 frame checksum. `None` conceals it.
     pub on_crc_error: Option<OnCrcError>,
+    /// AC-3 family: leave out the first 256 samples of the output, the delay
+    /// of the decoder, and again where [`LayoutChange::Split`] follows a
+    /// change of the sampling frequency or of the channels of the core, at
+    /// which the decoder begins anew. A TrueHD stream refuses it.
+    ///
+    /// [`LayoutChange::Split`]: crate::stream::LayoutChange::Split
+    pub drop_decoder_delay: bool,
     /// AC-3 family: only the channels of the independent substream.
     pub core_only: bool,
     /// AC-3 family: dither for mantissas without bits.
@@ -593,9 +640,9 @@ pub struct PcmOptions {
     pub aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill,
     /// TrueHD: the threads the decode runs on, the calling one among them
     /// ([`crate::threads`]); `None`, the default, for that one alone. What
-    /// is decoded and said does not depend on it. An AC-3 family stream
-    /// refuses it, and a decode of every member of a stream takes no notice
-    /// of it.
+    /// is decoded and said does not depend on it. On an AC-3 family stream it
+    /// changes nothing and says so ([`THREADS_NOTHING_TO_DO`]), and a decode
+    /// of every member of a stream takes no notice of it.
     pub threads: Option<usize>,
 }
 
@@ -608,7 +655,10 @@ impl Default for PcmOptions {
             keep_duplicates: false,
             start: None,
             on_error: None,
+            on_burst: None,
+            fill_missing: false,
             on_crc_error: None,
+            drop_decoder_delay: false,
             core_only: false,
             dither: true,
             tpnp: true,
@@ -618,6 +668,14 @@ impl Default for PcmOptions {
             aht_coupling_fill: oadec_eac3::frame::AhtCouplingFill::default(),
             threads: None,
         }
+    }
+}
+
+impl PcmOptions {
+    /// Asked to keep the time with [`Self::fill_missing`], and for what does
+    /// not keep it.
+    pub(crate) fn fills_and_shifts(&self) -> bool {
+        self.fill_missing && (self.start.is_some() || self.on_error == Some(OnError::Stop))
     }
 }
 
@@ -664,6 +722,7 @@ fn ac3_options(options: &PcmOptions) -> eac3::DecodeOptions {
         // the sink is what decides the container
         format: crate::decode::Format::Pcm,
         order: options.order,
+        drop_decoder_delay: options.drop_decoder_delay,
         core_only: options.core_only,
         dither: options.dither,
         tpnp: options.tpnp,
@@ -672,6 +731,7 @@ fn ac3_options(options: &PcmOptions) -> eac3::DecodeOptions {
         decorrelate: options.decorrelate,
         aht_coupling_fill: options.aht_coupling_fill,
         on_crc_error: options.on_crc_error,
+        fill_missing: options.fill_missing,
         // the sink is what decides the samples written, too
         sample_format: None,
         split_mono: false,
@@ -692,9 +752,15 @@ pub fn decode_pcm(
     sink: &mut dyn PcmSink,
     remarks: &mut dyn Write,
 ) -> Result<Pcm> {
+    if options.fills_and_shifts() {
+        return Err(refusal(FILL_KEEPS_THE_TIME));
+    }
     if eac3::is_eac3(source).unwrap_or(false) {
         if options.on_error.is_some() {
             return Err(refusal(ON_ERROR_IS_TRUEHD));
+        }
+        if options.on_burst.is_some() {
+            return Err(refusal(ON_BURST_IS_TRUEHD));
         }
         if options.start.is_some() {
             return Err(refusal(START_IS_TRUEHD_SAMPLES));
@@ -706,7 +772,7 @@ pub fn decode_pcm(
             return Err(refusal(KEEP_DUPLICATES_IS_TRUEHD));
         }
         if options.threads.is_some() {
-            return Err(refusal(THREADS_ARE_TRUEHD));
+            writeln!(remarks, "{THREADS_NOTHING_TO_DO}")?;
         }
         return Ok(Pcm::Ac3(eac3::decode_into(
             source,
@@ -727,6 +793,9 @@ pub fn decode_pcm(
     if options.decorrelate {
         return Err(refusal(DECORRELATE_IS_AC3_SAMPLES));
     }
+    if options.drop_decoder_delay {
+        return Err(refusal(DROP_DELAY_IS_AC3_SAMPLES));
+    }
     Ok(Pcm::TrueHd(Box::new(crate::decode::decode(
         source,
         &crate::decode::Options {
@@ -736,6 +805,8 @@ pub fn decode_pcm(
             keep_duplicates: options.keep_duplicates,
             start: options.start,
             on_error: options.on_error.unwrap_or(OnError::Conceal),
+            on_burst: options.on_burst.unwrap_or_default(),
+            fill_missing: options.fill_missing,
             sample_format: None,
             split_mono: false,
             bext: false,
@@ -800,7 +871,7 @@ impl Objects {
 /// When the source cannot be read or holds no object programme, when the
 /// decode cannot go on, when the files cannot be written, and when an option
 /// is given that the stream has no use for: the JOC measurement overrides for
-/// a TrueHD stream, `on_error` for an E-AC-3 one.
+/// a TrueHD stream, `on_error` and `on_burst` for an E-AC-3 one.
 ///
 /// The JOC objects of an E-AC-3 stream follow [`JocCompat::default()`],
 /// [`JocCompat::Dolby`], as `--joc-compat` does when it is not given, and
@@ -876,11 +947,11 @@ fn decode_objects_as(
     if ac3 && options.on_error.is_some() {
         return Err(refusal(ON_ERROR_IS_TRUEHD));
     }
+    if ac3 && options.on_burst.is_some() {
+        return Err(refusal(ON_BURST_IS_TRUEHD));
+    }
     if ac3 && options.keep_duplicates {
         return Err(refusal(KEEP_DUPLICATES_IS_TRUEHD));
-    }
-    if ac3 && options.threads.is_some() {
-        return Err(refusal(THREADS_ARE_TRUEHD));
     }
     if !ac3 && (!options.core.dither || !options.core.tpnp || options.core.ecpl_full) {
         return Err(refusal(CORE_DECODE_IS_AC3));

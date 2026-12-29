@@ -485,6 +485,13 @@ def field_names(audit, at, allowed, fields):
         audit.diff("unknown-field", at, sorted(allowed), field)
 
 
+def unquoted(value):
+    """The name of a file in a DAMF header, which is in quotes where YAML needs them."""
+    if value and value[0] == "'" and value[-1] == "'" and len(value) > 1:
+        return value[1:-1].replace("''", "'")
+    return json.loads(value) if value.startswith('"') else value
+
+
 def damf_header(audit, path):
     # DAMF is a line-oriented YAML subset. Parse the presentation, bed and
     # object lists by indentation, and verify the standard element identities.
@@ -657,8 +664,8 @@ def compare_damf(audit, path, config, events, trims, header, fps, stream_trim):
     fields, tracks, ids, written_trim = damf_header(audit, path)
     meta = path.with_suffix(".atmos.metadata")
     pcm = path.with_suffix(".atmos.audio")
-    audit.check("metadata-link", None, meta.name, fields.get("metadata"))
-    audit.check("audio-link", None, pcm.name, fields.get("audio"))
+    audit.check("metadata-link", None, meta.name, unquoted(fields.get("metadata", "")))
+    audit.check("audio-link", None, pcm.name, unquoted(fields.get("audio", "")))
     audit.check("start", None, 0, float(decimal(fields["offset"])))
     if "ffoa" in fields:
         audit.check("ffoa", None, "00:00:00:00", fields["ffoa"])
