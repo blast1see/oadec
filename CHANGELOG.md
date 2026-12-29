@@ -6,6 +6,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-29
+
 ### Breaking
 
 - **`oadec_engine::render::RenderTo::speakers` and `RenderTo::binaural` set
@@ -191,6 +193,9 @@ Semantic Versioning.
   the objects only end.
 - `--threads` on an AC-3 or E-AC-3 stream says that it changes nothing, and
   exits 0; it was refused.
+- Decoding and rendering TrueHD takes 2 to 6 % less time. Decoding E-AC-3 to
+  channels takes up to 2 % more, and `--metadata-only` of a TrueHD stream up to
+  4 % (under 2 ms) more.
 
 ### Fixed
 
