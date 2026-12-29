@@ -547,7 +547,8 @@ does ([`streaming.md`](streaming.md)).
 Only a regular file is removed during rollback. Directories, devices, named
 pipes and symbolic links stay where they are. A path is tried once. The run
 reports a file it could not remove on standard error before the error that
-ended the decode:
+ended it, whatever it writes: samples, a report, the stream of `repair`,
+`thd-demux` or an `eac3-*` command, the set of `atmos-author`:
 
 ```text
 warning: .oadec-4711-0.tmp could not be taken back after the failed write: <the system's reason>

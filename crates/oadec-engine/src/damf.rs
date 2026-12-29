@@ -1029,22 +1029,32 @@ pub(crate) fn write_loss_report(
     input: &crate::output::OutputGuard,
 ) -> Result<()> {
     let report = loss_report(target, losses, path, overrides, policy, input)?;
-    finish_loss_reports(report.into_iter().collect())
+    finish_loss_reports(Ok(()), report.into_iter().collect())
 }
 
 /// Gives the loss reports of a run their names once every one of them is
 /// written: where one cannot be, the files that were there all stay. One that
-/// cannot have its name does not keep the others from theirs.
-fn finish_loss_reports(mut reports: Vec<(PathBuf, crate::output::NewFile)>) -> Result<()> {
+/// cannot have its name does not keep the others from theirs. Where they were
+/// not all `made`, none has its name. The error carries a line for each that
+/// could not be removed.
+fn finish_loss_reports(
+    made: Result<()>,
+    mut reports: Vec<(PathBuf, crate::output::NewFile)>,
+) -> Result<()> {
     // the errors of a report name its file already
+    let mut held = made;
     for (_, report) in &mut reports {
-        report.ready(None)?;
+        held = held.and_then(|()| Ok(report.ready(None)?));
     }
-    let mut held = Ok(());
-    for (_, report) in reports {
-        held = held.and(report.finish(None).map(|_| ()).map_err(Into::into));
+    if held.is_ok() {
+        for (_, report) in &mut reports {
+            held = held.and(report.finish(None).map(|_| ()).map_err(Into::into));
+        }
     }
-    held
+    held.map_err(|e| {
+        let left = reports.iter_mut().flat_map(|(_, r)| r.given_up());
+        crate::output::carrying(e, left.collect())
+    })
 }
 
 /// The report of [`write_loss_report`], which has yet to take its name
@@ -1464,7 +1474,7 @@ impl Sink {
     /// Gives the output up, as a decode that cannot go on does: what holds
     /// samples is kept as partial. Returns the lines that say so, and those
     /// of files that could not be removed.
-    fn given_up(&mut self) -> Vec<String> {
+    pub(crate) fn given_up(&mut self) -> Vec<String> {
         let input = std::mem::take(&mut self.input);
         match self.writer.take() {
             Some(Writer::Render(w)) => w.given_up(),
@@ -1970,7 +1980,7 @@ impl Written {
     pub fn write_loss_report(&self) -> Result<()> {
         let ledgers = self.earlier.iter().map(|s| &s.losses).chain([&self.losses]);
         let mut reports = Vec::new();
-        for (k, losses) in ledgers.enumerate() {
+        let made = ledgers.enumerate().try_for_each(|(k, losses)| {
             let path = self.opts.loss_report.as_deref().map(|p| set_path(p, k + 1));
             reports.extend(loss_report(
                 self.target(),
@@ -1980,8 +1990,9 @@ impl Written {
                 None,
                 &self.input,
             )?);
-        }
-        finish_loss_reports(reports)
+            Ok(())
+        });
+        finish_loss_reports(made, reports)
     }
 
     /// Waits for the checks of `verify` and gives everything that was found
@@ -3167,7 +3178,11 @@ pub fn write(
                     lines.extend(s.discard());
                 }
                 lines.extend(sets.discard());
-            } else if opts.render.is_none() {
+            } else if opts.render.is_some() {
+                // a render takes its name as it is closed, which a set does
+                // not: it is told that it is partial before
+                lines.extend(sink.into_iter().flat_map(|mut s| s.given_up()));
+            } else {
                 lines.extend(sets.given_up(sink, &mut timeline, &input_guard));
             }
             return Err(crate::output::carrying(e, lines));
@@ -4592,11 +4607,69 @@ mod tests {
                 "{name}: {e:#}"
             );
             assert_eq!(std::fs::read(&out).unwrap(), b"old", "{name}");
-            let kept = dir.join("r.partial.wav").metadata();
-            assert!(kept.unwrap().len() > 100_000, "{name}");
+            let kept = dir.join("r.partial.wav");
+            assert!(kept.metadata().unwrap().len() > 100_000, "{name}");
+            // and the error says where
+            let line = partial_line(&[&kept]);
+            assert_eq!(crate::output::not_taken_back(&e), [line], "{name}");
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "{name}");
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// Loss reports that fail together are said in the error, each that stays:
+    /// where one cannot be written or made, and where one cannot have its name.
+    /// Only Windows keeps a file that is open.
+    #[cfg(windows)]
+    #[test]
+    fn r19_loss_reports_that_stay_are_said_in_the_error() {
+        use crate::output::{FAILS_TO_WRITE, NewFile, OutputGuard, held, not_taken_back_line};
+        for bad in [FAILS_TO_WRITE, "a folder", "unmade"] {
+            let dir = temp_dir("loss-stays");
+            let mut stay = Vec::new();
+            let reports: Vec<_> = [bad, "good"]
+                .map(|name| {
+                    let path = dir.join(name);
+                    let mut file = NewFile::create(&path, OutputGuard::default()).unwrap();
+                    let _ = file.write_all(b"a report");
+                    (path, file)
+                })
+                .into();
+            if bad != "a folder" {
+                for new in std::fs::read_dir(&dir).unwrap() {
+                    let new = new.unwrap().path();
+                    stay.push((held(&new), not_taken_back_line(&new)));
+                }
+            } else {
+                std::fs::create_dir(dir.join(bad)).unwrap();
+            }
+            let made = match bad {
+                "unmade" => Err(anyhow::anyhow!("the third was not made")),
+                _ => Ok(()),
+            };
+            let e = finish_loss_reports(made, reports).unwrap_err();
+            let lines = crate::output::not_taken_back(&e);
+            assert_eq!(lines.len(), stay.len(), "{lines:?}");
+            for (_, line) in &stay {
+                let said = lines.iter().filter(|l| l.starts_with(line)).count();
+                assert_eq!(said, 1, "{line}: {lines:?}");
+            }
+            assert_eq!(dir.join("good").exists(), stay.is_empty());
+            drop(stay);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// The line of an output of a decode that could not go on, kept as `files`.
+    fn partial_line(files: &[impl AsRef<Path>]) -> String {
+        let names: Vec<_> = files
+            .iter()
+            .map(|f| f.as_ref().display().to_string())
+            .collect();
+        format!(
+            "warning: the output is partial (the decode could not go on): {}",
+            names.join(" ")
+        )
     }
 
     /// The names of the files of `dir` that hold anything but `old`.
@@ -4776,6 +4849,15 @@ mod tests {
                     "o.002.partial.atmos.metadata",
                 ]);
             }
+            // the error says where each set is, its header first
+            let sets: Vec<String> = want
+                .chunks(3)
+                .map(|set| {
+                    let order = [0, 2, 1].into_iter().filter_map(|k| set.get(k));
+                    partial_line(&order.map(|name| dir.join(name)).collect::<Vec<_>>())
+                })
+                .collect();
+            assert_eq!(crate::output::not_taken_back(&e), sets, "{at}");
             want.sort_unstable();
             assert_eq!(new_files(&dir), want, "{at}: {e:#}");
             // and the record of the run has them, with their length in seconds

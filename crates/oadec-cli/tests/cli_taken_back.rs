@@ -143,24 +143,39 @@ impl<'a> Keeping<'a> {
 
 impl Drop for Keeping<'_> {
     fn drop(&mut self) {
-        Self::icacls(self.0, &["/remove:d", "*S-1-1-0"]);
+        // a test that fails already ends on what it failed on: a second panic
+        // would take every other test down with it
+        if std::thread::panicking() {
+            let args = ["/remove:d", "*S-1-1-0"];
+            let _ = Command::new("icacls").arg(self.0).args(args).output();
+        } else {
+            Self::icacls(self.0, &["/remove:d", "*S-1-1-0"]);
+        }
     }
 }
 
-/// Runs `case` with `extra` in a folder that keeps every file the run makes:
-/// its exit code, and what it said on standard error with the directory
+/// Runs `case` with `extra` where its files stay ([`stays_of`]).
+fn run_where_files_stay(case: &Case, extra: &[&str]) -> (Output, String) {
+    stays_of(case, &format!("{}-stay{}", case.name, extra.len()), |dir| {
+        let mut args = vec!["decode".into(), s(&case.input).into(), "-o".into()];
+        args.push(s(&dir.join(case.output)).into());
+        args.extend(case.args.iter().chain(extra).map(ToString::to_string));
+        args
+    })
+}
+
+/// Runs `oadec` with the `args` of a folder that keeps every file the run
+/// makes: its exit code, and what it said on standard error with the directory
 /// written `<D>` and the number of the process left out. The files left are
 /// those of [`Case::made`].
-fn run_where_files_stay(case: &Case, extra: &[&str]) -> (Output, String) {
-    let dir = temp(&format!("{}-stay{}", case.name, extra.len()));
+fn stays_of(case: &Case, tag: &str, args: impl Fn(&Path) -> Vec<String>) -> (Output, String) {
+    let dir = temp(tag);
     for wall in case.walls {
         std::fs::create_dir_all(dir.join(wall).join("inside")).unwrap();
     }
     let keeping = Keeping::files_of(&dir);
     let child = Command::new(env!("CARGO_BIN_EXE_oadec"))
-        .args(["decode", s(&case.input), "-o", s(&dir.join(case.output))])
-        .args(case.args)
-        .args(extra)
+        .args(args(&dir))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -422,6 +437,35 @@ fn an_object_output_that_fails_says_only_its_own_files_that_stay() {
             threads: true,
         },
         Case {
+            name: "render-mono-made",
+            input: scene.clone(),
+            output: "rm.wav",
+            args: &["--render", "2.0", "--split-mono"],
+            held: &["rm.L.wav"],
+            made: &[0],
+            walls: &["rm.R.wav"],
+            threads: true,
+        },
+        // whose remarks are held back until the output is open
+        Case {
+            name: "joc-render-mono-made",
+            input: joc.clone(),
+            output: "jm.wav",
+            args: &[
+                "--render",
+                "2.0",
+                "--split-mono",
+                "--threads",
+                "2",
+                "--aht-coupling-fill",
+                "dolby",
+            ],
+            held: &["jm.L.wav"],
+            made: &[0],
+            walls: &["jm.R.wav"],
+            threads: false,
+        },
+        Case {
             name: "joc",
             input: joc.clone(),
             output: "j.fails-to-write",
@@ -473,5 +517,76 @@ fn an_object_output_that_fails_says_only_its_own_files_that_stay() {
         },
     ];
     all_fail_as_they_should(&cases);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The files that are no samples: a report, a loss report, the streams of
+/// `repair` and `thd-demux`, and the set `atmos-author` writes, whose events
+/// alone fill a buffer.
+#[test]
+fn a_command_that_fails_says_only_its_own_files_that_stay() {
+    let dir = temp("inputs-commands");
+    let thd = fixture("truehd-51-88k.thd");
+    let scene = dir.join("scene.json");
+    let events: Vec<String> = (0..400)
+        .map(|n| format!(r#"{{"sample": {}, "pos": [0.5, 0.5, 0.0]}}"#, n * 64))
+        .collect();
+    let text = format!(
+        r#"{{"duration_samples": 48000, "objects": [{{"name": "one",
+            "signal": {{"kind": "tone", "hz": 440.0, "dbfs": -20.0}},
+            "events": [{}]}}]}}"#,
+        events.join(", ")
+    );
+    std::fs::write(&scene, text).unwrap();
+    let elsewhere = dir.join("whole");
+    let file = |name, made| Case {
+        name,
+        input: PathBuf::new(),
+        output: "",
+        args: &[],
+        held: &[],
+        made,
+        walls: &[],
+        threads: false,
+    };
+    let master = fixture("authored-scene.mlp");
+    let (bad, good) = ("x.fails-to-write", "y");
+    for (case, args) in [
+        (
+            file("report", &[1]),
+            vec!["decode", s(&thd), "-o", s(&elsewhere), "--report", bad],
+        ),
+        (
+            file("loss-report", &[3]),
+            vec![
+                "decode",
+                s(&master),
+                "-o",
+                s(&elsewhere),
+                "--format",
+                "damf",
+                "--loss-report",
+                bad,
+            ],
+        ),
+        (file("repair", &[0]), vec!["repair", s(&thd), "-o", bad]),
+        (
+            file("thd-demux", &[1, 0]),
+            vec!["thd-demux", s(&thd), "-o", bad, "--core", good],
+        ),
+        (
+            file("author", &[0, 1, 2]),
+            vec!["atmos-author", s(&scene), "-o", bad],
+        ),
+    ] {
+        let (o, said) = stays_of(&case, case.name, |dir| {
+            let named = |arg: &&str| match *arg {
+                arg if arg == bad || arg == good => s(&dir.join(arg)).into(),
+                arg => arg.to_string(),
+            };
+            args.iter().map(named).collect()
+        });
+        says_what_stays_before_the_error(&case, &o, &said);
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -3074,11 +3074,15 @@ pub fn write_as(
         Some(Ok(Joined::Discarded(lines))) => (None, lines),
         None => (None, Vec::new()),
     };
-    if opts.metadata_only
-        && pass.is_err()
-        && let Some(sink) = sink.take()
+    if pass.is_err()
+        && let Some(mut sink) = sink.take()
     {
-        lines.extend(sink.discard());
+        // without its audio nothing is kept; the rest is, as partial
+        lines.extend(if opts.metadata_only {
+            sink.discard()
+        } else {
+            sink.given_up()
+        });
     }
     let (sync_errors, skipped, ended) =
         pass.map_err(|e| crate::output::carrying(e, lines.clone()))?;
