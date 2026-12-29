@@ -593,8 +593,10 @@ follows from the operations. With u = 2⁻²⁴ and γ(n) = n·u / (1 − n·u):
 - a sum of n elements is within γ(n)·Σ\|g·x\| of the sum of the same gains g
   and samples x in 64 bits;
 - a gain at rest is within u of itself, and a gain in a ramp within γ(6) of
-  the largest gain of the ramp; a ramp that starts inside another adds a
-  further γ(6).
+  the largest gain of the ramp; a ramp that cuts k others short, one inside
+  the other, stays within γ(6(k + 1)) of the largest gain of them all;
+- a feed is within the first bound and the sum of \|x\| times the second of
+  the feed in 64 bits.
 
 `crates/oadec-render/tests/numeric_bounds.rs` holds every sample to these on
 every layout, for one object and for sixteen, at full scale, at −40 and at
@@ -603,7 +605,7 @@ feed, and that of the gains 147 to 150 dB. For one object at full scale both
 are 15 dB and more below the rounding of a 24-bit sample (−149.3 dBFS); for
 sixteen at once, all at full scale, the sum's is between 4 dB below it and
 3 dB above it. These figures were measured on x86-64 Windows. They are not
-limits; the limits are the two above.
+limits; the limits are those above.
 
 ## Binaural (headphones)
 

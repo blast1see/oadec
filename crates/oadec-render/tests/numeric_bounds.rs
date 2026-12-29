@@ -289,8 +289,16 @@ impl Told {
     }
 }
 
-/// Holds the mix of `programme` to its bound, sample by sample, and gives
-/// back the f64 sums of the renderer's own gains with what they came to.
+/// A mix that was held to its bound: the gains the renderer used, by
+/// element, its feeds, and the bound of each sample.
+struct Mix {
+    used: Vec<Vec<f32>>,
+    out: Vec<f32>,
+    bounds: Vec<f64>,
+}
+
+/// Holds the mix of `programme` to its bound, sample by sample: the feeds
+/// against the f64 sums of the renderer's own gains.
 fn hold_the_mix(
     layout: &'static Layout,
     options: RenderOptions,
@@ -298,7 +306,7 @@ fn hold_the_mix(
     input: &[f32],
     told: &mut Told,
     what: &str,
-) -> Vec<Vec<f32>> {
+) -> Mix {
     let used: Vec<Vec<f32>> = programme
         .iter()
         .map(|events| gains_used(layout, options, events))
@@ -306,6 +314,7 @@ fn hold_the_mix(
     let out = run(&mut renderer(layout, options, programme), input);
     let (n, outs) = (programme.len(), layout.channels());
     told.peaks.resize(outs, 0.0);
+    let mut bounds = Vec::with_capacity(FRAMES * outs);
     for t in 0..FRAMES {
         for c in 0..outs {
             let (mut sum, mut size, mut sounding, mut under) = (0.0, 0.0, 0, false);
@@ -337,9 +346,10 @@ fn hold_the_mix(
             told.signal += sum * sum;
             told.mix += error * error;
             told.peaks[c] = told.peaks[c].max(y.abs());
+            bounds.push(bound);
         }
     }
-    used
+    Mix { used, out, bounds }
 }
 
 /// Every layout, one element and sixteen, three levels, two seeds: the mix,
@@ -357,7 +367,7 @@ fn a_feed_is_within_the_bounds_of_its_arithmetic() {
                     let mut rng = Lcg(seed);
                     let programme: Vec<Events> = (0..count).map(|_| events(&mut rng)).collect();
                     let input = noise(&mut rng, level, FRAMES * count);
-                    let used = hold_the_mix(layout, DIRECT, &programme, &input, &mut told, &what);
+                    let mix = hold_the_mix(layout, DIRECT, &programme, &input, &mut told, &what);
                     let wanted: Vec<Vec<Wanted>> = programme
                         .iter()
                         .map(|events| gains_wanted(layout, events, &mut ramps))
@@ -365,8 +375,9 @@ fn a_feed_is_within_the_bounds_of_its_arithmetic() {
                     let outs = layout.channels();
                     for t in 0..FRAMES {
                         for c in 0..outs {
-                            let mut off = 0.0;
-                            for (e, (g, w)) in used.iter().zip(&wanted).enumerate() {
+                            let (mut off, mut whole) = (0.0, 0.0);
+                            let mut bound = mix.bounds[t * outs + c];
+                            for (e, (g, w)) in mix.used.iter().zip(&wanted).enumerate() {
                                 let (g, w) = (f64::from(g[t * outs + c]), w[t * outs + c]);
                                 let error = (g - w.gain).abs();
                                 assert!(
@@ -379,8 +390,17 @@ fn a_feed_is_within_the_bounds_of_its_arithmetic() {
                                 if w.within > 0.0 {
                                     told.share[1] = told.share[1].max(error / w.within);
                                 }
-                                off += (g - w.gain) * f64::from(input[t * count + e]);
+                                let x = f64::from(input[t * count + e]);
+                                off += (g - w.gain) * x;
+                                whole += w.gain * x;
+                                bound += w.within * x.abs();
                             }
+                            let y = f64::from(mix.out[t * outs + c]);
+                            assert!(
+                                (y - whole).abs() <= bound,
+                                "{what}: sample {t}, output {c}: the feed {y:e} is not \
+                                 within {bound:e} of {whole:e}"
+                            );
                             told.gain += off * off;
                         }
                     }

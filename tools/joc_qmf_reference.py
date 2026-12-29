@@ -296,13 +296,13 @@ def compare_tap(directory: Path, window: np.ndarray, operator: np.ndarray,
 
     def row(stage, ref, test, **extra):
         db = snr_db(np.asarray(ref), np.asarray(test))
-        rows.append({"stage": stage, "db": round(db, 2) if np.isfinite(db) else "identical",
+        rows.append({"stage": stage, "db": told_db(db),
                      "ok": bool(db >= TAP_FLOOR_DB), **extra})
 
     # 1. the downmix: the core, its clip gain, the analysis and the quadrature
     core = np.asarray(tap["pcm_core"])
     total = slots * N
-    gain = clip_gain_curve(coded_clip_gains(payloads) if payloads else clip_gains(index), total)
+    gain = clip_gain_curve(clip_gains(index) if payloads is None else coded_clip_gains(payloads), total)
     downmix_tap = complex_plane(np.asarray(tap["downmix"]))
     downmix_model = np.empty_like(downmix_tap)
     for k, coded in enumerate(index["inputs"]):
@@ -323,10 +323,10 @@ def compare_tap(directory: Path, window: np.ndarray, operator: np.ndarray,
     matrix = np.asarray(tap["matrix"])
     objects_tap = complex_plane(np.asarray(tap["objects"]))
     whose = "tap matrix"
-    if payloads:
+    if payloads is not None:
         made = coded_matrices(payloads, index)
         most = float(np.max(np.abs(made - matrix)))
-        rows.append({"stage": "matrix: from the symbols", "db": round(snr_db(made, matrix), 2),
+        rows.append({"stage": "matrix: from the symbols", "db": told_db(snr_db(made, matrix)),
                      "ok": most <= MATRIX_TOLERANCE, "most_abs_difference": most})
         matrix, whose = made, "matrix from the symbols"
     objects_model = np.einsum("tocs,tcs->tos", matrix, downmix_tap)
@@ -350,14 +350,14 @@ def compare_tap(directory: Path, window: np.ndarray, operator: np.ndarray,
         if np.sum(ref ** 2) > 0:
             worst = min(worst, snr_db(ref, y[keep]))
     rows.append({"stage": f"chain: model downmix, {whose}, model synthesis, worst object",
-                 "db": round(worst, 2), "ok": bool(worst >= TAP_FLOOR_DB)})
+                 "db": told_db(worst), "ok": bool(worst >= TAP_FLOOR_DB)})
     return {"dump": index["what"], "slots": slots, "first_slot_compared": first,
             "floor_db": TAP_FLOOR_DB, "ok": all(r["ok"] for r in rows),
             "measured": ["the operator on the lowest subband",
                          "the matrix meets samples held back by the reach of the operator"],
             "from_the_dump": ["the core samples", "the core channel and the phase shift of each input",
                               "the delay of the objects"]
-            + ([] if payloads else ["the matrices", "the clip gains"]),
+            + (["the matrices", "the clip gains"] if payloads is None else []),
             "rows": rows}
 
 
@@ -369,6 +369,11 @@ def snr_db(ref: np.ndarray, test: np.ndarray) -> float:
     err = np.sum(np.abs(ref - test) ** 2)
     sig = np.sum(np.abs(ref) ** 2)
     return float("inf") if err == 0 else float(10 * np.log10(sig / err))
+
+
+def told_db(db: float) -> float | str:
+    """A ratio as the result has it: JSON has no infinity."""
+    return round(db, 2) if np.isfinite(db) else "identical" if db > 0 else "no signal"
 
 
 def best_delay(x: np.ndarray, y: np.ndarray, most: int = 2 * LENGTH) -> int:
