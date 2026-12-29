@@ -1305,6 +1305,7 @@ mod tests {
         let state = |x, ramp| {
             let mut object = object([x, 0.0, 0.0], Gain::Db(0));
             object.ramp = ramp;
+            object.size = [x, 0.0, 0.0];
             ElementState::Object(object)
         };
         let (a, b, c) = (state(0.0, 0), state(1.0, 0), state(1.0, 64));
@@ -1340,7 +1341,9 @@ mod tests {
                 w.write_frames(std::iter::repeat_n(&[0; 11][..], 8), 11)
                     .unwrap();
             }
-            w.finish().unwrap();
+            let losses = w.finish().unwrap().losses;
+            // of the two at samples 1 and 2: the third says nothing new
+            assert_eq!(losses.count(LossKind::SizeAxesCollapsed), 2, "{name}");
             std::fs::read_to_string(dir.join(format!("{name}.atmos.metadata"))).unwrap()
         };
         let at_once = written("one", false);
