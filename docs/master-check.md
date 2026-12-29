@@ -117,4 +117,6 @@ Each rule lists its first 20 findings, and counts them all.
 `--json` writes one document, described by
 [`schemas/master-check.schema.json`](schemas/master-check.schema.json). `rules`
 has the count of every rule with a finding, `findings` where each is: the file
-or chunk (`part`), the line in it, the id and the sample.
+or chunk (`part`), the line in it, the id and the sample. A master that is not
+checked (exit 2) has the document of [a run that
+fails](exit-codes.md#a-run-that-fails) instead.

@@ -314,6 +314,11 @@ fn what_is_no_master_exits_2_and_is_not_changed() {
         assert!(done.stdout.is_empty());
         let err = String::from_utf8(done.stderr).unwrap();
         assert!(err.contains(says), "{err}");
+        let done = oadec(&["master-check", file.to_str().unwrap(), "--json"]);
+        let document: Value = serde_json::from_slice(&done.stdout).unwrap();
+        assert_eq!(document["verdict"], "failed");
+        assert_eq!(document["exit_code"], 2);
+        assert!(document["error"].as_str().unwrap().contains(says));
     }
     assert_eq!(fs::read(&junk).unwrap(), b"junk");
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);

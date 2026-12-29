@@ -148,3 +148,17 @@ path = "fuzz_targets/truehd_threads_repaired.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "master_damf"
+path = "fuzz_targets/master_damf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "master_adm"
+path = "fuzz_targets/master_adm.rs"
+test = false
+doc = false
+bench = false

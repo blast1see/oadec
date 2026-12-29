@@ -147,6 +147,7 @@ dependencies = [
  "oadec-emdf",
  "oadec-engine",
  "oadec-joc",
+ "oadec-spatial",
  "oadec-synth",
  "oadec-truehd",
 ]

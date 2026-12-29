@@ -15,6 +15,7 @@ oadec-emdf.workspace = true
 oadec-truehd.workspace = true
 oadec-eac3.workspace = true
 oadec-joc.workspace = true
+oadec-spatial.workspace = true
 oadec-synth.workspace = true
 # the stages of a pass answer with it
 anyhow.workspace = true

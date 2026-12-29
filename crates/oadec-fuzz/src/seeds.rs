@@ -493,6 +493,9 @@ impl Seeds {
         for (_, bytes) in EMDF_WRITTEN {
             self.push("emdf_container", bytes.to_vec());
         }
+        self.push("master_damf", crate::masters::damf());
+        self.push("master_adm", crate::masters::adm(false));
+        self.push("master_adm", crate::masters::adm(true));
         let truehd = oadec_synth::RECIPES
             .iter()
             .chain(oadec_synth::PROBES.iter().map(|probe| &probe.recipe));
