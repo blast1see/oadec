@@ -2024,3 +2024,105 @@ fn r20_p7_a_later_set_is_not_written_over_the_stream() {
     drop(source);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A frame of 5.1 of one block, 256 samples, without payloads: its
+/// coefficients have no bits.
+fn one_block() -> Vec<u8> {
+    const BYTES: usize = 256;
+    let mut w = oadec_synth::bits::BitWriter::new();
+    for (bits, value) in [
+        // syncword; strmtyp, substreamid, frmsiz, fscod, numblkscod, acmod,
+        // lfeon, bsid, dialnorm, compre
+        (16, 0x0B77),
+        (5, 0),
+        (11, BYTES as u64 / 2 - 1),
+        (4, 0),
+        (3, 7),
+        (1, 1),
+        (5, 16),
+        (5, 31),
+        (1, 0),
+        // mixmdate, infomdate, convsync, addbsie
+        (4, 0),
+        // snroffststrg, the eight flags of the frame, cplinu
+        (11, 0),
+        // chexpstr D15 of five channels, lfeexpstr
+        (10, 0b01_0101_0101),
+        (1, 1),
+        // convexpstre, frmcsnroffst, frmfsnroffst
+        (11, 0),
+        // dynrnge, spxinu, chbwcod
+        (32, 0),
+    ] {
+        w.put(bits, value);
+    }
+    // the first exponent and groups of differences of 0, 73 coefficients of
+    // a channel, with gainrng, and 7 of the LFE; convsnroffste
+    for groups in [24, 24, 24, 24, 24, 2] {
+        w.put(4, 15);
+        for _ in 0..groups {
+            w.put(7, 62);
+        }
+        w.put(if groups == 2 { 1 } else { 2 }, 0);
+    }
+    let mut frame = w.into_bytes();
+    frame.resize(BYTES, 0);
+    oadec_eac3::repair::fix_crcs(&mut frame).unwrap();
+    frame
+}
+
+/// A part can begin or end with a frame of fewer blocks than six: what is
+/// behind it begins so much earlier, and is what it is alone.
+#[test]
+fn r20_p7_a_short_frame_moves_the_parts_behind_it() {
+    let bytes = stream(&runs(&[(Flat, 4), (Back, 8)]));
+    let (flat, own) = (frames(&bytes, 0, 4), frames(&bytes, 4, 8));
+    let short = one_block();
+    let settled = 2 * FRAME;
+    let (one, alone) = (damf("short-own", &own), render("short-own-render", &own));
+    // the short frame, where the objects begin, and how many groups are ahead
+    for (tag, ahead, samples, groups) in [
+        (
+            "short-last",
+            [&flat[..], &short].concat(),
+            4 * FRAME + 256,
+            5,
+        ),
+        (
+            "short-first",
+            [&short[..], &flat].concat(),
+            4 * FRAME + 256,
+            5,
+        ),
+        ("short-alone", short.clone(), 256, 1),
+    ] {
+        // objects, and then channels again that begin with a short frame
+        let bytes = [&ahead[..], &own, &short, &flat].concat();
+        let (found, report) = sets(tag, &bytes, &split());
+        let [set] = &found[..] else {
+            panic!("{tag}: {}", found.len())
+        };
+        assert_eq!((set.verdict, set.partial), (Verdict::Clean, false), "{tag}");
+        assert_eq!(set.rows.len(), one.rows.len(), "{tag}");
+        assert!(set.rows[BANKS..] == one.rows[BANKS..], "{tag}");
+        assert_eq!(set.metadata, one.metadata, "{tag}");
+        assert_eq!(
+            report["object_output"]["sets"][0]["stream_start"],
+            serde_json::json!({"unit": groups, "byte": ahead.len(), "sample": samples}),
+            "{tag}"
+        );
+        let set = render(tag, &bytes);
+        assert_eq!((set.verdict, set.partial), (Verdict::Clean, false), "{tag}");
+        let all = samples + 12 * FRAME + 256;
+        assert_eq!(set.rows.len(), all - DECODER_DELAY, "{tag}");
+        let coded = channels(&bytes);
+        assert!(apart(&set.rows, &coded, 0..samples - DECODER_DELAY) < 1e-6);
+        let to = 8 * FRAME - DECODER_DELAY - BANKS - FRAME;
+        assert!(
+            set.rows[samples + settled..samples + to] == alone.rows[settled..to],
+            "{tag}"
+        );
+        let behind = samples + 8 * FRAME + 256;
+        assert!(apart(&set.rows, &coded, behind..all - DECODER_DELAY) < 1e-6);
+    }
+}
