@@ -24,6 +24,8 @@
 
 use std::path::Path;
 
+use super::joc_writer::{ObjectSpec, PayloadSpec, Point, Quant, Slope, write_joc};
+
 /// Absolute tolerance of the f64 intermediate values.
 pub const TOLERANCE: f64 = 1e-12;
 
@@ -120,6 +122,58 @@ pub struct Vectors {
     /// Table 54 as the reference copied it: `band_map[num_bands_idx][sb]`.
     pub band_map: Vec<Vec<u8>>,
     pub cases: Vec<Case>,
+}
+
+/// Writes the transmitted symbols of a case as a payload.
+#[must_use]
+pub fn payload_of(p: &PayloadSymbols) -> Vec<u8> {
+    let mut objects = vec![None; p.num_objects];
+    for o in &p.objects {
+        let quant = if o.quant_idx == 0 {
+            Quant::Coarse
+        } else {
+            Quant::Fine
+        };
+        let points = if o.sparse {
+            o.channel_idx
+                .iter()
+                .zip(&o.vec)
+                .map(|(i, v)| Point::RawSparse {
+                    channel_idx: i.clone(),
+                    vec: v.clone(),
+                })
+                .collect()
+        } else {
+            o.mtx.iter().map(|m| Point::RawDense(m.clone())).collect()
+        };
+        objects[o.obj] = Some(ObjectSpec {
+            num_bands_idx: o.num_bands_idx,
+            quant,
+            slope: if o.steep { Slope::Steep } else { Slope::Smooth },
+            offsets_ts: o.offset_ts_bits.iter().map(|b| b + 1).collect(),
+            points,
+        });
+    }
+    write_joc(&PayloadSpec {
+        dmx_config: p.dmx_config,
+        ext_config: 0,
+        clipgain_x: p.clipgain_x,
+        clipgain_y: p.clipgain_y,
+        seq_count: p.seq_count,
+        objects,
+    })
+}
+
+/// The payloads of a file `python tools/joc_reference.py chain` writes, one
+/// for each frame group, `None` where it carries none.
+///
+/// # Panics
+/// When the file is missing or malformed.
+#[must_use]
+pub fn chain(path: &Path) -> Vec<Option<PayloadSymbols>> {
+    let text = std::fs::read_to_string(path).expect("the file reads");
+    let v: Value = serde_json::from_str(&text).expect("the payloads are JSON");
+    array(&v["frames"]).iter().map(payload).collect()
 }
 
 /// The vectors file.
@@ -234,6 +288,17 @@ fn symbols(o: &Value) -> ObjectSymbols {
     }
 }
 
+fn payload(p: &Value) -> Option<PayloadSymbols> {
+    (!p.is_null()).then(|| PayloadSymbols {
+        dmx_config: int(&p["dmx_config"]) as u8,
+        num_objects: int(&p["num_objects"]) as usize,
+        clipgain_x: int(&p["clipgain_x"]) as u8,
+        clipgain_y: int(&p["clipgain_y"]) as u8,
+        seq_count: int(&p["seq_count"]) as u16,
+        objects: array(&p["objects"]).iter().map(symbols).collect(),
+    })
+}
+
 fn expect(e: &Value) -> ObjectExpect {
     let hold = e["hold"].as_bool().unwrap_or(false);
     let slots = array(&e["slots"])
@@ -288,17 +353,7 @@ fn case(c: &Value) -> Case {
         frames: array(&c["frames"])
             .iter()
             .map(|f| FrameCase {
-                payload: (!f["payload"].is_null()).then(|| {
-                    let p = &f["payload"];
-                    PayloadSymbols {
-                        dmx_config: int(&p["dmx_config"]) as u8,
-                        num_objects: int(&p["num_objects"]) as usize,
-                        clipgain_x: int(&p["clipgain_x"]) as u8,
-                        clipgain_y: int(&p["clipgain_y"]) as u8,
-                        seq_count: int(&p["seq_count"]) as u16,
-                        objects: array(&p["objects"]).iter().map(symbols).collect(),
-                    }
-                }),
+                payload: payload(&f["payload"]),
                 expect: array(&f["expect"]).iter().map(expect).collect(),
                 z: array(&f["z"])
                     .iter()

@@ -498,45 +498,6 @@ fn a_splice_forgets_the_matrix_history() {
 // ---------------------------------------------------------------------------
 // the f64 intermediate values against the reference (G2 a)
 
-/// Writes the transmitted symbols of a case as a payload.
-fn payload_of(p: &reference::PayloadSymbols) -> Vec<u8> {
-    let mut objects = vec![None; p.num_objects];
-    for o in &p.objects {
-        let quant = if o.quant_idx == 0 {
-            Quant::Coarse
-        } else {
-            Quant::Fine
-        };
-        let points = if o.sparse {
-            o.channel_idx
-                .iter()
-                .zip(&o.vec)
-                .map(|(i, v)| Point::RawSparse {
-                    channel_idx: i.clone(),
-                    vec: v.clone(),
-                })
-                .collect()
-        } else {
-            o.mtx.iter().map(|m| Point::RawDense(m.clone())).collect()
-        };
-        objects[o.obj] = Some(ObjectSpec {
-            num_bands_idx: o.num_bands_idx,
-            quant,
-            slope: if o.steep { Slope::Steep } else { Slope::Smooth },
-            offsets_ts: o.offset_ts_bits.iter().map(|b| b + 1).collect(),
-            points,
-        });
-    }
-    write_joc(&PayloadSpec {
-        dmx_config: p.dmx_config,
-        ext_config: 0,
-        clipgain_x: p.clipgain_x,
-        clipgain_y: p.clipgain_y,
-        seq_count: p.seq_count,
-        objects,
-    })
-}
-
 /// The payload of a reference frame as oadec's parser would hand it over,
 /// built from the quantized matrices the reference made: what the decoder of
 /// clauses 6.6.4 to 6.6.6 starts from, without the writer or the parser in
@@ -732,7 +693,7 @@ fn the_parser_resolves_the_reference_symbols() {
         };
         for (f, frame) in case.frames.iter().enumerate() {
             let Some(p) = &frame.payload else { continue };
-            let joc = Joc::parse(&payload_of(p), reading).expect("the payload parses");
+            let joc = Joc::parse(&reference::payload_of(p), reading).expect("the payload parses");
             for e in frame.expect.iter().filter(|e| !e.hold) {
                 let o = joc.objects[e.obj].as_ref().expect("present");
                 for (dp, q) in e.q.iter().enumerate() {
