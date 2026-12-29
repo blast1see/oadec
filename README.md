@@ -5,7 +5,7 @@ with Dolby Atmos** and **E-AC-3 JOC** (Dolby Digital Plus with Dolby Atmos).
 It is written from scratch in Rust and verified against independent decoders
 on whole films.
 
-Give it one raw audio track. It can:
+Give it one audio track. It can:
 
 - **check** the track and report what it contains;
 - **decode** a channel mix to WAVE, for example the 7.1 mix of a TrueHD track;
@@ -14,9 +14,10 @@ Give it one raw audio track. It can:
   file. A licensed Dolby encoder can turn such a master into an E-AC-3 Atmos
   track. This is how a Blu-ray TrueHD Atmos track becomes E-AC-3 Atmos.
 
-`oadec` does not encode, and it does not open MKV or MP4 files: extract the
-audio track first, as the [quick start](#quick-start) shows. Tracks without
-Atmos (TrueHD, DVD-Audio MLP, AC-3 and E-AC-3) can be checked and decoded too.
+`oadec` does not encode. It reads raw audio tracks and the audio tracks of
+Matroska files ([MKV](docs/matroska.md)); from an MP4 file the audio track has
+to be extracted first. Tracks without Atmos (TrueHD, DVD-Audio MLP, AC-3 and
+E-AC-3) can be checked and decoded too.
 
 ## Downloads
 
@@ -53,9 +54,12 @@ Extract the archive and open a terminal in its folder. In the examples, write
 `.\oadec.exe` in PowerShell or `./oadec` on Linux and macOS, unless the program
 is on your PATH.
 
-**1. Extract the audio track.** `oadec` reads raw audio tracks. With
-MKVToolNix, list the tracks of the video file, then extract the audio track by
-its ID (here 1):
+**1. Find the audio track.** `oadec` reads the track out of an MKV file itself:
+`oadec info film.mkv --tracks` lists what there is, and every command below
+takes `film.mkv` in place of `film.thd`, with `--track N` where the file has
+more than one track to choose from. To keep the track as a file of its own,
+list the tracks with MKVToolNix, then extract the audio track by its ID
+(here 1):
 
 ```text
 mkvmerge -i film.mkv

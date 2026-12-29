@@ -123,6 +123,11 @@ not care: `crates/oadec-fuzz` changes the streams of the repository at random,
 puts each to every command, and holds their answers to the sentences of this
 page ([`testing-tools.md`](testing-tools.md)).
 
+A Matroska file that is cut or damaged is a fault of every command that reads
+a track of it, whatever the track itself says; before the first byte of the
+track it is an error (exit 2). [`matroska.md`](matroska.md#a-file-that-is-cut-or-damaged)
+has the cases, and what is a warning instead.
+
 ## What a fault does
 
 The output is still written, and one of full length takes the name asked for.

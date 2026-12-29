@@ -16,6 +16,10 @@ the codecs apart, and what the checks of a TrueHD stream have still to look
 at. The first samples are on standard output as soon as the first units have
 decoded, long before the stream has ended.
 
+A Matroska file can be piped in as it is (`oadec decode - < film.mkv`): what is
+read of it is one audio track, chosen as [`matroska.md`](matroska.md) says, and
+nothing else of the file is held. Below, the stream is then that track.
+
 ## Which decode takes which path
 
 | `decode --format pcm\|wav\|caf\|w64` | Path |

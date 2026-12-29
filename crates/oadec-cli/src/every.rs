@@ -23,7 +23,7 @@ use oadec_engine::api::{PcmFile, PcmOptions, PcmSink};
 use oadec_engine::decode::{presentation_file, programme_file};
 use oadec_engine::integrity::Record;
 use oadec_engine::output::{Clipping, Cut, PcmForm};
-use oadec_engine::source::{STDIN, STDIN_NAME, Watcher, piped_stdin};
+use oadec_engine::source::{STDIN, STDIN_NAME, piped_stdin};
 use oadec_engine::stream::{
     Every, EverySink, LayoutChange, MemberEnd, PcmFrame, StreamEvent, StreamOptions,
     decode_reader_every,
@@ -299,23 +299,31 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
     } else {
         oadec_engine::output::OutputGuard::default()
     };
-    let (reader, name, size): (Box<dyn io::Read + Send>, String, Option<u64>) =
-        if asked.file.as_os_str() == STDIN {
-            (Box::new(piped_stdin()?), STDIN_NAME.to_string(), None)
-        } else {
-            let name = asked.file.display().to_string();
-            let file = File::open(&asked.file).with_context(|| format!("opening {name}"))?;
-            input = oadec_engine::output::OutputGuard::for_open_input(&file)
-                .with_context(|| format!("opening {name}"))?;
-            let size = file.metadata().ok().map(|m| m.len());
-            (Box::new(file), name, size)
-        };
+    let (file, name, size) = if asked.file.as_os_str() == STDIN {
+        piped_stdin()?;
+        (None, STDIN_NAME.to_string(), None)
+    } else {
+        let name = asked.file.display().to_string();
+        let file = File::open(&asked.file).with_context(|| format!("opening {name}"))?;
+        input = oadec_engine::output::OutputGuard::for_open_input(&file)
+            .with_context(|| format!("opening {name}"))?;
+        let size = file.metadata().ok().map(|m| m.len());
+        (Some(file), name, size)
+    };
     crate::samples::check_reports(
         &input,
         asked.report.as_deref(),
         asked.pipeline_stats.as_deref(),
     )?;
-    let watcher: Arc<dyn Watcher> = Arc::new(Terminal);
+    let crate::Opened {
+        reader,
+        name,
+        watcher,
+        track,
+    } = crate::opened(file, name, Arc::new(Terminal))?;
+    if let Some(track) = &track {
+        input = input.of_track(track);
+    }
     let options = StreamOptions {
         name: name.clone(),
         pcm: asked.pcm.clone(),
@@ -360,7 +368,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             },
         );
     }
-    let members: Vec<(u8, MemberEnd)> = end
+    let mut members: Vec<(u8, MemberEnd)> = end
         .members
         .into_iter()
         .map(|(id, member)| match (member, finished.remove(&id)) {
@@ -375,6 +383,16 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
             (member, _) => (id, member),
         })
         .collect();
+    if let Some(track) = &track {
+        for line in track.said() {
+            writeln!(err, "{line}")?;
+        }
+        for (_, member) in &mut members {
+            if let MemberEnd::Ended(end) = member {
+                track.note(&mut end.findings);
+            }
+        }
+    }
     for (id, member) in &members {
         match member {
             MemberEnd::Ended(end) => {
@@ -437,6 +455,9 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
         &written,
         combined,
     );
+    if let Some(track) = &track {
+        report["track"] = track.to_json();
+    }
     if unassigned_crc > 0 {
         report["unassigned_crc_syncframes"] = json!(unassigned_crc);
         writeln!(

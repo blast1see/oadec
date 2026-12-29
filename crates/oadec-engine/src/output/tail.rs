@@ -15,6 +15,8 @@ use std::time::{Duration, SystemTime};
 use oadec_eac3::FrameHeader;
 use oadec_truehd::{AuHeader, Extractor, MajorSync};
 
+use crate::source::MkvTrack;
+
 /// Bytes that hold several frames of the AC-3 family, the longest of which
 /// is 4096.
 const FRAMES: u64 = 16 << 10;
@@ -63,6 +65,11 @@ impl LastBytes {
         last.extend_from_slice(bytes);
     }
 
+    /// Whether the stream they are the end of ends inside a unit.
+    pub(crate) fn end_inside_a_unit(&self) -> bool {
+        ends_short(|bytes| Ok(self.last(bytes))).unwrap_or(false)
+    }
+
     fn last(&self, bytes: u64) -> Vec<u8> {
         let last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         last[last.len().saturating_sub(bytes as usize)..].to_vec()
@@ -91,6 +98,9 @@ pub(super) enum Ending {
     Unknown,
     File(Arc<File>, Arc<Told>),
     Read(LastBytes),
+    /// In a track of a Matroska file, whose own end says nothing of the
+    /// track's: an index comes after the last frame.
+    Track(MkvTrack),
 }
 
 /// The length of a file and the time it was last written.
@@ -150,13 +160,14 @@ impl Ending {
         match self {
             Self::Unknown => false,
             Self::File(file, told) => told.ends_inside_a_unit(file).unwrap_or(false),
-            Self::Read(last) => ends_short(|bytes| Ok(last.last(bytes))).unwrap_or(false),
+            Self::Read(last) => last.end_inside_a_unit(),
+            Self::Track(track) => track.is_cut(),
         }
     }
 
     /// `reader`, its last bytes kept here where they cannot be read again.
     pub(super) fn follow(&mut self, reader: Box<dyn Read + Send>) -> Box<dyn Read + Send> {
-        if let Self::File(..) = self {
+        if let Self::File(..) | Self::Track(_) = self {
             return reader;
         }
         let last = LastBytes::default();
