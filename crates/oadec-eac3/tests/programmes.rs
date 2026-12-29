@@ -1247,6 +1247,18 @@ fn r20_p8_the_silence_at_the_beginning_is_held_to_the_bytes_there() {
             }
         }
     }
+    // frames that take all the room of their bytes leave none to the next
+    let sound = &flatten(&scene())[..3];
+    for count in [1, 40, 100] {
+        let mut frames = vec![short(&sound[0], 0, 128); 3];
+        frames.extend(vec![short(&sound[0], 0, 8); count]);
+        frames.extend_from_slice(sound);
+        let given = 3 * 1536 + count as u64 * 96;
+        let r = run(&frames, None);
+        assert_eq!(with_the_lead(&r), (given + 3 * 1536, given), "{count}");
+        let dropped = count as u64 * 1440;
+        assert_eq!(r.stats.leading_silence_dropped, dropped, "{count}");
+    }
 }
 
 /// A stream of 32 kbit/s and up has room for all its damaged frames, in the
