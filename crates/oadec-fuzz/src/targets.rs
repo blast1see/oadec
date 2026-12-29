@@ -1324,3 +1324,113 @@ fn eac3_program_config_with(data: &[u8], crc: OnCrcError) {
         programme_said(configured(decorrelated), &frames);
     }
 }
+
+/// A Matroska input: its tracks, and the bytes of each that is read. The
+/// first byte of the input says how large the reads are, of the input and of
+/// the track. What has to hold:
+///
+/// - a pipe in pieces and a file that seeks give one answer, but for a list
+///   of tracks a pipe cannot go back to;
+/// - no track gives more than was put in, each frame taken with the header
+///   that was stripped from it, nor more frames than its blocks can lace;
+/// - every error that is read past has cost some of the input, and an end is
+///   an end however often it is asked for;
+/// - the count of what was given is what was given, and the list of
+///   anomalies stays within its limit.
+pub fn mkv_demux(data: &[u8]) {
+    use oadec_mkv::{Demux, Ending, Error, TrackKey, limits};
+    use std::io::{Cursor, Read};
+
+    /// What a track gave: its bytes, what the reader said, and its end.
+    type Told = (Vec<u8>, String);
+
+    fn drain<R: Read>(demux: Demux<R>, key: TrackKey, input: usize, size: usize) -> Option<Told> {
+        /// The bytes of a track that are looked at. A stripped header can
+        /// make far more of an input than there is anything to learn from.
+        const ENOUGH: usize = 4 << 20;
+        let mut reader = demux.select(key).ok()?;
+        let mut said = String::new();
+        let mut errors = 0;
+        let mut bytes = Vec::new();
+        let mut buf = vec![0; size];
+        loop {
+            let read = reader.read(&mut buf);
+            if let Ok(n) = read {
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            let summary = reader.summary();
+            assert_eq!(summary.bytes, bytes.len() as u64);
+            assert!(summary.frames <= summary.blocks * 256);
+            // a whole frame has a byte in the input behind what is put back
+            // before it, and one more may be on its way
+            let most = input + (summary.frames as usize + 1) * limits::STRIPPED;
+            assert!(bytes.len() <= most, "more bytes than the input has");
+            match read {
+                Ok(0) => break,
+                Ok(_) if bytes.len() >= ENOUGH => {
+                    bytes.truncate(ENOUGH);
+                    return Some((bytes, String::new()));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    errors += 1;
+                    assert!(errors <= input, "more errors than the input has bytes");
+                    said += &e.to_string();
+                    if !matches!(Error::of(&e), Some(Error::Damaged { resumes: true, .. })) {
+                        break;
+                    }
+                }
+            }
+        }
+        let (summary, timing) = (reader.summary(), reader.timing());
+        assert!(timing.anomalies.len() <= limits::ANOMALIES);
+        assert!(timing.anomaly_count <= summary.blocks);
+        said += &format!("{summary:?} {timing:?}");
+        let clean = matches!(reader.ending(), Some(Ending::Clean));
+        assert_eq!(reader.read(&mut buf).is_ok_and(|n| n == 0), clean);
+        Some((bytes, said))
+    }
+
+    let Some((&first, file)) = data.split_first() else {
+        return;
+    };
+    let most = 1 + usize::from(first) * 37;
+    let pipe = || {
+        Demux::probe(Cut {
+            bytes: file,
+            at: 0,
+            next: || most,
+        })
+    };
+    let seeking = || Demux::probe_seekable(Cursor::new(file));
+    let from_pipe = pipe();
+    let scale = |demux: &Result<Demux<_>, Error>| demux.as_ref().ok()?.timestamp_scale_ns();
+    // a pipe cannot go back for the scale of the timestamps either
+    let pipe_scale = from_pipe.as_ref().ok().and_then(Demux::timestamp_scale_ns);
+    let one_clock = scale(&seeking()) == pipe_scale;
+    let list = |demux: &Result<_, Error>| match demux {
+        Ok(tracks) => format!("{tracks:?}"),
+        Err(error) => error.to_string(),
+    };
+    let tracks = seeking().map(|demux| demux.tracks().to_vec());
+    let piped = !matches!(from_pipe, Err(Error::TracksAfterClusters));
+    if piped {
+        let from_pipe = from_pipe.map(|demux| demux.tracks().to_vec());
+        assert_eq!(list(&tracks), list(&from_pipe), "the ways in differ");
+    }
+    let Ok(tracks) = tracks else {
+        return;
+    };
+    assert!(tracks.len() <= limits::TRACKS);
+    for track in tracks.iter().take(8) {
+        let key = track.key();
+        let whole = drain(seeking().expect("as before"), key, file.len(), 1 << 16);
+        assert_eq!(whole.is_some(), track.unsupported.is_none());
+        if piped {
+            let pieces = drain(pipe().expect("as before"), key, file.len(), most);
+            let sound = |told: &Option<Told>| told.as_ref().map(|told| told.0.clone());
+            assert!(sound(&whole) == sound(&pieces), "a file and a pipe differ");
+            assert!(!one_clock || whole == pieces, "they say other things of it");
+        }
+    }
+}

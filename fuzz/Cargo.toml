@@ -148,3 +148,10 @@ path = "fuzz_targets/truehd_threads_repaired.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mkv_demux"
+path = "fuzz_targets/mkv_demux.rs"
+test = false
+doc = false
+bench = false
