@@ -4,13 +4,19 @@
 use std::io::Write;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use oadec_spatial::inspect::{self, Class, Finding, Format, Report, UNKNOWABLE};
 use serde_json::{Value, json};
 
 /// Checks the master `file` and writes the report to `out`. Whether it has no
 /// error; warnings do not count.
 pub(crate) fn run(file: &Path, json: bool, out: &mut dyn Write) -> Result<bool> {
+    // the other files of a set are looked for beside it, and an ADM BWF file
+    // is read from both ends
+    ensure!(
+        file != Path::new("-"),
+        "master-check reads the master from a file, not from standard input"
+    );
     let report = inspect::check(file)?;
     let clean = report.count(Class::Error) == 0;
     let name = file.display().to_string();

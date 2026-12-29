@@ -40,6 +40,43 @@ impl From<std::io::Error> for Stop {
     }
 }
 
+/// The text of an element, as written, without the white space it begins with.
+#[derive(Debug, Default)]
+struct Text {
+    bytes: Vec<u8>,
+    /// There is more than is kept.
+    cut: bool,
+}
+
+impl Text {
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.cut = false;
+    }
+
+    fn add(&mut self, piece: &[u8]) {
+        let piece = if self.bytes.is_empty() {
+            piece.trim_ascii_start()
+        } else {
+            piece
+        };
+        let room = (MAX_TEXT - self.bytes.len()).min(piece.len());
+        let (kept, rest) = piece.split_at(room);
+        self.bytes.extend_from_slice(kept);
+        self.cut |= !rest.trim_ascii().is_empty();
+    }
+
+    /// Adds what stands in a CDATA section, where an `&` is an `&`.
+    fn add_plain(&mut self, piece: &[u8]) {
+        for (i, piece) in piece.split(|&b| b == b'&').enumerate() {
+            if i > 0 {
+                self.add(b"&amp;");
+            }
+            self.add(piece);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Xml<R> {
     from: R,
@@ -48,7 +85,7 @@ pub(super) struct Xml<R> {
     tag: Vec<u8>,
     name: String,
     attributes: Vec<(String, String)>,
-    text: Vec<u8>,
+    text: Text,
     /// The names of the open elements, as written.
     open: Vec<Box<[u8]>>,
     /// The tag just read was of an empty element.
@@ -106,6 +143,7 @@ fn unescaped(raw: &[u8]) -> Result<String, Stop> {
 }
 
 const CUT: Stop = Stop::Malformed("it ends inside a tag");
+const OUTSIDE: Stop = Stop::Malformed("text outside the root element");
 
 impl<R: BufRead> Xml<R> {
     pub(super) const fn new(from: R) -> Self {
@@ -115,7 +153,10 @@ impl<R: BufRead> Xml<R> {
             tag: Vec::new(),
             name: String::new(),
             attributes: Vec::new(),
-            text: Vec::new(),
+            text: Text {
+                bytes: Vec::new(),
+                cut: false,
+            },
             open: Vec::new(),
             empty: false,
             begun: false,
@@ -133,7 +174,10 @@ impl<R: BufRead> Xml<R> {
 
     /// The text, its white space at either end taken off.
     pub(super) fn text(&self) -> Result<String, Stop> {
-        Ok(unescaped(&self.text)?.trim().to_owned())
+        if self.text.cut {
+            return Err(too_many("bytes of the text of an XML element", MAX_TEXT).into());
+        }
+        Ok(unescaped(&self.text.bytes)?.trim().to_owned())
     }
 
     /// Passes bytes to `take` up to `end`, which is consumed and not passed.
@@ -160,26 +204,40 @@ impl<R: BufRead> Xml<R> {
         }
     }
 
-    /// Reads into `self.tag` until it ends with `end`, whose last byte is
-    /// `>`, and takes that off. Only the last `keep` bytes are kept.
-    fn through(&mut self, end: &[u8], keep: usize) -> Result<(), Stop> {
+    /// The next byte.
+    fn byte(&mut self) -> Result<u8, Stop> {
+        let mut byte = 0;
+        self.from
+            .read_exact(std::slice::from_mut(&mut byte))
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::UnexpectedEof => CUT,
+                _ => e.into(),
+            })?;
+        self.line += u64::from(byte == b'\n');
+        Ok(byte)
+    }
+
+    /// Reads up to `end` with a `>` after it, however far that is, and passes
+    /// what stands before them to `take`.
+    fn through(&mut self, end: &[u8], mut take: impl FnMut(&[u8])) -> Result<(), Stop> {
+        // the last bytes read, which can be `end`
+        let mut held: Vec<u8> = Vec::new();
+        let mut pass = |held: &mut Vec<u8>, piece: &[u8]| {
+            let over = (held.len() + piece.len()).saturating_sub(end.len());
+            let old = over.min(held.len());
+            take(&held[..old]);
+            held.drain(..old);
+            take(&piece[..over - old]);
+            held.extend_from_slice(&piece[over - old..]);
+        };
         loop {
-            let mut tag = std::mem::take(&mut self.tag);
-            let whole = self.until(b'>', |piece| {
-                tag.extend_from_slice(piece);
-                if tag.len() > keep {
-                    tag.drain(..tag.len() - keep);
-                }
-            });
-            self.tag = tag;
-            if !whole? {
+            if !self.until(b'>', |piece| pass(&mut held, piece))? {
                 return Err(CUT);
             }
-            self.tag.push(b'>');
-            if self.tag.ends_with(end) {
-                self.tag.truncate(self.tag.len() - end.len());
+            if held == end {
                 return Ok(());
             }
+            pass(&mut held, b">");
         }
     }
 
@@ -194,8 +252,7 @@ impl<R: BufRead> Xml<R> {
             let mut outside = false;
             let inside = !self.open.is_empty();
             let more = self.until(b'<', |piece| {
-                let room = MAX_TEXT.saturating_sub(text.len()).min(piece.len());
-                text.extend_from_slice(&piece[..room]);
+                text.add(piece);
                 outside |= !inside
                     && piece
                         .iter()
@@ -205,7 +262,7 @@ impl<R: BufRead> Xml<R> {
             self.text = text;
             let more = more?;
             if outside {
-                return Err(Stop::Malformed("text outside the root element"));
+                return Err(OUTSIDE);
             }
             if !more {
                 return if self.open.is_empty() && self.begun {
@@ -221,11 +278,50 @@ impl<R: BufRead> Xml<R> {
         }
     }
 
+    /// What follows a `<!`: a comment or a CDATA section, whose text is added
+    /// to that of the element.
+    fn declared(&mut self) -> Result<(), Stop> {
+        const OTHER: Stop = Stop::Malformed("a `<!` that begins nothing XML has");
+        let rest: &[u8] = match self.byte()? {
+            b'-' => b"-",
+            b'[' => b"CDATA[",
+            b'D' => {
+                return Err(unsupported(
+                    "the axml chunk has a document type declaration, which is not read",
+                )
+                .into());
+            }
+            _ => return Err(OTHER),
+        };
+        for &b in rest {
+            if self.byte()? != b {
+                return Err(OTHER);
+            }
+        }
+        if rest == b"-" {
+            return self.through(b"--", |_| {});
+        }
+        if self.open.is_empty() {
+            return Err(OUTSIDE);
+        }
+        let mut text = std::mem::take(&mut self.text);
+        let result = self.through(b"]]", |piece| text.add_plain(piece));
+        self.text = text;
+        result
+    }
+
     /// What follows a `<`; `None` for what is no tag.
     fn markup(&mut self) -> Result<Option<Token>, Stop> {
+        // told by its first bytes, since a comment has no limit
+        match self.byte()? {
+            b'?' => return self.through(b"?", |_| {}).map(|()| None),
+            b'!' => return self.declared().map(|()| None),
+            b'>' => return Err(Stop::Malformed("a tag without a name")),
+            first => self.tag.push(first),
+        }
+        let mut from = 0;
         let mut quote = None;
         loop {
-            let from = self.tag.len();
             let mut tag = std::mem::take(&mut self.tag);
             let whole = self.until(b'>', |piece| {
                 let room = (MAX_TAG + 1).saturating_sub(tag.len()).min(piece.len());
@@ -234,36 +330,6 @@ impl<R: BufRead> Xml<R> {
             self.tag = tag;
             if !whole? {
                 return Err(CUT);
-            }
-            if self.tag.starts_with(b"!--") {
-                self.tag.push(b'>');
-                // `<!-->` does not end the comment it begins
-                if self.tag.len() < 6 || !self.tag.ends_with(b"-->") {
-                    self.tag.drain(..3);
-                    self.through(b"-->", MAX_TEXT)?;
-                }
-                return Ok(None);
-            }
-            if self.tag.starts_with(b"![CDATA[") {
-                // nothing that is read is written so
-                self.tag.push(b'>');
-                if !self.tag.ends_with(b"]]>") {
-                    self.through(b"]]>", MAX_TEXT)?;
-                }
-                return Ok(None);
-            }
-            if self.tag.starts_with(b"?") {
-                self.tag.push(b'>');
-                if !self.tag.ends_with(b"?>") {
-                    self.through(b"?>", MAX_TEXT)?;
-                }
-                return Ok(None);
-            }
-            if self.tag.starts_with(b"!") {
-                return Err(unsupported(
-                    "the axml chunk has a document type declaration, which is not read",
-                )
-                .into());
             }
             if self.tag.len() > MAX_TAG {
                 return Err(too_many("bytes of an XML tag", MAX_TAG).into());
@@ -281,6 +347,7 @@ impl<R: BufRead> Xml<R> {
                 break;
             }
             self.tag.push(b'>');
+            from = self.tag.len();
         }
         self.element().map(Some)
     }
@@ -325,7 +392,7 @@ impl<R: BufRead> Xml<R> {
             }
             const NO_VALUE: Stop = Stop::Malformed("an attribute without a quoted value");
             let equals = rest.iter().position(|&b| b == b'=').ok_or(NO_VALUE)?;
-            let name = local(rest[..equals].trim_ascii());
+            let name = rest[..equals].trim_ascii();
             rest = rest[equals + 1..].trim_ascii_start();
             let quote = *rest
                 .first()
@@ -335,8 +402,17 @@ impl<R: BufRead> Xml<R> {
             if self.attributes.len() == MAX_FIELDS {
                 return Err(too_many("attributes of an XML tag", MAX_FIELDS).into());
             }
-            self.attributes.push((name, unescaped(&rest[1..=end])?));
+            let value = unescaped(&rest[1..=end])?;
             rest = &rest[end + 2..];
+            // one with a prefix is of another namespace, or declares one
+            if name.contains(&b':') {
+                continue;
+            }
+            let name = String::from_utf8_lossy(name).into_owned();
+            if self.attribute(&name).is_some() {
+                return Err(Stop::Malformed("an attribute twice in one tag"));
+            }
+            self.attributes.push((name, value));
         }
         if self.open.len() == MAX_DEPTH {
             return Err(too_many("XML elements inside each other", MAX_DEPTH).into());

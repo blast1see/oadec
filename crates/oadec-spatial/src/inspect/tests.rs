@@ -597,9 +597,19 @@ fn the_files_of_a_set_are_opened_in_its_folder_alone() {
     };
     // the file is there, and outside
     let whole = folder.0.join("s.atmos.metadata");
-    for name in ["../s.atmos.metadata", whole.to_str().unwrap(), "''", "."] {
+    for name in ["../s.atmos.metadata", whole.to_str().unwrap(), "./..", "."] {
         assert!(refused(inner(name)).contains("not in its folder"), "{name}");
     }
+    for name in ["''", ""] {
+        let why = refused(inner(name));
+        assert!(why.contains("no file as its metadata"), "{why}");
+    }
+    let text = with(HEADER, "    audio: s.atmos.audio\n", "");
+    let why = refused(check(&folder.write("t.atmos", text)));
+    assert!(why.contains("no file as its audio"), "{why}");
+    let text = with(HEADER, "s.atmos.metadata", "./s.atmos.metadata");
+    let dotted = folder.write("t.atmos", text);
+    assert_eq!(found(&check(&dotted).unwrap()), []);
     // nor is it asked whether one is there
     assert!(refused(inner("../none")).contains("not in its folder"));
     if cfg!(windows) {
@@ -779,6 +789,15 @@ fn adm(axml: &str) -> Report {
     check_adm(Cursor::new(adm_file(axml))).unwrap()
 }
 
+/// The file of `channels` columns with these two chunks.
+fn adm_of(channels: u16, axml: &str, entries: &[Entry]) -> Report {
+    let chunks = [
+        (b"axml", axml.as_bytes().to_vec()),
+        (b"chna", chna_bytes(entries)),
+    ];
+    check_adm(Cursor::new(wave(channels, RATE, 24, &chunks))).unwrap()
+}
+
 /// The sound file with `from` in its `axml` chunk made `to`.
 fn edited(from: &str, to: &str) -> Vec<(&'static str, u64)> {
     found(&adm(&with(&axml(), from, to)))
@@ -833,19 +852,16 @@ fn a_reference_leads_somewhere() {
 fn an_element_is_led_to_from_a_programme() {
     // the content no longer names the object
     let lone = edited("<audioObjectIDRef>AO_100b</audioObjectIDRef>", "");
-    assert_eq!(lone, [("adm.chain", 2)], "the object and its track UID");
+    assert_eq!(lone, [("adm.unreached", 2)], "the object and its track UID");
     let from = "<audioProgramme audioProgrammeID=\"APR_1001\"><audioContentIDRef>ACO_1001</audioContentIDRef></audioProgramme>";
-    assert_eq!(edited(from, ""), [("adm.chain", 1)]);
+    // without one all there is can be played (BS.2127 clause 5.2.1)
+    assert_eq!(edited(from, ""), [("adm.unreached", 1)]);
 }
 
 #[test]
 fn a_track_uid_leads_to_a_channel_of_its_object() {
-    // no track format, no stream format, no channel format on the way
+    // no stream format, no channel format on the way
     for (from, to) in [
-        (
-            "<audioTrackFormatIDRef>AT_00031001_01</audioTrackFormatIDRef><audioPack",
-            "<audioPack",
-        ),
         (
             "<audioStreamFormatIDRef>AS_00031001</audioStreamFormatIDRef>",
             "",
@@ -868,7 +884,23 @@ fn a_track_uid_leads_to_a_channel_of_its_object() {
         "<audioChannelFormatIDRef>AC_0001100a</audioChannelFormatIDRef></audioPackFormat>",
         "</audioPackFormat>",
     );
-    assert_eq!(less, [("adm.chain", 2)]);
+    assert_eq!(less, [("adm.chain", 2), ("bed.not_712", 1)]);
+    // the track format, which is in chna as well: in one of the two is enough
+    let track = "<audioTrackFormatIDRef>AT_00031001_01</audioTrackFormatIDRef><audioPack";
+    let text = with(&axml(), track, "<audioPack");
+    assert_eq!(found(&adm(&text)), []);
+    let mut entries = chna();
+    entries[10].2.clear();
+    assert_eq!(found(&adm_of(11, &text, &entries)), [("adm.chain", 1)]);
+    // and what is filled in is held to the rest of the file
+    entries[10].2 = "AT_00031002_01".into();
+    assert_eq!(found(&adm_of(11, &text, &entries)), [("adm.chain", 1)]);
+    // the channel format itself (BS.2076-2), in either
+    entries[10].2 = "AC_00031001_00".into();
+    assert_eq!(found(&adm_of(11, &text, &entries)), []);
+    let channel = "<audioChannelFormatIDRef>AC_00031001</audioChannelFormatIDRef><audioPack";
+    let text = with(&axml(), track, channel);
+    assert_eq!(found(&adm_of(11, &text, &entries)), []);
 }
 
 #[test]
@@ -899,15 +931,25 @@ fn a_chna_chunk_gives_every_uid_a_column_and_every_column_a_uid() {
     // the last entry gone, on a column past the last, and on that of another
     assert_eq!(
         of(&|e| drop(e.pop())),
-        [("column.missing", 1), ("column.extra", 1)]
+        [("column.missing", 1), ("column.unused", 1)]
     );
     assert_eq!(
         of(&|e| e[10].0 = 12),
-        [("column.missing", 1), ("column.extra", 1)]
+        [("column.missing", 1), ("column.unused", 1)]
     );
     assert_eq!(
         of(&|e| e[10].0 = 10),
-        [("column.extra", 1), ("column.shared", 1)]
+        [("column.unused", 1), ("column.shared", 1)]
+    );
+    // entries kept free, which are zeros
+    assert_eq!(
+        of(&|e| e.push((0, String::new(), String::new(), String::new()))),
+        []
+    );
+    // no entry at all is no way out of the check
+    assert_eq!(
+        of(&|e| e.clear()),
+        [("column.missing", 11), ("column.unused", 11)]
     );
     // another track, another pack, a UID of no element, one entry twice
     assert_eq!(
@@ -924,7 +966,7 @@ fn a_chna_chunk_gives_every_uid_a_column_and_every_column_a_uid() {
         [
             ("id.duplicate", 1),
             ("column.missing", 1),
-            ("column.extra", 1),
+            ("column.unused", 1),
             ("column.shared", 1)
         ]
     );
@@ -1174,4 +1216,697 @@ fn a_short_read_changes_nothing() {
     let whole = check_adm(Cursor::new(file.clone())).unwrap();
     assert_eq!(whole.counts().len(), 2);
     assert_eq!(check_adm(Slow(Cursor::new(file))).unwrap(), whole);
+}
+
+// ---- one rule at a time
+
+/// The audio of the set with these flags, and another size of its data chunk.
+fn coded(flags: u32, size: Option<i64>) -> Vec<u8> {
+    let samples = vec![0; FRAMES as usize * 12 * 3];
+    let size = size.unwrap_or(samples.len() as i64 + 4);
+    caf_of(48e3, flags, 24, 12, size, &samples)
+}
+
+/// A master for each rule, with the fault the rule is for and no other.
+fn faults() -> Vec<(Rule, Report)> {
+    let last = "    samplePos: 2000\n    pos: [0, 0, 0]\n";
+    let add = |event: &str| metadata(last, &format!("{last}{event}"));
+    let entries = |edit: &dyn Fn(&mut Vec<Entry>), channels| {
+        let mut entries = chna();
+        edit(&mut entries);
+        adm_of(channels, &axml(), &entries)
+    };
+    let second = |rtime: &str, duration: &str| {
+        let from = "rtime=\"00:00:00.02500\" duration=\"00:00:00.05000\"";
+        let to = format!("rtime=\"{rtime}\" duration=\"{duration}\"");
+        adm(&with(&axml(), from, &to))
+    };
+    let content = "<audioContent audioContentID=\"ACO_1001\"><audioObjectIDRef>AO_1001</audioObjectIDRef><audioObjectIDRef>AO_100b</audioObjectIDRef></audioContent>";
+    let order = with(HEADER, "channel: L\n", "channel: x\n");
+    let order = with(&order, "channel: R\n", "channel: L\n");
+    let order = with(&order, "channel: x\n", "channel: R\n");
+    let bed = "          - channel: Rts\n            ID: 9\n";
+    let bits = axml().replace("bitDepth=\"24\"", "bitDepth=\"16\"");
+    let bits = [(b"axml", bits.into_bytes()), (b"chna", chna_bytes(&chna()))];
+    vec![
+        (Rule::Syntax, metadata("gain: 0", "gain 0")),
+        (Rule::Value, metadata("gain: 0", "gain: loud")),
+        (
+            Rule::DuplicateId,
+            adm(&with(&axml(), content, &content.repeat(2))),
+        ),
+        (Rule::ColumnMissing, damf(HEADER, METADATA, &caf(11))),
+        (Rule::ColumnExtra, damf(HEADER, METADATA, &caf(13))),
+        (Rule::NoPosition, metadata("    pos: [1, 1, 0]\n", "")),
+        (
+            Rule::Conflict,
+            add("  - ID: 10\n    samplePos: 2000\n    pos: [1, 0, 0]\n"),
+        ),
+        (
+            Rule::BeyondEnd,
+            metadata("samplePos: 2000", "samplePos: 4000"),
+        ),
+        (Rule::UnknownId, add("  - ID: 12\n    samplePos: 0\n")),
+        (Rule::RateMismatch, metadata("Rate: 48000", "Rate: 44100")),
+        (Rule::AudioFormat, damf(HEADER, METADATA, &coded(1, None))),
+        (Rule::AudioSize, damf(HEADER, METADATA, &coded(0, Some(-1)))),
+        (Rule::BedOrder, damf(&order, METADATA, &caf(12))),
+        (
+            Rule::Chain,
+            entries(&|e| e[10].2 = "AT_00031002_01".into(), 11),
+        ),
+        (Rule::Overlap, second("00:00:00.02400", "00:00:00.05100")),
+        (
+            Rule::BedNot712,
+            damf(&with(HEADER, bed, ""), METADATA, &caf(11)),
+        ),
+        (Rule::Gap, second("00:00:00.02600", "00:00:00.04900")),
+        (
+            Rule::Unreached,
+            adm(&with(
+                &axml(),
+                "<audioContentIDRef>ACO_1001</audioContentIDRef></audioProgramme>",
+                "</audioProgramme>",
+            )),
+        ),
+        (Rule::ColumnUnused, entries(&|_| {}, 12)),
+        (
+            Rule::AdmBedOrder,
+            entries(&|e| (e[0].0, e[1].0) = (2, 1), 11),
+        ),
+        (Rule::EventOrder, add("  - ID: 10\n    samplePos: 1500\n")),
+        (
+            Rule::LateStart,
+            metadata("ID: 11\n    samplePos: 0", "ID: 11\n    samplePos: 5"),
+        ),
+        (
+            Rule::InactiveSound,
+            sounding("    active: false\n", 2000, 2001),
+        ),
+        (Rule::Fps, header("fps: 24", "fps: 26")),
+        (
+            Rule::AudioAbsent,
+            check_damf(
+                HEADER.as_bytes(),
+                Cursor::new(METADATA),
+                None::<Cursor<Vec<u8>>>,
+            )
+            .unwrap(),
+        ),
+        (Rule::LittleEndian, damf(HEADER, METADATA, &coded(2, None))),
+        (
+            Rule::AudioProfile,
+            check_adm(Cursor::new(wave(11, RATE, 16, &bits))).unwrap(),
+        ),
+        (Rule::ColumnShared, entries(&|e| e[10].0 = 10, 10)),
+    ]
+}
+
+/// Neither is a rule silent on its fault, nor does another speak of it.
+#[test]
+fn every_rule_finds_its_fault_and_no_other_does() {
+    let faults = faults();
+    let rules: Vec<_> = faults.iter().map(|(rule, _)| *rule).collect();
+    assert_eq!(rules, Rule::ALL);
+    for (rule, report) in &faults {
+        let found: Vec<_> = report.counts().keys().collect();
+        assert_eq!(found, [rule], "{report:?}");
+        let error = rule.class() == Class::Error;
+        assert_eq!(report.count(Class::Error) > 0, error, "{}", rule.id());
+    }
+}
+
+// ---- what is valid and other tools write, or is no text of this kind
+
+/// However many lines do not read, the first are held and the rest counted.
+#[test]
+fn lines_that_do_not_read_are_counted_and_not_held() {
+    let bad = "x\n".repeat(100_000);
+    let header = format!("{bad}{HEADER}");
+    let held = damf::Header::read(header.as_bytes()).unwrap().bad;
+    assert_eq!((held.listed.len(), held.count), (MAX_LISTED, 100_000));
+    let report = damf(&header, &format!("{METADATA}{bad}"), &caf(12));
+    assert_eq!(found(&report), [("file.syntax", 200_000)]);
+    assert_eq!(report.listed().len(), MAX_LISTED);
+}
+
+/// The first field of an item can be any of them.
+#[test]
+fn an_element_of_the_header_begins_with_any_field() {
+    let text = with(HEADER, "- ID: 10\n", "- name: Voice\n        ID: 10\n");
+    let text = with(
+        &text,
+        "- channel: L\n",
+        "- name: Left\n            channel: L\n",
+    );
+    let text = with(
+        &text,
+        "- channel: R\n            ID: 1\n",
+        "- ID: 1\n            channel: R\n",
+    );
+    let report = damf(&text, METADATA, &caf(12));
+    assert_eq!((found(&report), report.objects), (vec![], 2));
+    assert_eq!(report.bed.len(), 10);
+    // one that names neither is an element without an ID
+    let none = header("- ID: 11\n", "- name: Voice\n");
+    assert_eq!(found(&none), [("file.value", 1), ("event.unknown_id", 1)]);
+}
+
+#[test]
+fn a_field_given_twice_is_told() {
+    for (from, to) in [
+        ("ID: 10\n", "ID: 12\n        ID: 10\n"),
+        ("channel: L\n", "channel: R\n            channel: L\n"),
+        ("fps: 24\n", "fps: 25\n    fps: 24\n"),
+        ("    audio: s", "    audio: t\n    audio: s"),
+        ("    metadata: s", "    metadata: t\n    metadata: s"),
+    ] {
+        assert_eq!(found(&header(from, to)), [("file.syntax", 1)], "{from}");
+    }
+    let rate = metadata("sampleRate: 48000\n", "sampleRate: 1\nsampleRate: 48000\n");
+    assert_eq!(found(&rate), [("file.syntax", 1)]);
+    // of an event, where the same value twice says nothing else
+    let id = "  - ID: 10\n    samplePos: 2000\n";
+    for (more, count) in [
+        ("    ID: 11\n", 1),
+        ("    ID: 10\n", 0),
+        ("    samplePos: 2001\n", 1),
+        ("    samplePos: 2000\n", 0),
+    ] {
+        let report = metadata(id, &format!("{id}{more}"));
+        let conflicts = report.counts().get(&Rule::Conflict).copied();
+        assert_eq!(conflicts.unwrap_or_default(), count, "{more}");
+        assert_eq!(report.counts().len() as u64, count, "{report:?}");
+    }
+}
+
+#[test]
+fn white_space_of_yaml_is_a_space_or_a_tab() {
+    let tabs = |text: &str| text.replace('~', "\t");
+    let text = with(HEADER, "fps: 24\n", &tabs("fps:~24~# of the picture\n"));
+    let text = with(&text, "- ID: 10\n", "-\tID: 10\n");
+    let events = with(METADATA, "pos: [0, 1, 0]", "pos: [0, 1, 0]\t# note");
+    let events = with(&events, "gain: 0", "gain:  0\t# dB");
+    let events = with(
+        &events,
+        "pos: [-1, 1, 0]",
+        "my-own field: \n    pos: [-1, 1, 0]",
+    );
+    let report = damf(&text, &events, &caf(12));
+    assert_eq!((found(&report), report.events), (vec![], 5));
+    assert_eq!(report.fps.as_deref(), Some("24"));
+    // a mark within a word is part of it
+    let name = header("fps: 24\n", "fps: 24\n    note: a#b:c\n");
+    assert_eq!(found(&name), []);
+    let infinite = metadata("gain: 0", "gain: -.inf");
+    assert_eq!(found(&infinite), []);
+}
+
+/// A value in quotes that does not read says why.
+#[test]
+fn a_quoted_value_reads_or_says_why() {
+    let every = "\"\\0\\a\\b\\t\\n\\v\\f\\r\\e\\ \\\"\\/\\\\\\N\\_\\L\\P\\x41\\u0041\\U00000041\"";
+    let note = |value: &str| header("fps: 24\n", &format!("fps: 24\n    note: {value}\n"));
+    assert_eq!(found(&note(every)), []);
+    let fps = header("fps: 24\n", "fps: \"2\\r\\x34\"\n");
+    assert_eq!(fps.fps.as_deref(), Some("2\r4"));
+    for (value, says) in [
+        ("\"\\q\"", "an escape"),
+        ("\"\\x4\"", "an escape"),
+        ("'a' b", "text after a quoted value"),
+        ("'a'#b", "text after a quoted value"),
+    ] {
+        let report = note(value);
+        assert_eq!(found(&report), [("file.syntax", 1)], "{value}");
+        let message = &report.listed()[0].message;
+        assert!(message.contains(says), "{value}: {message}");
+    }
+    // a word is quoted once
+    let loud = metadata("gain: 0", "gain: loud");
+    assert_eq!(
+        loud.listed()[0].message,
+        "gain is \"loud\", which it does not take"
+    );
+}
+
+/// What is sound YAML and not read is no error of the file.
+#[test]
+fn a_value_of_several_lines_is_refused() {
+    let refuses = |from: &str, to: &str| {
+        let text = with(HEADER, from, to);
+        refused(check_damf(
+            text.as_bytes(),
+            Cursor::new(METADATA),
+            Some(Cursor::new(caf(12))),
+        ))
+    };
+    let fps = "    fps: 24\n";
+    for more in ["note: a\n      b", "note: \n      b", "note: 'a\n      b'"] {
+        let why = refuses(fps, &format!("{fps}    {more}\n"));
+        assert!(
+            why.contains("another line") || why.contains("on its line"),
+            "{why}"
+        );
+    }
+    // not deeper than its key it is of nothing
+    let report = header(fps, &format!("{fps}    note: a\n    b\n"));
+    assert_eq!(found(&report), [("file.syntax", 1)]);
+}
+
+#[test]
+fn text_of_another_encoding_is_refused() {
+    let wide = |text: &str, big: bool| -> Vec<u8> {
+        let units = text.encode_utf16();
+        units
+            .flat_map(|u| {
+                if big {
+                    u.to_be_bytes()
+                } else {
+                    u.to_le_bytes()
+                }
+            })
+            .collect()
+    };
+    let axml = axml();
+    let marked = format!("\u{FEFF}{axml}");
+    let scalars = |big: bool| -> Vec<u8> {
+        let marked = marked.chars().map(u32::from);
+        marked
+            .flat_map(|c| {
+                if big {
+                    c.to_be_bytes()
+                } else {
+                    c.to_le_bytes()
+                }
+            })
+            .collect()
+    };
+    for bytes in [
+        wide(&axml, false),
+        wide(&axml, true),
+        wide(&marked, false),
+        wide(&marked, true),
+        scalars(false),
+        scalars(true),
+    ] {
+        let file = wave(11, RATE, 24, &[(b"axml", bytes)]);
+        assert!(refused(check_adm(Cursor::new(file))).contains("UTF-16"));
+    }
+    let marked = format!("\u{FEFF}{METADATA}");
+    for bytes in [
+        wide(METADATA, false),
+        wide(METADATA, true),
+        wide(&marked, false),
+        wide(&marked, true),
+    ] {
+        let set = check_damf(
+            HEADER.as_bytes(),
+            Cursor::new(bytes),
+            Some(Cursor::new(caf(12))),
+        );
+        assert!(refused(set).contains("not in UTF-8"));
+    }
+}
+
+/// The set of [`sounding`] whose events of ID 10 have `active` so, at these
+/// samples, in this order.
+fn switched(switches: &[(u32, bool)], from: usize, to: usize) -> Option<u64> {
+    let events: String = switches
+        .iter()
+        .map(|(sample, active)| {
+            format!("  - ID: 10\n    samplePos: {sample}\n    active: {active}\n")
+        })
+        .collect();
+    let report = sounding(&events, from, to);
+    assert_eq!(report.count(Class::Error), 0, "{report:?}");
+    report.counts().get(&Rule::InactiveSound).copied()
+}
+
+/// What is active when goes by the samples and not by the lines.
+#[test]
+fn active_is_read_in_the_order_of_the_samples() {
+    let on_again = [(2500, false), (2200, true), (3000, true)];
+    assert_eq!(switched(&on_again, 3100, 3500), None);
+    assert_eq!(switched(&on_again, 2600, 2700), Some(1));
+    let off_again = [(2100, false), (3000, true), (2500, false), (3500, false)];
+    assert_eq!(switched(&off_again, 3600, 3800), Some(1));
+    assert_eq!(switched(&off_again, 3100, 3400), None);
+    // the last of all, out of order
+    assert_eq!(
+        switched(&[(3000, true), (2500, false)], 2600, 2700),
+        Some(1)
+    );
+    assert_eq!(switched(&[(3000, true), (2500, false)], 3100, 3200), None);
+    // all of them are kept where one is out of order, up to a limit
+    let many: String = (0..=MAX_KEPT)
+        .map(|_| "  - ID: 10\n    samplePos: 3000\n    active: true\n")
+        .collect();
+    let set = |events: &str| {
+        check_damf(
+            HEADER.as_bytes(),
+            Cursor::new(format!("{METADATA}{events}")),
+            Some(Cursor::new(caf(12))),
+        )
+    };
+    assert_eq!(found(&set(&many).unwrap()), []);
+    let late = format!("{many}  - ID: 10\n    samplePos: 2500\n    active: true\n");
+    assert!(refused(set(&late)).contains("change active"));
+}
+
+#[test]
+fn a_chunk_of_a_caf_file_is_read_to_its_end_and_once() {
+    let sound = caf(12);
+    // 16 bytes less of desc, which the data chunk then follows
+    let mut short = sound.clone();
+    short.drain(36..52);
+    short[19] = 16;
+    let report = damf(HEADER, METADATA, &short);
+    assert_eq!(found(&report), [("audio.format", 1)]);
+    for again in [&sound[8..52], b"data\0\0\0\0\0\0\0\x04\0\0\0\0"] {
+        let report = damf(HEADER, METADATA, &[&sound, again].concat());
+        assert_eq!(found(&report), [("file.syntax", 1)]);
+    }
+    let never_closed = b"data\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\0\0\0\0";
+    let report = damf(HEADER, METADATA, &[&sound[..], never_closed].concat());
+    assert_eq!(found(&report), [("file.syntax", 1)]);
+}
+
+/// The message of an odd format says what is odd in it.
+#[test]
+fn an_audio_format_is_told_by_what_is_wrong() {
+    let says = |at: usize, value: u8| {
+        let mut audio = caf(12);
+        audio[at] = value;
+        let report = damf(HEADER, METADATA, &audio);
+        assert_eq!(found(&report), [("audio.format", 1)]);
+        report.listed()[0].message.clone()
+    };
+    assert!(says(35, 4).contains("format flags 0x4"));
+    assert!(says(43, 2).contains("packets of 2 frames"));
+    assert!(says(35, 1).contains("24-bit big-endian floats"));
+}
+
+/// The sound ADM file with `chunk` made `to`.
+fn chunked(chunk: &[u8; 4], to: &[u8]) -> Result<Report, CheckError> {
+    let sound = adm_file(&axml());
+    let mut body = b"WAVE".to_vec();
+    let mut at = 12;
+    while at < sound.len() {
+        let size = le(&sound[at + 4..at + 8]);
+        let held = &sound[at + 8..at + 8 + size];
+        let bytes = if sound[at..at + 4] == *chunk {
+            to
+        } else {
+            held
+        };
+        body.extend(&sound[at..at + 4]);
+        body.extend((bytes.len() as u32).to_le_bytes());
+        body.extend(bytes);
+        body.extend(vec![0; bytes.len() % 2]);
+        at += 8 + size + size % 2;
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend((body.len() as u32).to_le_bytes());
+    out.extend(body);
+    check_adm(Cursor::new(out))
+}
+
+fn le(bytes: &[u8]) -> usize {
+    u32::from_le_bytes(bytes.try_into().unwrap()) as usize
+}
+
+#[test]
+fn a_chna_chunk_without_entries_is_checked_all_the_same() {
+    let nothing = [("column.missing", 11), ("column.unused", 11)];
+    assert_eq!(found(&chunked(b"chna", &[0; 4]).unwrap()), nothing);
+    let short = [
+        ("column.missing", 11),
+        ("audio.size", 1),
+        ("column.unused", 11),
+    ];
+    for bytes in [&[][..], &[0; 2], &[11, 0, 11]] {
+        assert_eq!(found(&chunked(b"chna", bytes).unwrap()), short);
+    }
+    // more said than there are
+    let mut entries = chna_bytes(&chna());
+    entries[2] = 12;
+    assert_eq!(
+        found(&chunked(b"chna", &entries).unwrap()),
+        [("adm.chain", 1)]
+    );
+}
+
+#[test]
+fn the_format_chunk_of_a_wave_file_is_read_to_its_end() {
+    let usual = [1u16, 11, 48_000, 0, 0, 0, 33, 24]; // the rate is two words
+    let mut plain: Vec<u8> = usual.iter().flat_map(|w| w.to_le_bytes()).collect();
+    plain[8..12].copy_from_slice(&(48_000u32 * 33).to_le_bytes());
+    assert_eq!(found(&chunked(b"fmt ", &plain).unwrap()), []);
+    let guid = |code: u8| {
+        let mut guid = b"\0\0\0\0\0\0\x10\0\x80\0\0\xAA\0\x38\x9B\x71".to_vec();
+        guid[0] = code;
+        guid
+    };
+    let long = |own: u16, bits: u16, guid: &[u8]| {
+        let mut long = plain.clone();
+        long[..2].copy_from_slice(&[0xFE, 0xFF]);
+        long.extend(own.to_le_bytes());
+        long.extend(bits.to_le_bytes());
+        long.extend([0; 4]);
+        long.extend(guid);
+        long
+    };
+    let sound = long(22, 24, &guid(1));
+    assert_eq!(found(&chunked(b"fmt ", &sound).unwrap()), []);
+    // its last bytes missing, or not said to be there
+    let format = [("audio.format", 1)];
+    for bytes in [
+        &sound[..16],
+        &sound[..38],
+        &long(0, 24, &guid(1)),
+        &plain[..14],
+        &[],
+    ] {
+        assert_eq!(
+            found(&chunked(b"fmt ", bytes).unwrap()),
+            format,
+            "{bytes:?}"
+        );
+    }
+    // the bits that are used are those a track UID says
+    let used = chunked(b"fmt ", &long(22, 20, &guid(1))).unwrap();
+    assert_eq!(found(&used), [("audio.format", 11)]);
+    // no fault, and not read: another sub-format, another code
+    let other = [&[1, 0, 0, 0][..], &[7; 12]].concat();
+    for bytes in [long(22, 24, &other), long(22, 24, &guid(2))] {
+        let why = refused(chunked(b"fmt ", &bytes));
+        assert!(why.contains("format"), "{why}");
+    }
+    plain[0] = 0x55;
+    assert!(refused(chunked(b"fmt ", &plain)).contains("WAVE format 85"));
+    // floats are read, and outside the profile
+    plain[0] = 3;
+    let float = chunked(b"fmt ", &plain).unwrap();
+    assert_eq!(found(&float), [("audio.profile", 1)]);
+}
+
+#[test]
+fn a_ds64_chunk_has_room_for_what_it_says() {
+    let sound = adm_file(&axml());
+    let long = |sizes: usize, listed: u32| {
+        let mut out = b"RF64\xFF\xFF\xFF\xFFWAVEds64".to_vec();
+        out.extend((sizes as u32).to_le_bytes());
+        let mut ds64 = (sound.len() as u64 + sizes as u64).to_le_bytes().to_vec();
+        ds64.extend((4800u64 * 33).to_le_bytes());
+        ds64.extend([0; 8]);
+        ds64.extend(listed.to_le_bytes());
+        ds64.resize(sizes, 0);
+        out.extend(ds64);
+        out.extend(&sound[12..]);
+        found(&check_adm(Cursor::new(out)).unwrap())
+    };
+    assert_eq!(long(28, 0), []);
+    assert_eq!(long(40, 1), []);
+    assert_eq!(long(28, 1), [("audio.size", 1)]);
+    // too short for its sizes: that of the file is then not known
+    assert_eq!(long(16, 0), [("audio.size", 2)]);
+}
+
+/// A comment and an instruction end where they do, however long they are.
+#[test]
+fn a_long_comment_ends_at_its_end() {
+    let start = "<audioProgramme ";
+    for (open, end) in [("<!--", "-->"), ("<?a ", "?>")] {
+        for size in [0, 1, MAX_TAG - 8, MAX_TAG, 3 * MAX_TAG] {
+            let body = "a>".repeat(size / 2);
+            let more = format!("{open}{body}{end}{start}");
+            assert_eq!(edited(start, &more), [], "{open} {size}");
+        }
+    }
+    for comment in ["<!---->", "<!-- - -> ->- -->", "<!-- <a> & -->"] {
+        assert_eq!(edited(start, &format!("{comment}{start}")), [], "{comment}");
+    }
+    let cut = edited(start, &format!("<!-- {start}"));
+    // up to the next comment's end there is none
+    assert_eq!(cut, [("file.syntax", 1)]);
+    for other in ["<!ELEMENT a>", "<!-a-->", "<![CDATE[a]]>"] {
+        assert_eq!(
+            edited(start, &format!("{other}{start}")),
+            [("file.syntax", 1)]
+        );
+    }
+}
+
+/// The text of a CDATA section is text like any other, and none of it is a
+/// reference or a tag.
+#[test]
+fn a_cdata_section_is_text() {
+    let label = "RC_Rts</speakerLabel>";
+    for text in [
+        "<![CDATA[RC_Rts]]>",
+        "RC_<![CDATA[Rts]]>",
+        "<![CDATA[RC_]]>Rt<![CDATA[]]>s",
+        "\n <![CDATA[ RC_Rts ]]> ",
+        "RC<!-- a -->_Rts",
+    ] {
+        assert_eq!(
+            edited(label, &format!("{text}</speakerLabel>")),
+            [],
+            "{text}"
+        );
+    }
+    let plain = "<![CDATA[a&lt;<b>]]]]>";
+    let report = adm(&with(&axml(), label, &format!("{plain}</speakerLabel>")));
+    assert_eq!(found(&report), [("bed.not_712", 1)]);
+    assert_eq!(report.bed[9], "a&lt;<b>]]");
+    // outside the root element there is no text
+    let text = format!("<![CDATA[a]]>{}", axml());
+    assert_eq!(found(&adm(&text)), [("file.syntax", 1)]);
+}
+
+#[test]
+fn white_space_around_a_value_has_no_limit_and_a_value_has() {
+    let label = "RC_Rts</speakerLabel>";
+    let wide = " \n".repeat(MAX_TEXT);
+    let text = format!("{wide}RC_Rts{wide}</speakerLabel>");
+    assert_eq!(edited(label, &text), []);
+    let long = "x".repeat(MAX_TEXT + 1);
+    let text = with(&axml(), label, &format!("{long}</speakerLabel>"));
+    let why = refused(check_adm(Cursor::new(adm_file(&text))));
+    assert!(why.contains("bytes of the text"), "{why}");
+}
+
+#[test]
+fn an_attribute_of_another_namespace_is_none_of_the_model() {
+    let object = "audioObjectID=\"AO_100b\"";
+    for more in [
+        "xmlns:start=\"urn:x\"",
+        "x:start=\"never\"",
+        "xml:lang=\"en\"",
+    ] {
+        assert_eq!(edited(object, &format!("{more} {object}")), [], "{more}");
+        assert_eq!(edited(object, &format!("{object} {more}")), [], "{more}");
+    }
+    let twice = edited(object, &format!("{object} audioObjectID=\"AO_100c\""));
+    assert_eq!(twice, [("file.syntax", 1)]);
+}
+
+/// Another object of two packs of one channel each, on columns 12 and 13; the
+/// two track UIDs lead to the channels `channels`.
+fn two_packs(channels: [u32; 2]) -> Vec<(&'static str, u64)> {
+    let block = "<audioBlockFormat><position coordinate=\"azimuth\">0</position><position coordinate=\"elevation\">1</position></audioBlockFormat>";
+    let packs: String = [2, 3]
+        .map(|n| format!("<audioPackFormat audioPackFormatID=\"AP_0003100{n}\" typeLabel=\"0003\"><audioChannelFormatIDRef>AC_0003100{n}</audioChannelFormatIDRef></audioPackFormat>"))
+        .concat();
+    let chains = chain(3, "Objects", 2, 12, block) + &chain(3, "Objects", 3, 13, block);
+    let object = "<audioObject audioObjectID=\"AO_100c\"><audioPackFormatIDRef>AP_00031002</audioPackFormatIDRef><audioPackFormatIDRef>AP_00031003</audioPackFormatIDRef><audioTrackUIDRef>ATU_00000012</audioTrackUIDRef><audioTrackUIDRef>ATU_00000013</audioTrackUIDRef></audioObject>";
+    let end = "</audioFormatExtended>";
+    let text = with(&axml(), end, &format!("{object}{packs}{chains}{end}"));
+    let names = "<audioObjectIDRef>AO_100b</audioObjectIDRef>";
+    let mut text = with(
+        &text,
+        names,
+        &format!("{names}<audioObjectIDRef>AO_100c</audioObjectIDRef>"),
+    );
+    let mut entries = chna();
+    for (uid, channel) in [12u16, 13].into_iter().zip(channels) {
+        let own = format!("AT_0003100{}_01", uid - 10);
+        let track = format!("AT_0003100{channel}_01");
+        let from = format!(
+            "bitDepth=\"24\"><audioTrackFormatIDRef>{own}</audioTrackFormatIDRef><audioPackFormatIDRef>AP_0003100{}<",
+            uid - 10
+        );
+        text = with(&text, &from, &from.replace(&own, &track));
+        let pack = format!("AP_0003100{}", uid - 10);
+        entries.push((uid, format!("ATU_{uid:08}"), track, pack));
+    }
+    found(&adm_of(13, &text, &entries))
+}
+
+/// The track UIDs of an object and the channels of all its packs are one to
+/// one (BS.2127 clause 5.2.6.3).
+#[test]
+fn an_object_has_a_track_uid_for_each_channel_of_its_packs() {
+    assert_eq!(two_packs([2, 3]), []);
+    assert_eq!(two_packs([3, 2]), []);
+    assert_eq!(two_packs([2, 2]), [("adm.chain", 1)]);
+    // a silent one stands for the channel without audio
+    let uid = "<audioTrackUIDRef>ATU_00000011</audioTrackUIDRef>";
+    let text = with(
+        &axml(),
+        uid,
+        "<audioTrackUIDRef>ATU_00000000</audioTrackUIDRef>",
+    );
+    assert_eq!(found(&adm(&text)), [("adm.unreached", 1)]);
+}
+
+#[test]
+fn a_time_in_samples_is_not_rounded() {
+    let blocks = [
+        block("00:00:00.00000S48000", "00:00:00.00001S48000"),
+        block("00:00:00.00001S48000", "00:00:00.00001S48000"),
+        block("00:00:00.00002S48000", "00:00:00.04798S48000"),
+    ]
+    .concat();
+    let old = [
+        block("00:00:00.00000", "00:00:00.02500"),
+        block("00:00:00.02500", "00:00:00.05000"),
+        block("00:00:00.07500", "00:00:00.02500"),
+    ]
+    .concat();
+    let report = adm(&with(&axml(), &old, &blocks));
+    assert_eq!((found(&report), report.rounded_ends), (vec![], 0));
+}
+
+/// Blocks without a start add up to a time no clock has.
+#[test]
+fn times_that_are_not_given_do_not_run_over() {
+    let block = "<audioBlockFormat duration=\"9999:00:00\"><position coordinate=\"X\">0</position><position coordinate=\"Y\">1</position></audioBlockFormat>";
+    let first = "<audioBlockFormat rtime=\"00:00:00.00000\"";
+    let text = with(&axml(), first, &format!("{}{first}", block.repeat(400)));
+    let report = adm(&text);
+    assert!(report.count(Class::Error) > 0);
+}
+
+#[test]
+fn coordinates_of_two_systems_are_no_position() {
+    let first = "duration=\"00:00:00.02500\"><cartesian>1</cartesian><position coordinate=\"X\">0</position><position coordinate=\"Y\">1</position></audioBlockFormat><audioBlockFormat rtime=\"00:00:00.02500\"";
+    for (one, other) in [("X", "elevation"), ("azimuth", "Y"), ("X", "azimuth")] {
+        let mixed = with(first, "\"X\"", "\"one\"");
+        let mixed = with(&mixed, "\"Y\"", &format!("\"{other}\""));
+        let mixed = with(&mixed, "\"one\"", &format!("\"{one}\""));
+        assert_eq!(edited(first, &mixed), [("object.no_position", 1)], "{one}");
+    }
+}
+
+#[test]
+fn what_of_adm_is_not_checked_is_refused() {
+    let pack = "typeDefinition=\"Objects\"><audioChannelFormatIDRef>";
+    let check = |text: &str| refused(check_adm(Cursor::new(adm_file(text))));
+    for matrix in ["typeDefinition=\"Matrix\"", "typeLabel=\"0002\""] {
+        let to = pack.replace("typeDefinition=\"Objects\"", matrix);
+        assert!(check(&with(&axml(), pack, &to)).contains("Matrix"));
+    }
+    let other = "<a><audioProgramme audioProgrammeID=\"APR_1001\"/></a>";
+    assert!(check(other).contains("no audioFormatExtended"));
 }

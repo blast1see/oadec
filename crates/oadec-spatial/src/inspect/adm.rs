@@ -73,6 +73,19 @@ fn is_common(id: &str) -> bool {
     digits.is_some_and(|d| u16::from_str_radix(d, 16).is_ok_and(|n| n <= 0x0FFF))
 }
 
+/// The type definition of a pack or a channel format, by the four digits that
+/// its `typeLabel` and its id have for it.
+fn type_of(digits: &str) -> &'static str {
+    match digits {
+        "0001" => "DirectSpeakers",
+        "0002" => "Matrix",
+        "0003" => "Objects",
+        "0004" => "HOA",
+        "0005" => "Binaural",
+        _ => "",
+    }
+}
+
 /// The track UID that stands for silence and has no audio column.
 const SILENT: &str = "atu_00000000";
 
@@ -80,6 +93,10 @@ const SILENT: &str = "atu_00000000";
 /// same: one unit of the fifth decimal, the last the ADM times of the Dolby
 /// tools and oadec have. It is under a sample at 48 kHz (20.8 µs).
 const ROUNDING: i64 = 10_000;
+
+/// Two times this near are one: a fraction in samples is not a whole number of
+/// nanoseconds.
+const SAME: i64 = 2;
 
 /// A time in nanoseconds: `hh:mm:ss.fffff`, or with a fraction of a second in
 /// samples, `hh:mm:ss.nnnnnSddddd` (BS.2076-2).
@@ -161,10 +178,12 @@ struct Block {
     line: u64,
     start: Option<String>,
     duration: Option<String>,
-    /// The coordinates its positions have.
-    x: bool,
-    y: bool,
+    /// Which of [`COORDINATES`] its positions give.
+    given: [bool; 4],
 }
+
+/// What says where an object is: the first two, or the last two.
+const COORDINATES: [&str; 4] = ["X", "Y", "azimuth", "elevation"];
 
 type Graph = BTreeMap<(Kind, String), Node>;
 
@@ -187,8 +206,24 @@ pub fn check_adm(mut file: impl Read + Seek) -> Result<Report, CheckError> {
     if length > MAX_METADATA {
         return Err(too_many("bytes of the axml chunk", MAX_METADATA));
     }
-    file.seek(SeekFrom::Start(at))
-        .map_err(reading("axml chunk"))?;
+    let failed = reading("axml chunk");
+    let mut head = [0; 4];
+    file.seek(SeekFrom::Start(at)).map_err(&failed)?;
+    read_up_to(&mut (&mut file).take(length), &mut head).map_err(&failed)?;
+    if matches!(
+        head,
+        [0xFF, 0xFE, ..]
+            | [0xFE, 0xFF, ..]
+            | [b'<', 0, ..]
+            | [0, b'<', 0, _]
+            | [0, 0, 0, b'<']
+            | [0, 0, 0xFE, 0xFF]
+    ) {
+        return Err(unsupported(
+            "the axml chunk is in UTF-16 or UTF-32, and UTF-8 is read",
+        ));
+    }
+    file.seek(SeekFrom::Start(at)).map_err(&failed)?;
     let axml = BufReader::with_capacity(1 << 16, (&mut file).take(length));
     let mut xml = Xml::new(axml);
     let mut graph = Graph::new();
@@ -208,10 +243,10 @@ pub fn check_adm(mut file: impl Read + Seek) -> Result<Report, CheckError> {
         }
         Err(Stop::Failed(e)) => return Err(e),
     }
-    let columns = read_chna(&mut file, wave.chna, &graph, &mut report)?;
+    let columns = read_chna(&mut file, wave.chna, &mut graph, &mut report)?;
     check_graph(&graph, &mut report);
-    check_columns(&graph, &columns, wave.bits, &mut report);
-    check_objects(&graph, &columns, &mut report);
+    check_columns(&graph, columns.as_ref(), wave.bits, &mut report);
+    check_objects(&graph, &columns.unwrap_or_default(), &mut report);
     Ok(report)
 }
 
@@ -298,10 +333,9 @@ fn read_graph(
                     (3, Some(block)) if *kind == Kind::Channel => match xml.name() {
                         "position" => {
                             let number = xml.text()?.parse::<f64>().is_ok_and(f64::is_finite);
-                            match coordinate.as_str() {
-                                "X" | "azimuth" => block.x |= number,
-                                "Y" | "elevation" => block.y |= number,
-                                _ => {}
+                            let which = COORDINATES.iter().position(|c| *c == coordinate);
+                            if let Some(which) = which {
+                                block.given[which] |= number;
                             }
                         }
                         "speakerLabel" if held.blocks.label.is_none() => {
@@ -314,11 +348,17 @@ fn read_graph(
             }
         }
     }
-    if formats != 1 {
+    if formats == 0 {
+        return Err(unsupported(
+            "the axml chunk has no audioFormatExtended element: it is no ADM BWF file",
+        )
+        .into());
+    }
+    if formats > 1 {
         report.add(Finding::new(
             Rule::Chain,
             "axml",
-            format!("it has {formats} audioFormatExtended elements, and needs one"),
+            format!("it has {formats} audioFormatExtended elements, and takes one"),
         ));
     }
     Ok(())
@@ -359,12 +399,16 @@ fn started(
     };
     let kept = |name: &str| xml.attribute(name).map(|v| v.chars().take(32).collect());
     let type_name = xml.attribute("typeDefinition").unwrap_or_else(|| {
-        match xml.attribute("typeLabel").unwrap_or_default() {
-            "0001" => "DirectSpeakers",
-            "0003" => "Objects",
-            _ => "",
-        }
+        let label = xml.attribute("typeLabel");
+        type_of(label.or_else(|| id.get(3..7)).unwrap_or_default())
     });
+    if matches!(kind, Kind::Pack | Kind::Channel) && type_name == "Matrix" {
+        return Err(unsupported(format!(
+            "line {} of the axml chunk: an {name} of the type Matrix, which is not checked",
+            xml.line
+        ))
+        .into());
+    }
     let node = Node {
         line: xml.line,
         references: Vec::new(),
@@ -386,7 +430,7 @@ fn take_block(id: &str, node: &mut Node, block: &Block, report: &mut Report) {
     let objects = node.type_name == "Objects";
     if objects {
         report.events += 1;
-        if !(block.x && block.y) {
+        if !matches!(block.given, [true, true, ..] | [.., true, true]) {
             report.add(finding(
                 Rule::NoPosition,
                 block.line,
@@ -411,7 +455,10 @@ fn take_block(id: &str, node: &mut Node, block: &Block, report: &mut Report) {
     let start = clock("rtime", &block.start);
     let duration = clock("duration", &block.duration);
     let before = if n == 1 { Some(0) } else { blocks.end };
-    let from = start.unwrap_or_else(|| before.unwrap_or(blocks.last));
+    // times that are not given add up, and no audio is as long as this
+    let from = start
+        .unwrap_or_else(|| before.unwrap_or(blocks.last))
+        .min(1 << 60);
     match before {
         // the block before has no duration, or this one no start
         _ if n > 1 && (before.is_none() || block.start.is_none()) => report.add(finding(
@@ -440,7 +487,7 @@ fn take_block(id: &str, node: &mut Node, block: &Block, report: &mut Report) {
                         said(apart.abs())
                     ),
                 ));
-            } else if apart != 0 {
+            } else if apart.abs() > SAME {
                 report.rounded_ends += 1;
             }
         }
@@ -453,13 +500,15 @@ fn take_block(id: &str, node: &mut Node, block: &Block, report: &mut Report) {
 /// The audio columns by number, from 1, each with the track UIDs on it.
 type Columns = BTreeMap<u32, Vec<String>>;
 
-/// Reads `chna`: which column of the audio each track UID is.
+/// Reads `chna`: which column of the audio each track UID is, `None` without
+/// the chunk. The track and the pack it gives a UID whose element names none
+/// are put into `graph`.
 fn read_chna(
     file: &mut (impl Read + Seek),
     place: Option<Place>,
-    graph: &Graph,
+    graph: &mut Graph,
     report: &mut Report,
-) -> Result<Columns, CheckError> {
+) -> Result<Option<Columns>, CheckError> {
     let mut columns = Columns::new();
     let chna = |rule, message: String| Finding::new(rule, "chna", message);
     let Some((at, length)) = place else {
@@ -467,15 +516,22 @@ fn read_chna(
             Rule::Chain,
             "there is no chna chunk, which says the audio column of each track UID".into(),
         ));
-        return Ok(columns);
+        return Ok(None);
     };
-    let entries = length.saturating_sub(4) / 40;
+    if length < 4 {
+        report.add(chna(
+            Rule::AudioSize,
+            format!("it has {length} bytes, and its head alone takes 4"),
+        ));
+        return Ok(Some(columns));
+    }
+    let entries = (length - 4) / 40;
     if entries > MAX_ELEMENTS as u64 {
         return Err(too_many("track UIDs of the chna chunk", MAX_ELEMENTS));
     }
     let mut bytes = vec![0; 4 + entries as usize * 40];
     file.seek(SeekFrom::Start(at))
-        .and_then(|_| read_up_to(file, &mut bytes))
+        .and_then(|_| read_up_to(&mut file.take(length), &mut bytes))
         .map_err(reading("chna chunk"))?;
     let uids = u16::from_le_bytes([bytes[2], bytes[3]]);
     if u64::from(uids) > entries {
@@ -497,11 +553,11 @@ fn read_chna(
             id_of(String::from_utf8_lossy(&entry[from..to]).trim_end_matches('\0'))
         };
         let (uid, track, pack) = (text(2, 14), text(14, 28), text(28, 39));
-        if column == 0 && uid.trim_start_matches('\0').is_empty() {
+        if column == 0 {
             continue; // an entry kept free
         }
         let at = |rule, message| chna(rule, message).element(&uid);
-        if column == 0 || column > report.channels.unwrap_or(u32::MAX) {
+        if column > report.channels.unwrap_or(u32::MAX) {
             report.add(at(
                 Rule::ColumnMissing,
                 format!("it is on column {column}, which the audio does not have"),
@@ -509,8 +565,10 @@ fn read_chna(
         }
         if !seen.insert(uid.clone()) {
             report.add(at(Rule::DuplicateId, "it has a second entry".into()));
+            columns.entry(column).or_default().push(uid);
+            continue;
         }
-        match graph.get(&(Kind::Uid, uid.clone())) {
+        match graph.get_mut(&(Kind::Uid, uid.clone())) {
             None => report.add(at(
                 Rule::Chain,
                 "the axml chunk has no audioTrackUID of this id".into(),
@@ -523,14 +581,23 @@ fn read_chna(
                     let mut refers = node.references.iter().filter(|(k, _)| kinds.contains(k));
                     let first = refers.next();
                     // a channel format stands here as `AC_xxxxxxxx_00`
-                    let same = |id: &str| id == said.strip_suffix("_00").unwrap_or(said);
-                    if !said.is_empty() && first.is_some_and(|(_, id)| !same(id) && id != said) {
+                    let bare = said.strip_suffix("_00").unwrap_or(said);
+                    if said.is_empty() {
+                        continue;
+                    }
+                    let Some((_, first)) = first else {
+                        let kind = kinds[usize::from(said.starts_with("ac_"))];
+                        let id = if kind == Kind::Channel { bare } else { said };
+                        node.references.push((kind, id.to_owned()));
+                        continue;
+                    };
+                    if first != bare && first != said {
                         report.add(at(
                             Rule::Chain,
                             format!(
                                 "it is of the {what} {} here, and of {} in the axml chunk",
                                 quoted(said),
-                                quoted(&first.expect("there is one").1)
+                                quoted(first)
                             ),
                         ));
                     }
@@ -539,7 +606,7 @@ fn read_chna(
         }
         columns.entry(column).or_default().push(uid);
     }
-    Ok(columns)
+    Ok(Some(columns))
 }
 
 /// Follows every reference, and finds what nothing leads to.
@@ -568,9 +635,9 @@ fn check_graph(graph: &Graph, report: &mut Report) {
     let mut reached: BTreeSet<_> = programmes.collect();
     if reached.is_empty() {
         report.add(Finding::new(
-            Rule::Chain,
+            Rule::Unreached,
             "axml",
-            "there is no audioProgramme",
+            "there is no audioProgramme: a reader can play all there is, or nothing",
         ));
         return;
     }
@@ -588,18 +655,36 @@ fn check_graph(graph: &Graph, report: &mut Report) {
     for (key, node) in graph {
         if matches!(key.0, Kind::Content | Kind::Object | Kind::Uid) && !reached.contains(key) {
             report.add(finding(
-                Rule::Chain,
+                Rule::Unreached,
                 node.line,
                 &key.1,
-                format!("no audioProgramme leads to this {}", element_of(key.0)),
+                format!(
+                    "no audioProgramme leads to this {}: it is not played with any",
+                    element_of(key.0)
+                ),
             ));
         }
     }
 }
 
-/// The channel formats a pack has, with those of the packs in it; `None`
-/// where one of them is not in the file.
-fn channels_of<'a>(graph: &'a Graph, pack: &'a str) -> Option<Vec<&'a str>> {
+/// The channel formats `packs` have, with those of the packs in them, and how
+/// many times each; `None` where one of the packs is not in the file. A pack can
+/// be there several times, with audio of its own each time.
+fn channels_of<'a>(graph: &'a Graph, packs: &[&'a str]) -> Option<BTreeMap<&'a str, usize>> {
+    let mut times = BTreeMap::new();
+    for pack in packs {
+        *times.entry(*pack).or_insert(0) += 1;
+    }
+    let mut channels = BTreeMap::new();
+    for (pack, times) in times {
+        for channel in channels_in(graph, pack)? {
+            *channels.entry(channel).or_insert(0) += times;
+        }
+    }
+    Some(channels)
+}
+
+fn channels_in<'a>(graph: &'a Graph, pack: &'a str) -> Option<Vec<&'a str>> {
     let mut channels = Vec::new();
     let mut seen = BTreeSet::from([pack]);
     let mut open = vec![pack];
@@ -640,12 +725,13 @@ fn channel_of<'a>(graph: &'a Graph, uid: &'a Node) -> Result<Option<&'a str>, &'
     Ok(Some(channel))
 }
 
-/// Holds the track UIDs and the audio columns to each other.
-fn check_columns(graph: &Graph, columns: &Columns, bits: u16, report: &mut Report) {
-    let placed: BTreeSet<_> = columns.values().flatten().collect();
+/// Holds the track UIDs and the audio columns to each other; `columns` is
+/// `None` where nothing says which is whose.
+fn check_columns(graph: &Graph, columns: Option<&Columns>, bits: Option<u16>, report: &mut Report) {
+    let placed: Option<BTreeSet<_>> = columns.map(|c| c.values().flatten().collect());
     let uids = graph.iter().filter(|((k, _), _)| *k == Kind::Uid);
     for ((_, id), node) in uids {
-        if !placed.contains(id) && id != SILENT && !columns.is_empty() {
+        if placed.as_ref().is_some_and(|p| !p.contains(id)) && id != SILENT {
             report.add(finding(
                 Rule::ColumnMissing,
                 node.line,
@@ -668,7 +754,9 @@ fn check_columns(graph: &Graph, columns: &Columns, bits: u16, report: &mut Repor
                 format!("sampleRate is {said}, and the audio is at {rate} Hz"),
             ));
         }
-        if let Some(said) = differs(&node.bits, u32::from(bits)) {
+        if let Some(bits) = bits
+            && let Some(said) = differs(&node.bits, u32::from(bits))
+        {
             report.add(finding(
                 Rule::AudioFormat,
                 node.line,
@@ -685,11 +773,13 @@ fn check_columns(graph: &Graph, columns: &Columns, bits: u16, report: &mut Repor
             ));
         }
     }
-    let count = report.channels.unwrap_or_default();
-    for column in (1..=count).filter(|_| !columns.is_empty()) {
+    let Some(columns) = columns else {
+        return;
+    };
+    for column in 1..=report.channels.unwrap_or_default() {
         match columns.get(&column).map_or(0, Vec::len) {
             0 => report.add(Finding::new(
-                Rule::ColumnExtra,
+                Rule::ColumnUnused,
                 "chna",
                 format!("no track UID is on audio column {column}"),
             )),
@@ -763,7 +853,13 @@ fn check_objects(graph: &Graph, columns: &Columns, report: &mut Report) {
             .iter()
             .filter(|(k, _)| *k == Kind::Uid)
             .collect();
-        let Some(pack) = first(object, Kind::Pack) else {
+        let packs: Vec<_> = object
+            .references
+            .iter()
+            .filter(|(k, _)| *k == Kind::Pack)
+            .map(|(_, id)| id.as_str())
+            .collect();
+        if packs.is_empty() {
             if !uids.is_empty() {
                 report.add(finding(
                     Rule::Chain,
@@ -773,25 +869,27 @@ fn check_objects(graph: &Graph, columns: &Columns, report: &mut Report) {
                 ));
             }
             continue;
-        };
-        let channels = channels_of(graph, pack);
-        if let Some(channels) = &channels
-            && channels.len() != uids.len()
-        {
+        }
+        // the channels of its packs and its track UIDs are one to one (BS.2127
+        // clause 5.2.6.3), the silent UID being any that is left
+        let mut channels = channels_of(graph, &packs);
+        let count = channels.as_ref().map(|c| c.values().sum::<usize>());
+        if let Some(count) = count.filter(|count| *count != uids.len()) {
             report.add(finding(
                 Rule::Chain,
                 object.line,
                 id,
                 format!(
-                    "it has {} track UIDs, and its pack {} channels",
+                    "it has {} track UIDs, and its packs {count} channels",
                     uids.len(),
-                    channels.len()
                 ),
             ));
         }
-        let speakers = graph
-            .get(&(Kind::Pack, pack.clone()))
-            .is_some_and(|p| p.type_name == "DirectSpeakers");
+        let speakers = packs.iter().all(|pack| {
+            let known = graph.get(&(Kind::Pack, (*pack).to_owned()));
+            let digits = pack.get(3..7).unwrap_or_default();
+            known.map_or(type_of(digits), |p| &p.type_name) == "DirectSpeakers"
+        });
         report.objects += usize::from(!speakers);
         for (_, uid) in uids {
             let Some(node) = graph.get(&(Kind::Uid, uid.clone())) else {
@@ -800,22 +898,32 @@ fn check_objects(graph: &Graph, columns: &Columns, report: &mut Report) {
             let Ok(Some(channel)) = channel_of(graph, node) else {
                 continue;
             };
-            if channels.as_ref().is_some_and(|c| !c.contains(&channel)) {
+            let words = match channels.as_mut().map(|c| c.get_mut(channel)) {
+                None => None,
+                Some(None) => Some("is in no pack of"),
+                Some(Some(0)) => Some("other track UIDs take already in"),
+                Some(Some(left)) => {
+                    *left -= 1;
+                    None
+                }
+            };
+            if let Some(words) = words {
                 report.add(finding(
                     Rule::Chain,
                     node.line,
                     uid,
                     format!(
-                        "it leads to the channel {}, which is not in the pack of {id}",
+                        "it leads to the channel {}, which {words} {id}",
                         quoted(channel)
                     ),
                 ));
+                continue;
             }
             let Some(format) = graph.get(&(Kind::Channel, channel.to_owned())) else {
                 continue;
             };
             check_blocks(channel, format, object, audio, report);
-            if speakers {
+            if format.type_name == "DirectSpeakers" {
                 let label = format.blocks.label.clone().unwrap_or_default();
                 bed.push((column_of.get(uid.as_str()).copied(), label));
             }
@@ -903,7 +1011,7 @@ fn check_blocks(
                 said(until)
             ),
         ));
-    } else if apart != 0 {
+    } else if apart.abs() > SAME {
         report.rounded_ends += 1;
     }
 }

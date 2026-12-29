@@ -269,7 +269,7 @@ fn the_ends_of_blocks_of_either_writer_are_sound() {
     for n in [-1, 1] {
         assert_eq!(units(n), (0, rounded + 1, vec![]), "{n}");
     }
-    assert_eq!(units(-3), (7, rounded, vec!["adm.gap".into()]));
+    assert_eq!(units(-3), (0, rounded, vec!["adm.gap".into()]));
     assert_eq!(units(3), (7, rounded, vec!["adm.overlap".into()]));
 }
 
@@ -307,7 +307,7 @@ fn what_is_no_master_exits_2_and_is_not_changed() {
         (junk.as_path(), "neither an ADM BWF file"),
         (&dir.0.join("none"), "opening"),
         (&dir.0, "not a regular file"),
-        (Path::new("-"), "opening -"),
+        (Path::new("-"), "not from standard input"),
     ] {
         let done = oadec(&["master-check", file.to_str().unwrap()]);
         assert_eq!(done.status.code(), Some(2), "{file:?}");

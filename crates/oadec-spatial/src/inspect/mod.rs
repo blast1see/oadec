@@ -121,9 +121,9 @@ rules! {
     DuplicateId Error "id.duplicate",
     /// A bed channel or an object without an audio column.
     ColumnMissing Error "column.missing",
-    /// An audio column that belongs to no bed channel and no object.
+    /// DAMF: an audio column that belongs to no bed channel and no object.
     ColumnExtra Error "column.extra",
-    /// An object that is active before it has a position.
+    /// An object whose first event gives no position, active or not.
     NoPosition Error "object.no_position",
     /// Two values of one field for one element at one sample.
     Conflict Error "event.conflict",
@@ -139,14 +139,19 @@ rules! {
     AudioSize Error "audio.size",
     /// Bed channels of a DAMF set in an order the encoder refuses.
     BedOrder Error "bed.order",
-    /// ADM: a reference that leads nowhere, or an element nothing leads to.
+    /// ADM: a reference that leads nowhere, or track UIDs that are not those of
+    /// the packs of their object.
     Chain Error "adm.chain",
     /// ADM: a block that begins before the one before it ends.
     Overlap Error "adm.overlap",
-    /// ADM: time between two blocks, or around them, that no block covers.
-    Gap Error "adm.gap",
     /// A bed other than the ten channels of 7.1.2.
     BedNot712 Warning "bed.not_712",
+    /// ADM: time between two blocks, or around them, that no block covers.
+    Gap Warning "adm.gap",
+    /// ADM: an element no programme leads to, or a file without a programme.
+    Unreached Warning "adm.unreached",
+    /// ADM: an audio column no track UID is on.
+    ColumnUnused Warning "column.unused",
     /// ADM: bed channels out of the order of 7.1.2.
     AdmBedOrder Warning "adm.bed_order",
     /// An event after a later one of its element.
@@ -286,11 +291,11 @@ impl Report {
         }
     }
 
-    /// Adds `count` findings of `rule`, the first of which are `listed`.
-    fn add_held(&mut self, rule: Rule, listed: Vec<Finding>, count: u64) {
-        if count > 0 {
-            *self.counts.entry(rule).or_default() += count;
-            self.listed.extend(listed);
+    /// Adds findings of `rule`, which has none yet.
+    fn add_held(&mut self, rule: Rule, held: Held) {
+        if held.count > 0 {
+            *self.counts.entry(rule).or_default() += held.count;
+            self.listed.extend(held.listed);
         }
     }
 
@@ -315,6 +320,23 @@ impl Report {
             .filter(|(rule, _)| rule.class() == class)
             .map(|(_, n)| n)
             .sum()
+    }
+}
+
+/// Findings of one rule held back until it is known whether they are any: the
+/// first of them, and how many there are.
+#[derive(Debug, Default)]
+struct Held {
+    listed: Vec<Finding>,
+    count: u64,
+}
+
+impl Held {
+    fn add(&mut self, finding: impl FnOnce() -> Finding) {
+        self.count += 1;
+        if self.listed.len() < MAX_LISTED {
+            self.listed.push(finding());
+        }
     }
 }
 
@@ -403,9 +425,13 @@ pub fn check(path: &Path) -> Result<Report, CheckError> {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    let metadata = beside(folder, &header.metadata)?;
-    let metadata = open(&metadata)?;
-    let audio = match beside(folder, &header.audio) {
+    let named = |name: &Option<String>, key: &str| {
+        let name = name.as_deref().filter(|name| !name.is_empty());
+        let none = || unsupported(format!("the header names no file as its {key}"));
+        beside(folder, name.ok_or_else(none)?)
+    };
+    let metadata = open(&named(&header.metadata, "metadata")?)?;
+    let audio = match named(&header.audio, "audio") {
         Ok(path) => Some(open(&path)?),
         // a set of oadec's own `--metadata-only` has none
         Err(CheckError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => None,
@@ -439,6 +465,7 @@ fn beside(folder: &Path, name: &str) -> Result<PathBuf, CheckError> {
     };
     let named = Path::new(name);
     let mut parts = named.components().peekable();
+    parts.next_if_eq(&Component::CurDir);
     // a colon is a drive or a data stream on Windows, and no name there
     if parts.peek().is_none()
         || !parts.all(|part| matches!(part, Component::Normal(_)))

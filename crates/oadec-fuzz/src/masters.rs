@@ -17,10 +17,12 @@ presentations:
     fps: 24
     bedInstances:
       - channels:
-          - channel: LFE
+          - name: Low
+            channel: LFE
             ID: 3
     objects:
-      - ID: 10
+      - name: \"One\\r\"
+        ID: 10
 ";
 
 const METADATA: &str = "\
@@ -41,6 +43,12 @@ events:
     samplePos: 12
     active: false
     gain: \"-inf\"
+  - ID: 10
+    samplePos: 40
+    active: true
+  - ID: \t10
+    samplePos: 30\t# before it
+    active: false
 ";
 
 /// The DAMF set, its files parted by [`PART`].
@@ -63,6 +71,16 @@ pub fn damf() -> Vec<u8> {
     out
 }
 
+/// The set with a `desc` chunk of 16 bytes, which the next chunk follows.
+#[must_use]
+pub fn damf_short() -> Vec<u8> {
+    let mut out = damf();
+    let start = out.windows(4).position(|w| w == b"desc").expect("a chunk") + 4;
+    out[start + 7] = 16;
+    out.drain(start + 24..start + 40);
+    out
+}
+
 /// The way from the object `object` to its audio, and its blocks.
 fn element(object: &str, kind: &str, id: &str, uid: &str, blocks: &str) -> String {
     format!(
@@ -76,21 +94,35 @@ fn element(object: &str, kind: &str, id: &str, uid: &str, blocks: &str) -> Strin
     )
 }
 
-/// The ADM BWF file: RIFF, or RF64 with its sizes in a `ds64` chunk.
+/// What of an ADM BWF file is not as it is in most.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Odd {
+    /// RF64 with its sizes in a `ds64` chunk, and not RIFF.
+    pub long: bool,
+    /// A comment longer than a tag can be.
+    pub comment: bool,
+    /// `ds64`, `fmt ` of the extensible form and `chna` too short for what is
+    /// read of them, each with a chunk after it.
+    pub short: bool,
+}
+
+/// The ADM BWF file.
 #[must_use]
-pub fn adm(long: bool) -> Vec<u8> {
+pub fn adm(odd: Odd) -> Vec<u8> {
+    let long = odd.long;
     let block = |start: &str, length: &str| {
         format!(
-            "<audioBlockFormat rtime=\"{start}\" duration=\"{length}\"><position coordinate=\"X\">0.5</position><position coordinate=\"Y\">1</position></audioBlockFormat>"
+            "<audioBlockFormat rtime=\"{start}\" duration=\"{length}\"><position coordinate=\"X\">0.5</position><position coordinate=\"Y\"><![CDATA[1]]></position></audioBlockFormat>"
         )
     };
     let blocks = block("00:00:00.00000", "00:00:00.00050")
         + &block("00:00:00.00050", "00:00:00.00024S48000");
     let axml = format!(
-        "<?xml version=\"1.0\"?><!-- -->\n<ebuCoreMain><format><audioFormatExtended>
+        "<?xml version=\"1.0\"?><!-- {}-->\n<ebuCoreMain><format><audioFormatExtended>
 <audioProgramme audioProgrammeID=\"APR_1001\"><audioContentIDRef>ACO_1001</audioContentIDRef></audioProgramme>
 <audioContent audioContentID=\"ACO_1001\"><audioObjectIDRef>AO_1001</audioObjectIDRef><audioObjectIDRef>AO_100b</audioObjectIDRef></audioContent>
 {}{}</audioFormatExtended></format></ebuCoreMain>",
+        "a>".repeat(if odd.comment { 1 << 15 } else { 0 }),
         element(
             "AO_1001",
             "DirectSpeakers",
@@ -106,6 +138,10 @@ pub fn adm(long: bool) -> Vec<u8> {
         chna.extend(format!("ATU_0000000{column}AT_{id}_01AP_{id}\0").bytes());
     }
     let mut fmt = vec![1, 0, 2, 0];
+    if odd.short {
+        chna.truncate(2);
+        fmt[..2].copy_from_slice(&[0xFE, 0xFF]);
+    }
     fmt.extend(48_000u32.to_le_bytes());
     fmt.extend((48_000u32 * 6).to_le_bytes());
     fmt.extend([6, 0, 24, 0]);
@@ -118,7 +154,7 @@ pub fn adm(long: bool) -> Vec<u8> {
     ] {
         body.extend(name);
         let size = bytes.len() as u32;
-        let held = long && name == b"data";
+        let held = long && !odd.short && name == b"data";
         body.extend(if held { u32::MAX } else { size }.to_le_bytes());
         body.extend(&bytes);
         body.resize(body.len().next_multiple_of(2), 0);
@@ -129,6 +165,10 @@ pub fn adm(long: bool) -> Vec<u8> {
         out.extend((body.len() as u64 + 40).to_le_bytes());
         out.extend((6 * FRAMES as u64).to_le_bytes());
         out.extend([0; 12]);
+        if odd.short {
+            out[16] = 16;
+            out.truncate(36);
+        }
     } else {
         out.extend(b"RIFF");
         out.extend((body.len() as u32 + 4).to_le_bytes());
@@ -142,7 +182,9 @@ pub fn adm(long: bool) -> Vec<u8> {
 mod tests {
     use std::io::Cursor;
 
-    use oadec_spatial::inspect::{Class, check_adm, check_damf};
+    use oadec_spatial::inspect::{Class, Rule, check_adm, check_damf};
+
+    use super::Odd;
 
     /// A seed with an error of its own would hide those a change makes.
     #[test]
@@ -152,9 +194,34 @@ mod tests {
         let (header, metadata) = (parts.next().unwrap(), parts.next().unwrap());
         let audio = parts.next().map(Cursor::new);
         let mut reports = vec![check_damf(header, Cursor::new(metadata), audio).unwrap()];
-        reports.extend([false, true].map(|l| check_adm(Cursor::new(super::adm(l))).unwrap()));
+        let adm = |long, comment, short| {
+            let odd = Odd {
+                long,
+                comment,
+                short,
+            };
+            check_adm(Cursor::new(super::adm(odd))).unwrap()
+        };
+        reports
+            .extend([(false, false), (true, false), (false, true)].map(|(l, c)| adm(l, c, false)));
         for report in reports {
             assert_eq!(report.count(Class::Error), 0, "{report:?}");
         }
+        // but for those that are there for it
+        for long in [false, true] {
+            let report = adm(long, false, true);
+            assert!(
+                report.counts().contains_key(&Rule::AudioFormat),
+                "{report:?}"
+            );
+            assert!(report.counts().contains_key(&Rule::AudioSize), "{report:?}");
+        }
+        let set = super::damf_short();
+        let mut parts = set.splitn(3, |&b| b == super::PART);
+        let (header, metadata) = (parts.next().unwrap(), parts.next().unwrap());
+        let audio = parts.next().map(Cursor::new);
+        let report = check_damf(header, Cursor::new(metadata), audio).unwrap();
+        let found: Vec<_> = report.counts().keys().collect();
+        assert!(found.contains(&&Rule::AudioFormat), "{report:?}");
     }
 }

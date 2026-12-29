@@ -14,6 +14,8 @@ use oadec_eac3::{FrameHeader, Options};
 use oadec_emdf::container::{self, Container};
 use oadec_truehd::{AccessUnit, Decoder, Extractor, StreamConfig, Unit};
 
+use crate::masters::Odd;
+
 /// Pieces of one kind taken from one stream.
 const PIECES: usize = 6;
 /// Access units in the run a TrueHD target starts from.
@@ -494,8 +496,21 @@ impl Seeds {
             self.push("emdf_container", bytes.to_vec());
         }
         self.push("master_damf", crate::masters::damf());
-        self.push("master_adm", crate::masters::adm(false));
-        self.push("master_adm", crate::masters::adm(true));
+        self.push("master_damf", crate::masters::damf_short());
+        self.push("master_adm", crate::masters::adm(Odd::default()));
+        for (long, comment, short) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, false, true),
+        ] {
+            let odd = Odd {
+                long,
+                comment,
+                short,
+            };
+            self.push("master_adm", crate::masters::adm(odd));
+        }
         let truehd = oadec_synth::RECIPES
             .iter()
             .chain(oadec_synth::PROBES.iter().map(|probe| &probe.recipe));

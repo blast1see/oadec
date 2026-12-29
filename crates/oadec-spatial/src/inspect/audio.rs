@@ -73,7 +73,13 @@ pub(super) fn read_caf(
         at += 12;
         let said = i64::from_be_bytes(head[4..].try_into().expect("eight bytes"));
         let name = &head[..4];
-        if name == b"data" && data.is_none() {
+        if (name == b"data" && data.is_some()) || (name == b"desc" && desc.is_some()) {
+            report.add(Finding::new(
+                Rule::Syntax,
+                "audio",
+                format!("it has a second {:?} chunk", String::from_utf8_lossy(name)),
+            ));
+        } else if name == b"data" {
             // the samples follow a four-byte edit count
             let held = end.saturating_sub(at + 4);
             let bytes = match said {
@@ -95,9 +101,12 @@ pub(super) fn read_caf(
                 }
             };
             data = Some((at + 4, bytes));
-        }
-        if name == b"desc" && desc.is_none() {
-            desc = Some(bytes_at::<32>(file, at).map_err(&failed)?);
+        } else if name == b"desc" {
+            // one of another size is none: what is after it is not read as it
+            desc = Some(match said {
+                32 => bytes_at::<32>(file, at).map_err(&failed)?,
+                _ => ([0; 32], 0),
+            });
         }
         match u64::try_from(said) {
             Ok(n) if read == 12 && n <= end - at.min(end) => at += n,
@@ -113,7 +122,9 @@ pub(super) fn read_caf(
         }
     }
     let Some((desc, 32)) = desc else {
-        report.add(format("it has no desc chunk, which says its format".into()));
+        report.add(format(
+            "it has no desc chunk of 32 bytes, which says its format".into(),
+        ));
         return Ok(None);
     };
     let rate = f64::from_be_bytes(desc[..8].try_into().expect("eight bytes"));
@@ -132,6 +143,10 @@ pub(super) fn read_caf(
     if desc[8..12] != *b"lpcm" || !matches!(flags, 0 | 2) || bits != 24 || per_packet != 1 {
         let coding = if desc[8..12] != *b"lpcm" {
             "samples that are not linear PCM".to_owned()
+        } else if per_packet != 1 {
+            format!("packets of {per_packet} frames, where linear PCM has one")
+        } else if flags > 3 {
+            format!("samples of format flags {flags:#x}, of which only 1 and 2 are known")
         } else {
             format!(
                 "{bits}-bit {}-endian {}",
@@ -140,7 +155,7 @@ pub(super) fn read_caf(
             )
         };
         report.add(format(format!(
-            "it holds {coding}; a DAMF set has 24-bit big-endian integers"
+            "it holds {coding}; a DAMF set has 24-bit integers"
         )));
     } else if u64::from(packet) != 3 * u64::from(channels) || channels == 0 {
         report.add(format(format!(
@@ -258,8 +273,8 @@ pub(super) type Place = (u64, u64);
 pub(super) struct Wave {
     pub(super) axml: Option<Place>,
     pub(super) chna: Option<Place>,
-    /// Bits of a sample.
-    pub(super) bits: u16,
+    /// Bits of a sample, where a `fmt ` chunk says them.
+    pub(super) bits: Option<u16>,
 }
 
 /// Reads the chunks of a WAVE file (RIFF, or RF64 and BW64 with the sizes in
@@ -311,11 +326,23 @@ pub(super) fn read_wave(
         let held = said.min(end - start);
         let place = Some((start, held));
         let twice = match &name {
+            b"ds64" if long && at == 12 && held < 28 => {
+                report.add(size(format!(
+                    "the ds64 chunk has {held} bytes, and its sizes take 28"
+                )));
+                false
+            }
             b"ds64" if long && at == 12 => {
                 let (ds64, _) = bytes_at::<28>(file, start).map_err(&failed)?;
                 whole = le64(&ds64, 0);
                 data_size = Some(le64(&ds64, 8));
-                let entries = u64::from(le32(&ds64, 24)).min(held.saturating_sub(28) / 12);
+                let (listed, room) = (u64::from(le32(&ds64, 24)), (held - 28) / 12);
+                if listed > room {
+                    report.add(size(format!(
+                        "the ds64 chunk says {listed} sizes and has room for {room}"
+                    )));
+                }
+                let entries = listed.min(room);
                 if entries > MAX_CHUNKS as u64 {
                     return Err(too_many("sizes of the ds64 chunk", MAX_CHUNKS));
                 }
@@ -354,30 +381,55 @@ pub(super) fn read_wave(
             whole.saturating_add(8)
         )));
     }
-    let Some((at, 16..)) = fmt else {
+    let Some((at, held @ 16..)) = fmt else {
         report.add(Finding::new(
             Rule::AudioFormat,
             "wave",
-            "it has no fmt chunk, which says its format",
+            "it has no fmt chunk of 16 bytes or more, which says its format",
         ));
         return Ok(wave);
     };
-    let (fmt, _) = bytes_at::<26>(file, at).map_err(&failed)?;
+    let (fmt, _) = bytes_at::<40>(file, at).map_err(&failed)?;
     let channels = le16(&fmt, 2);
     let (rate, align, bits) = (le32(&fmt, 4), le16(&fmt, 12), le16(&fmt, 14));
-    // the extensible form has the code at the head of its sub-format
-    let code = match le16(&fmt, 0) {
-        0xFFFE => le16(&fmt, 24),
-        code => code,
-    };
+    let mut code = le16(&fmt, 0);
+    let mut used = bits;
+    if code == 0xFFFE {
+        // the extensible form: the bits that are used, and a GUID with the code
+        // at its head
+        if held < 40 || le16(&fmt, 16) < 22 {
+            report.add(Finding::new(
+                Rule::AudioFormat,
+                "wave",
+                format!(
+                    "its fmt chunk is of the extensible form, which takes 40 bytes, 22 of them of the extension: it has {held}, and says {}",
+                    if held < 18 { 0 } else { le16(&fmt, 16) }
+                ),
+            ));
+            return Ok(wave);
+        }
+        if fmt[26..] != *b"\0\0\0\0\x10\0\x80\0\0\xAA\0\x38\x9B\x71" {
+            return Err(unsupported(
+                "the audio is of a sub-format that is neither PCM nor float",
+            ));
+        }
+        code = le16(&fmt, 24);
+        used = Some(le16(&fmt, 18))
+            .filter(|n| (1..bits).contains(n))
+            .unwrap_or(bits);
+    }
+    if !matches!(code, 1 | 3) {
+        return Err(unsupported(format!(
+            "the audio is of the WAVE format {code}, and PCM (1) and float (3) are read"
+        )));
+    }
     if u32::from(channels) > MAX_CHANNELS {
         return Err(too_many("audio channels", MAX_CHANNELS));
     }
-    wave.bits = bits;
+    wave.bits = Some(used);
     report.sample_rate = Some(rate);
     report.channels = Some(u32::from(channels));
-    if !matches!(code, 1 | 3)
-        || rate == 0
+    if rate == 0
         || align == 0
         || u32::from(align) != u32::from(channels) * u32::from(bits.div_ceil(8))
     {

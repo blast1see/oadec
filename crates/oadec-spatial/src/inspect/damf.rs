@@ -11,8 +11,8 @@ use std::io::{BufRead, BufReader, Read, Seek};
 use oadec_emdf::oamd::BedChannel;
 
 use super::{
-    CheckError, Finding, Format, MAX_DEPTH, MAX_ELEMENTS, MAX_FIELD_BYTES, MAX_FIELDS, MAX_HEADER,
-    MAX_KEPT, MAX_LINE, MAX_LISTED, MAX_METADATA, MAX_SAMPLE_FIELDS, MAX_VALUE, Report, Rule,
+    CheckError, Finding, Format, Held, MAX_DEPTH, MAX_ELEMENTS, MAX_FIELD_BYTES, MAX_FIELDS,
+    MAX_HEADER, MAX_KEPT, MAX_LINE, MAX_METADATA, MAX_SAMPLE_FIELDS, MAX_VALUE, Report, Rule,
     audio, quoted, reading, too_many, unsupported,
 };
 use crate::damf::DAMF_FRAME_RATES;
@@ -50,6 +50,22 @@ struct Lines<R> {
     number: u64,
     /// A field has been read: a document has begun.
     begun: bool,
+    /// The column of the last key whose value can go on in the next line.
+    open: Option<usize>,
+}
+
+/// Where the value after a key begins to be one: a colon ends the key only with
+/// white space after it.
+fn key_end(text: &str) -> Option<usize> {
+    let ends = |at: &usize| matches!(text.as_bytes().get(at + 1), None | Some(b' ' | b'\t'));
+    text.match_indices(':').map(|(at, _)| at).find(ends)
+}
+
+/// `text` without the comment after it.
+fn uncommented(text: &str) -> &str {
+    let begins = |at: &usize| *at == 0 || matches!(text.as_bytes()[at - 1], b' ' | b'\t');
+    let comment = text.match_indices('#').map(|(at, _)| at).find(begins);
+    text[..comment.unwrap_or(text.len())].trim_end()
 }
 
 impl<R: BufRead> Lines<R> {
@@ -61,6 +77,7 @@ impl<R: BufRead> Lines<R> {
             text: String::new(),
             number: 0,
             begun: false,
+            open: None,
         }
     }
 
@@ -75,6 +92,17 @@ impl<R: BufRead> Lines<R> {
             return Err(too_many("bytes of a line of a DAMF file", MAX_LINE));
         }
         self.number += 1;
+        if self.number == 1
+            && matches!(
+                *self.bytes,
+                [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..] | [_, 0, ..] | [0, ..]
+            )
+        {
+            return Err(unsupported(format!(
+                "the {} is not in UTF-8, which is read",
+                self.part
+            )));
+        }
         Ok(read > 0)
     }
 
@@ -123,50 +151,62 @@ impl<R: BufRead> Lines<R> {
         if rest.starts_with('\t') {
             return Ok(Some(Line::Bad(number, "a tab before the field")));
         }
-        let item = rest.starts_with("- ") || rest == "-";
+        let open = self.open.take();
+        let item = rest == "-" || rest.starts_with("- ") || rest.starts_with("-\t");
         if item {
-            let after = rest[1..].trim_start_matches(' ');
+            let after = rest[1..].trim_start_matches([' ', '\t']);
             column += rest.len() - after.len();
             rest = after;
-            if rest.is_empty() || rest.starts_with("- ") {
+            if rest.is_empty() || rest.starts_with('#') || rest.starts_with("- ") {
                 return refused("a list item without a field on its line");
             }
         }
-        let end = rest
-            .find(": ")
-            .or_else(|| rest.strip_suffix(':').map(str::len));
-        let Some(end) = end else {
+        let Some(end) = key_end(rest) else {
             return if item {
                 refused("a list of values on lines of their own")
+            } else if open.is_some_and(|key| indent > key) {
+                refused("a value that goes on in another line than its key")
             } else {
                 Ok(Some(Line::Bad(number, "no field: it has no colon")))
             };
         };
         let key = rest[..end].trim_end();
-        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            return if key.starts_with(['"', '\'', '{', '[', '?', '&', '*', '!']) {
-                refused("a key that is not a plain word")
-            } else {
-                Ok(Some(Line::Bad(number, "a field name that is no word")))
-            };
+        if key.starts_with(['"', '\'', '{', '[', '?', '&', '*', '!']) {
+            return refused("a key that is not a plain word");
+        }
+        if key.is_empty()
+            || key.starts_with([']', '}', ',', '|', '>', '%', '@', '`'])
+            || key.contains(|c: char| c.is_control() || c == char::REPLACEMENT_CHARACTER)
+        {
+            return Ok(Some(Line::Bad(number, "a field name that is no word")));
         }
         let raw = rest[end + 1..].trim_start();
         let value = match raw.as_bytes().first() {
             Some(b'\'' | b'"') => match unquoted(raw) {
-                Some(value) => Cow::Owned(value),
-                None => return Ok(Some(Line::Bad(number, "a quoted value that does not end"))),
+                Ok(value) => Cow::Owned(value),
+                Err(Quoted::Open) => {
+                    return refused("a quoted value that does not end on its line");
+                }
+                Err(Quoted::Escape) => {
+                    return Ok(Some(Line::Bad(
+                        number,
+                        "an escape between its quotes that YAML does not have",
+                    )));
+                }
+                Err(Quoted::After) => {
+                    return Ok(Some(Line::Bad(number, "text after a quoted value")));
+                }
             },
             Some(b'&' | b'*' | b'!' | b'|' | b'>' | b'{' | b'%' | b'@' | b'`') => {
                 return refused("such a value");
             }
             _ => {
-                let plain = match raw.find(" #") {
-                    Some(at) => raw[..at].trim_end(),
-                    None if raw.starts_with('#') => "",
-                    None => raw,
-                };
+                let plain = uncommented(raw);
                 if plain.starts_with('[') && !plain.ends_with(']') {
                     return refused("a list that goes on in the next line");
+                }
+                if !plain.starts_with('[') {
+                    self.open = Some(column);
                 }
                 Cow::Borrowed(plain)
             }
@@ -182,45 +222,68 @@ impl<R: BufRead> Lines<R> {
     }
 }
 
-/// The value of `raw`, which begins with a quote; `None` where it does not
-/// end, or something but a comment is after it.
-fn unquoted(raw: &str) -> Option<String> {
-    let quote = raw.chars().next()?;
+/// Why a quoted value does not read.
+#[derive(Debug)]
+enum Quoted {
+    /// It does not end.
+    Open,
+    /// A `\` with what none is followed by.
+    Escape,
+    /// Something but a comment is after it.
+    After,
+}
+
+/// The value of `raw`, which begins with a quote.
+fn unquoted(raw: &str) -> Result<String, Quoted> {
+    let mut chars = raw.chars();
+    let quote = chars.next();
     let mut out = String::new();
-    let mut chars = raw.chars().skip(1).peekable();
     loop {
-        match chars.next()? {
-            c if c == quote => {
-                if quote == '\'' && chars.peek() == Some(&'\'') {
+        match chars.next().ok_or(Quoted::Open)? {
+            c if Some(c) == quote => {
+                let rest = chars.as_str();
+                if c == '\'' && rest.starts_with(c) {
                     chars.next();
-                    out.push('\'');
+                    out.push(c);
                     continue;
                 }
-                let rest: String = chars.collect();
-                let rest = rest.trim_start();
-                return (rest.is_empty() || rest.starts_with('#')).then_some(out);
+                // a comment has white space before it
+                return if !rest.starts_with('#') && uncommented(rest).trim_start().is_empty() {
+                    Ok(out)
+                } else {
+                    Err(Quoted::After)
+                };
             }
-            '\\' if quote == '"' => {
-                let digits = match chars.next()? {
+            '\\' if quote == Some('"') => {
+                let digits = match chars.next().ok_or(Quoted::Open)? {
                     'x' => 2,
                     'u' => 4,
                     'U' => 8,
-                    'n' => {
-                        out.push('\n');
+                    c => {
+                        // YAML 1.2.2 clause 5.7
+                        out.push(match c {
+                            '0' => '\0',
+                            'a' => '\x07',
+                            'b' => '\x08',
+                            't' | '\t' => '\t',
+                            'n' => '\n',
+                            'v' => '\x0B',
+                            'f' => '\x0C',
+                            'r' => '\r',
+                            'e' => '\x1B',
+                            ' ' | '"' | '/' | '\\' => c,
+                            'N' => '\u{85}',
+                            '_' => '\u{A0}',
+                            'L' => '\u{2028}',
+                            'P' => '\u{2029}',
+                            _ => return Err(Quoted::Escape),
+                        });
                         continue;
                     }
-                    't' => {
-                        out.push('\t');
-                        continue;
-                    }
-                    c @ ('"' | '\\' | '/' | ' ') => {
-                        out.push(c);
-                        continue;
-                    }
-                    _ => return None,
                 };
                 let code: String = chars.by_ref().take(digits).collect();
-                out.push(char::from_u32(u32::from_str_radix(&code, 16).ok()?)?);
+                let code = u32::from_str_radix(&code, 16).ok();
+                out.push(code.and_then(char::from_u32).ok_or(Quoted::Escape)?);
             }
             c => out.push(c),
         }
@@ -255,7 +318,8 @@ impl Under {
 #[derive(Debug, Default)]
 struct Listed {
     line: u64,
-    /// The name of a bed channel, `None` for an object.
+    object: bool,
+    /// The name of a bed channel.
     channel: Option<String>,
     id: Option<String>,
 }
@@ -264,13 +328,13 @@ struct Listed {
 #[derive(Debug)]
 pub(super) struct Header {
     /// The names of the other two files.
-    pub(super) metadata: String,
-    pub(super) audio: String,
+    pub(super) metadata: Option<String>,
+    pub(super) audio: Option<String>,
     fps: Option<(u64, String)>,
     beds: Vec<Vec<Listed>>,
     objects: Vec<Listed>,
     /// Lines that do not read.
-    bad: Vec<Finding>,
+    pub(super) bad: Held,
 }
 
 fn bad_line(part: &'static str, line: u64, why: &str) -> Finding {
@@ -294,12 +358,12 @@ impl Header {
             return Err(too_many("bytes of the header", MAX_HEADER));
         }
         let mut header = Self {
-            metadata: String::new(),
-            audio: String::new(),
+            metadata: None,
+            audio: None,
             fps: None,
             beds: Vec::new(),
             objects: Vec::new(),
-            bad: Vec::new(),
+            bad: Held::default(),
         };
         let mut presentations = 0;
         let mut elements = 0;
@@ -309,50 +373,71 @@ impl Header {
             let row = match line {
                 Line::Row(row) => row,
                 Line::Bad(line, why) => {
-                    header.bad.push(bad_line("atmos", line, why));
+                    header.bad.add(|| bad_line("atmos", line, why));
                     continue;
                 }
             };
             let path: Vec<_> = under.of(&row)?.iter().map(|(_, k)| k.as_str()).collect();
-            let value = || row.value.to_string();
+            let value = || Some(row.value.to_string());
+            let mut twice = false;
             match (path.as_slice(), row.key) {
                 (["presentations"], key) => {
                     presentations += u32::from(row.item);
                     match key {
-                        "metadata" => header.metadata = value(),
-                        "audio" => header.audio = value(),
-                        "fps" => header.fps = Some((row.line, value())),
+                        "metadata" => {
+                            twice = std::mem::replace(&mut header.metadata, value()).is_some();
+                        }
+                        "audio" => {
+                            twice = std::mem::replace(&mut header.audio, value()).is_some();
+                        }
+                        "fps" => {
+                            let fps = (row.line, row.value.to_string());
+                            twice = header.fps.replace(fps).is_some();
+                        }
                         _ => {}
                     }
+                    // a second presentation is told below
+                    twice &= presentations == 1;
                 }
-                (["presentations", "bedInstances"], "channels") => header.beds.push(Vec::new()),
-                (["presentations", "bedInstances", "channels"], key @ ("channel" | "ID"))
-                | (["presentations", "objects"], key @ "ID") => {
+                (["presentations", "bedInstances"], "channels") => {
+                    elements += 1;
+                    header.beds.push(Vec::new());
+                }
+                (
+                    ["presentations", "bedInstances", "channels"] | ["presentations", "objects"],
+                    key,
+                ) => {
                     let object = path.len() == 2;
                     let list = if object {
                         &mut header.objects
                     } else {
                         header.beds.last_mut().expect("under channels")
                     };
+                    // an item begins with any of its fields
                     if row.item {
                         elements += 1;
-                        if elements > MAX_ELEMENTS {
-                            return Err(too_many("elements of the header", MAX_ELEMENTS));
-                        }
                         list.push(Listed {
                             line: row.line,
-                            channel: (!object).then(String::new),
-                            id: None,
+                            object,
+                            ..Listed::default()
                         });
                     }
                     if let Some(listed) = list.last_mut() {
-                        match key {
-                            "channel" => listed.channel = Some(value()),
-                            _ => listed.id = Some(value()),
-                        }
+                        twice = match key {
+                            "channel" => std::mem::replace(&mut listed.channel, value()).is_some(),
+                            "ID" => std::mem::replace(&mut listed.id, value()).is_some(),
+                            _ => false,
+                        };
                     }
                 }
                 _ => {}
+            }
+            if elements > MAX_ELEMENTS {
+                return Err(too_many("elements of the header", MAX_ELEMENTS));
+            }
+            if twice {
+                let why = format!("a second {}", row.key);
+                header.bad.add(|| bad_line("atmos", row.line, &why));
             }
         }
         if presentations == 0 {
@@ -389,6 +474,8 @@ impl Value {
         match list.and_then(|t| t.split(',').map(|n| number(n.trim())).collect()) {
             Some(list) => Self::List(list),
             None => Self::Word(match text {
+                // YAML writes the number so, and the Dolby tools the word
+                "-.inf" | "-.Inf" | "-.INF" => "-inf".into(),
                 "True" | "TRUE" => "true".into(),
                 "False" | "FALSE" => "false".into(),
                 _ => text.into(),
@@ -437,6 +524,8 @@ type Fields = Vec<(Cow<'static, str>, Value)>;
 struct Event {
     line: u64,
     id: Option<String>,
+    /// The ID is its own, and not that of the event before it.
+    named: bool,
     sample: Option<String>,
     fields: Fields,
     /// A field given twice in the event itself, and its other value.
@@ -548,7 +637,11 @@ fn events(
             }
         };
         match under.of(&row)? {
-            [] if row.key == "sampleRate" => rate = Some((row.line, row.value.to_string())),
+            [] if row.key == "sampleRate" => {
+                if rate.replace((row.line, row.value.to_string())).is_some() {
+                    bad(bad_line("metadata", row.line, "a second sampleRate"));
+                }
+            }
             [(_, list)] if list == "events" => {
                 if row.item {
                     // the Conversion Tool names an element once for the events
@@ -572,8 +665,23 @@ fn events(
                     continue;
                 };
                 match row.key {
-                    "ID" => event.id = Some(row.value.to_string()),
-                    "samplePos" => event.sample = Some(row.value.to_string()),
+                    key @ ("ID" | "samplePos") => {
+                        let (held, given) = if key == "ID" {
+                            let given = std::mem::replace(&mut event.named, true);
+                            (&mut event.id, given)
+                        } else {
+                            let given = event.sample.is_some();
+                            (&mut event.sample, given)
+                        };
+                        let old = held.replace(row.value.to_string());
+                        if let Some(old) = old.filter(|old| given && *old != row.value) {
+                            let (old, new) = (Value::of(&old), Value::of(&row.value));
+                            event.twice = event
+                                .twice
+                                .take()
+                                .or_else(|| Some((Cow::Owned(key.to_owned()), old, new)));
+                        }
+                    }
                     key => {
                         if event.fields.len() == MAX_FIELDS {
                             return Err(too_many("fields of an event", MAX_FIELDS));
@@ -611,6 +719,11 @@ struct Element {
     placed: Option<u64>,
     /// The events of an object that change `active`, in the order of the file.
     switches: Vec<Switch>,
+    /// The latest sample of an event with `active`.
+    switched: Option<u64>,
+    /// One of them stands after a later one: which of them change anything is
+    /// known with all of them, and those are kept as the file is read again.
+    shuffled: bool,
 }
 
 /// An event that says whether an object is active.
@@ -619,14 +732,6 @@ struct Switch {
     sample: u64,
     line: u64,
     inactive: bool,
-}
-
-/// The events past the end of the audio. They are that only where metadata
-/// and audio have one rate, which is known once the metadata has been read.
-#[derive(Debug, Default)]
-struct Beyond {
-    listed: Vec<Finding>,
-    count: u64,
 }
 
 fn earlier(held: &mut Option<u64>, sample: u64) {
@@ -660,7 +765,7 @@ pub(super) fn check_set(
             "audio",
             format!(
                 "there is no {}: the columns and the end of the audio were not checked, and the Dolby tools do not open the set",
-                quoted(&header.audio)
+                quoted(header.audio.as_deref().unwrap_or_default())
             ),
         )),
     }
@@ -669,7 +774,9 @@ pub(super) fn check_set(
         return Err(too_many("bytes of the metadata", MAX_METADATA));
     }
     let mut late = Late::default();
-    let mut beyond = Beyond::default();
+    // the events past the end of the audio, which are that only where metadata
+    // and audio have one rate: it is known once the metadata has been read
+    let mut beyond = Held::default();
     let rate = {
         let report = RefCell::new(&mut report);
         events(
@@ -684,7 +791,15 @@ pub(super) fn check_set(
     check_rate(rate, &mut report, beyond);
     if !late.keys.is_empty() {
         metadata.rewind().map_err(reading("metadata"))?;
-        events(&mut metadata, |_| {}, |event| late.take(event, &mut report))?;
+        for element in elements.values_mut().filter(|e| e.shuffled) {
+            element.switches.clear();
+        }
+        late.switches = 0;
+        events(
+            &mut metadata,
+            |_| {},
+            |event| late.take(event, &mut elements, &mut report),
+        )?;
     }
     for (id, element) in elements.iter().filter(|(_, e)| e.object) {
         let at = |rule, message: &str| {
@@ -794,9 +909,7 @@ fn check_inactive(
 
 /// The findings of the header, and its elements by id.
 fn check_header(header: Header, report: &mut Report) -> BTreeMap<u32, Element> {
-    for finding in header.bad {
-        report.add(finding);
-    }
+    report.add_held(Rule::Syntax, header.bad);
     match &header.fps {
         Some((line, fps)) => {
             report.fps = Some(fps.clone());
@@ -855,8 +968,7 @@ fn check_header(header: Header, report: &mut Report) -> BTreeMap<u32, Element> {
             report.bed.push(name.to_owned());
         }
     }
-    let listed = header.beds.iter().flatten().map(|l| (l, false));
-    for (listed, object) in listed.chain(header.objects.iter().map(|l| (l, true))) {
+    for listed in header.beds.iter().flatten().chain(&header.objects) {
         columns += 1;
         let id = listed.id.as_deref().unwrap_or_default();
         let Ok(id) = id.parse::<u32>() else {
@@ -872,7 +984,7 @@ fn check_header(header: Header, report: &mut Report) -> BTreeMap<u32, Element> {
         };
         let element = Element {
             line: listed.line,
-            object,
+            object: listed.object,
             column: columns as usize - 1,
             ..Element::default()
         };
@@ -939,7 +1051,7 @@ pub(super) fn check_bed(channels: &[Option<BedChannel>], report: &mut Report, pa
 
 /// Holds the rate of the metadata to that of the audio, and adds the events
 /// past the end, which are so only on one clock.
-fn check_rate(rate: Option<(u64, String)>, report: &mut Report, beyond: Beyond) {
+fn check_rate(rate: Option<(u64, String)>, report: &mut Report, beyond: Held) {
     let said = rate
         .as_ref()
         .and_then(|(_, r)| number(r))
@@ -972,7 +1084,7 @@ fn check_rate(rate: Option<(u64, String)>, report: &mut Report, beyond: Beyond) 
             )
             .line(*line),
         ),
-        Some(_) => report.add_held(Rule::BeyondEnd, beyond.listed, beyond.count),
+        Some(_) => report.add_held(Rule::BeyondEnd, beyond),
         None => report.sample_rate = Some(said),
     }
 }
@@ -1005,6 +1117,8 @@ fn conflict(
 struct Late {
     /// The element and the sample of each, and the fields given there.
     keys: BTreeMap<(u32, u64), Fields>,
+    /// The latest sample so far of each of these elements, as the file is read
+    /// again.
     latest: BTreeMap<u32, u64>,
     /// The bytes of the fields here, and of those held of the elements.
     here: usize,
@@ -1014,16 +1128,42 @@ struct Late {
 }
 
 impl Late {
-    fn take(&mut self, event: Event, report: &mut Report) -> Result<(), CheckError> {
+    /// Keeps an event that says whether an object is active.
+    fn switch(&mut self, element: &mut Element, switch: Switch) -> Result<(), CheckError> {
+        self.switches += 1;
+        if self.switches > MAX_KEPT {
+            return Err(too_many(
+                "events that change active (sort the events by samplePos)",
+                MAX_KEPT,
+            ));
+        }
+        element.switches.push(switch);
+        Ok(())
+    }
+
+    fn take(
+        &mut self,
+        event: Event,
+        elements: &mut BTreeMap<u32, Element>,
+        report: &mut Report,
+    ) -> Result<(), CheckError> {
         let (Some(id), Some(sample)) = (
             event.id.as_deref().and_then(|id| id.parse().ok()),
-            event.sample.as_deref().and_then(|s| s.parse().ok()),
+            event.sample.as_deref().and_then(|s| s.parse::<u64>().ok()),
         ) else {
             return Ok(());
         };
-        let latest = self.latest.entry(id).or_insert(sample);
+        // of the others there is nothing to keep, and no end to their ids
+        let Some(latest) = self.latest.get_mut(&id) else {
+            return Ok(());
+        };
         let late = sample < *latest;
         *latest = sample.max(*latest);
+        if let Some(element) = elements.get_mut(&id).filter(|e| e.shuffled)
+            && let Some(switch) = event.switch(sample)
+        {
+            self.switch(element, switch)?;
+        }
         let Some(held) = self.keys.get_mut(&(id, sample)) else {
             return Ok(());
         };
@@ -1036,13 +1176,25 @@ impl Late {
     }
 }
 
+impl Event {
+    /// What it says of `active`, if anything.
+    fn switch(&self, sample: u64) -> Option<Switch> {
+        let (_, value) = self.fields.iter().find(|(k, _)| k == "active")?;
+        Some(Switch {
+            sample,
+            line: self.line,
+            inactive: *value == Value::Word("false".into()),
+        })
+    }
+}
+
 /// Takes one event of the metadata, in the order of the file.
 fn take_event(
     event: Event,
     elements: &mut BTreeMap<u32, Element>,
     report: &mut Report,
     late: &mut Late,
-    beyond: &mut Beyond,
+    beyond: &mut Held,
 ) -> Result<(), CheckError> {
     report.events += 1;
     let line = event.line;
@@ -1050,7 +1202,7 @@ fn take_event(
         Finding::new(
             Rule::Value,
             "metadata",
-            format!("{field} is {}, which it does not take", quoted(value)),
+            format!("{field} is {value}, which it does not take"),
         )
         .line(line)
     };
@@ -1059,7 +1211,7 @@ fn take_event(
     };
     let id = event.id.as_deref();
     let Some(id) = id.and_then(|id| id.parse::<u32>().ok()) else {
-        report.add(id.map_or_else(|| missing("ID"), |id| bad("ID", id)));
+        report.add(id.map_or_else(|| missing("ID"), |id| bad("ID", &quoted(id))));
         return Ok(());
     };
     let Some(element) = elements.get_mut(&id) else {
@@ -1078,7 +1230,7 @@ fn take_event(
     let Some(sample) = sample.and_then(|s| s.parse::<u64>().ok()) else {
         report.add(
             sample
-                .map_or_else(|| missing("samplePos"), |s| bad("samplePos", s))
+                .map_or_else(|| missing("samplePos"), |s| bad("samplePos", &quoted(s)))
                 .element(id),
         );
         return Ok(());
@@ -1089,38 +1241,30 @@ fn take_event(
     if let Some(end) = report.frames
         && sample >= end
     {
-        beyond.count += 1;
-        if beyond.listed.len() < MAX_LISTED {
-            beyond.listed.push(
-                Finding::new(
-                    Rule::BeyondEnd,
-                    "metadata",
-                    format!("the audio ends at sample {end}: the event never happens"),
-                )
-                .line(line)
-                .element(id)
-                .sample(sample),
-            );
+        beyond.add(|| {
+            Finding::new(
+                Rule::BeyondEnd,
+                "metadata",
+                format!("the audio ends at sample {end}: the event never happens"),
+            )
+            .line(line)
+            .element(id)
+            .sample(sample)
+        });
+    }
+    if let Some(switch) = event.switch(sample).filter(|_| element.object) {
+        if element.switched.is_some_and(|latest| sample < latest) {
+            element.shuffled = true;
+        } else {
+            element.switched = Some(sample);
+        }
+        // told again: in order it changes nothing
+        let before = element.switches.last().is_some_and(|s| s.inactive);
+        if !element.shuffled && switch.inactive != before {
+            late.switch(element, switch)?;
         }
     }
-    let field = |name: &str| event.fields.iter().find(|(k, _)| k == name);
-    if let Some((_, value)) = field("active").filter(|_| element.object) {
-        let inactive = *value == Value::Word("false".into());
-        let last = element.switches.last();
-        // told again, unless it stands before the one it repeats
-        if last.map_or(inactive, |s| s.inactive != inactive || s.sample > sample) {
-            late.switches += 1;
-            if late.switches > MAX_KEPT {
-                return Err(too_many("events that change active", MAX_KEPT));
-            }
-            element.switches.push(Switch {
-                sample,
-                line,
-                inactive,
-            });
-        }
-    }
-    if field("pos").is_some() {
+    if event.fields.iter().any(|(k, _)| k == "pos") {
         earlier(&mut element.placed, sample);
     }
     earlier(&mut element.first, sample);
@@ -1140,6 +1284,7 @@ fn take_event(
                 .sample(sample),
             );
             late.keys.entry((id, sample)).or_default();
+            late.latest.entry(id).or_default();
             if late.keys.len() > MAX_KEPT {
                 return Err(too_many(
                     "events that stand after a later one (sort the events by samplePos)",
@@ -1159,4 +1304,30 @@ fn take_event(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Event, Late, Report};
+    use crate::inspect::Format;
+    use std::collections::BTreeMap;
+
+    /// The second reading of a file keeps nothing of the ids it is not for,
+    /// of which a file can have as many as it has events.
+    #[test]
+    fn an_id_without_a_late_event_is_not_kept() {
+        let mut late = Late::default();
+        late.keys.insert((10, 5), Vec::new());
+        late.latest.insert(10, 0);
+        let mut report = Report::new(Format::Damf);
+        for id in 0..1000 {
+            let event = Event {
+                id: Some(id.to_string()),
+                sample: Some("5".into()),
+                ..Event::default()
+            };
+            late.take(event, &mut BTreeMap::new(), &mut report).unwrap();
+        }
+        assert_eq!((late.latest.len(), late.keys.len()), (1, 1));
+    }
 }
