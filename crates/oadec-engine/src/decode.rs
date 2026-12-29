@@ -2901,6 +2901,49 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A decode that cannot go on says where what it wrote is with its error,
+    /// and not on standard error: a caller of the library has no other way to
+    /// know.
+    #[test]
+    fn r19_a_decode_that_cannot_go_on_hands_over_where_its_output_is() {
+        let dir = std::env::temp_dir().join(format!("oadec-run-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut stream =
+            include_bytes!("../../oadec-cli/tests/fixtures/truehd-51-88k.thd").to_vec();
+        let middle = stream.len() / 2;
+        for b in &mut stream[middle..middle + 40] {
+            *b ^= 0x5A;
+        }
+        let source = Source::memory("damaged", stream);
+        for threads in [1, 2] {
+            let opts = Options {
+                presentation: None,
+                format: Format::Wav,
+                order: Order::Interchange,
+                keep_duplicates: false,
+                start: None,
+                on_error: OnError::Stop,
+                on_burst: OnBurst::Mute,
+                fill_missing: false,
+                sample_format: None,
+                split_mono: false,
+                bext: false,
+                threads,
+            };
+            let out = dir.join(format!("a{threads}.wav"));
+            let e = run(&source, &out, &opts, &mut io::sink()).unwrap_err();
+            let partial = dir.join(format!("a{threads}.partial.wav"));
+            assert!(partial.metadata().unwrap().len() > 1000, "{threads}");
+            let line = format!(
+                "warning: the output is partial (the decode could not go on): {}",
+                partial.display()
+            );
+            assert_eq!(crate::output::not_taken_back(&e), [line], "{threads}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The `bext` chunk holds EBU Tech 3285's fields at their offsets:
     /// the originator, the time reference split into its low and high
     /// halves, and version 1; every other byte is zero.

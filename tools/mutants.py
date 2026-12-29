@@ -7624,9 +7624,9 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # end of round 12, package 4
     # round 12, package 5, item 1: a file a failed write could not take back
     # is handed over with the error and said by the command before its line
-    # (decision K8). Killers: the r12_p5 tests of the engine, the CLI's
-    # cli_taken_back, behind::tests (which run on Windows, where a file held
-    # open cannot be removed).
+    # (decision K8). Killers: the r12_p5 and r19 tests of the engine, the CLI's
+    # cli_taken_back, behind::tests (those of a file that cannot be removed run
+    # on Windows alone).
     ('r12-p5-uyari-no-line-carried',
      'crates/oadec-engine/src/output.rs',
      '    if lines.is_empty() {\n        return error;\n    }\n    // only a carrier on top',
@@ -7661,8 +7661,8 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      '                Err(_) => Vec::new(),\n            },\n            None'),
     ('r12-p5-uyari-a-discarded-render-keeps-its-lines',
      'crates/oadec-engine/src/damf.rs',
-     '            Err(e) => crate::output::not_taken_back(&e),\n',
-     '            Err(_) => Vec::new(),\n'),
+     'Some(Writer::Render(w)) => w.discard(),',
+     'Some(Writer::Render(w)) => {\n                let _ = w.discard();\n                Vec::new()\n            }'),
     ('r12-p5-uyari-a-sink-closed-hands-over-nothing',
      'crates/oadec-engine/src/damf.rs',
      'DamfError::NotTakenBack { error, lines } => {\n                        crate::output::carrying(error.into(), lines)\n                    }\n                    e => e.into(),\n                })?;\n                Ok(SinkSummary {',
@@ -12728,11 +12728,6 @@ EXPECTED_SURVIVORS: dict[str, str] = {
         'the file opens with the first frame of the programme (round 14), and a '
         'programme that is not there has none, so there is no file to take '
         'back: the call is defensive',
-    'r12-p5-uyari-a-discarded-render-keeps-its-lines':
-        'a render takes itself back (round 14) and returns before this close; '
-        'the DAMF and ADM writers it still closes never take a file back as '
-        'they finish, so their error carries no line, and every file of the '
-        'set is said by the removal after it',
     'r19-p1-a-programme-not-decoded-further-is-whole':
         'what a member cannot decode is concealed, and no stream is known that '
         'fails one member alone once it has samples: the call is defensive. '

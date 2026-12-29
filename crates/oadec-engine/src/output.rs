@@ -3072,6 +3072,67 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A `PcmFile` dropped says on standard error what nobody took from it:
+    /// where the samples it held are, and a new file that could not be
+    /// removed, which only Windows refuses for being open. The test runs
+    /// itself in a process of its own to read what it says there.
+    #[test]
+    fn r19_a_file_dropped_says_what_nobody_was_told() {
+        const CHILD: &str = "OADEC_R19_DROPPED";
+        let open = |path: &Path| {
+            let mut file = PcmFile::create_as(path, PcmForm::of(Container::Wav)).unwrap();
+            file.begin(spec(1, 0x4, WavSample::Int24)).unwrap();
+            file.write(&[1, 2, 3]).unwrap();
+            file
+        };
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let dir = PathBuf::from(dir);
+            drop(open(&dir.join("open.wav")));
+            #[cfg(windows)]
+            {
+                let mut file = open(&dir.join("stays").join("o.wav"));
+                let new = std::fs::read_dir(dir.join("stays")).unwrap().next();
+                let _hold = held(&new.unwrap().unwrap().path());
+                file.nothing();
+                drop(file);
+            }
+            return;
+        }
+        let dir = temp("dropped");
+        std::fs::create_dir(dir.join("stays")).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "output::tests::r19_a_file_dropped_says_what_nobody_was_told",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
+        let partial = dir.join("open.partial.wav");
+        assert!(partial.exists());
+        let kept = format!(
+            "warning: the output is partial (the decode could not go on): {}",
+            partial.display()
+        );
+        let stays: Vec<PathBuf> = std::fs::read_dir(dir.join("stays"))
+            .unwrap()
+            .map(|new| new.unwrap().path())
+            .collect();
+        assert_eq!(stays.len(), usize::from(cfg!(windows)));
+        #[cfg(windows)]
+        let stays = stays.iter().map(|new| not_taken_back_line(new));
+        #[cfg(not(windows))]
+        let stays = std::iter::empty();
+        for line in stays.chain([kept]) {
+            assert_eq!(said.matches(&line).count(), 1, "{line}\n{said}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Of outputs that end together, one that cannot be closed takes back
     /// the others: none is left to be kept as partial.
     #[test]

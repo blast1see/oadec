@@ -15,7 +15,7 @@ use oadec_engine::api::{self, ObjectOptions, Source, VerifyOptions, verify};
 use oadec_engine::eac3_objects::DECODER_DELAY;
 use oadec_synth::oamd::{
     BasicInfo, BlockTiming, Coords, ElementBody, ElementMd, InfoBlock, ObjectElement, Payload,
-    Position, Program, Ramp, RenderInfo, SampleOffset, Timing,
+    Position, Program, Ramp, RenderInfo, SampleOffset, Timing, TrimElement,
 };
 use support::carrier;
 
@@ -185,6 +185,34 @@ fn a_payload_of_another_programme_ends_the_output() {
         );
         says("mid-stream configuration change (the object programme); the output ends there");
         assert_eq!(set.samples(), [0, FRAME, 2 * FRAME]);
+    }
+    assert_eq!(full.metadata, only.metadata);
+}
+
+/// A payload without an object element gives the timeline nothing: it is
+/// counted as a problem and named, the frame and why, and the output goes on.
+#[test]
+fn a_payload_the_timeline_refuses_is_the_first_problem_said() {
+    let bytes = stream(|g| {
+        let mut p = payload(10 + g as u8, 0);
+        if g == 3 {
+            p.elements = vec![ElementMd::new(ElementBody::Trim(TrimElement {
+                warp_mode: 1,
+                reserved: 0,
+                global_trim_mode: 0,
+                configs: Vec::new(),
+                disable_per_object: None,
+            }))];
+        }
+        p
+    });
+    let [full, only] = [false, true].map(|only| damf(&format!("refused-{only}"), &bytes, only));
+    for set in [&full, &only] {
+        let says = |text: &str| assert!(set.said.contains(text), "{}", set.said);
+        says("1 metadata payload errors");
+        says("first problem: frame 3: OAMD payload: payload without an object element");
+        assert!(!set.partial, "{}", set.said);
+        assert_eq!(set.samples(), [0, 1, 2, 4, 5].map(|g| g * FRAME));
     }
     assert_eq!(full.metadata, only.metadata);
 }

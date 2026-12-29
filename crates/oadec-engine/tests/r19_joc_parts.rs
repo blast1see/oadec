@@ -49,6 +49,8 @@ enum Part {
     /// Its JOC payload has other matrices, and bytes its syntax does not
     /// account for.
     WrongSize,
+    /// As [`WrongSize`], of another downmix configuration.
+    WrongConfig,
     /// Its JOC payload is as the scene has it, and bytes of a container that
     /// does not open follow the one that does.
     Broken,
@@ -96,7 +98,7 @@ enum Part {
 use Part::{
     Back, Bare, Broken, Config, Damaged, Fewer, Flat, Front, Gone, Loud, Missing, Off, Placeless,
     Quiet, Reserved, Shut, Spread, Twice, Undeclared, Unsaid, Untrimmed, Unwarped, Whole,
-    WrongSize,
+    WrongConfig, WrongSize,
 };
 
 /// The matrices of `objects` objects, far louder than those of the scene.
@@ -273,9 +275,10 @@ fn stream(parts: &[Part]) -> Vec<u8> {
                 let still = oamd[0].as_deref().unwrap();
                 made(&[(PAYLOAD_ID_OAMD, still), (PAYLOAD_ID_JOC, &joc)], &[])
             }
-            WrongSize => {
+            WrongSize | WrongConfig => {
                 // with a count that is not the next either
-                let mut joc = matrices(3, 15, 500);
+                let dmx_config = if part == WrongSize { 3 } else { 0 };
+                let mut joc = matrices(dmx_config, 15, 500);
                 joc.extend([0; 3]);
                 made(&[whole[0], (PAYLOAD_ID_JOC, &joc)], &[])
             }
@@ -589,6 +592,10 @@ fn a_payload_that_is_not_as_long_as_it_says_is_not_used() {
     };
     assert!(objects(&wrong) == objects(&missing));
     tells(&with(WrongSize, [10]), &[("joc.size_mismatch", 1)]);
+    // nor does the output or `verify` take another layout from it
+    let other = damf("size-other", &stream(&with(WrongConfig, [10])));
+    assert!(other.rows == held.rows && !other.partial, "{}", other.said);
+    tells(&with(WrongConfig, [10]), &[("joc.size_mismatch", 1)]);
 }
 
 #[test]

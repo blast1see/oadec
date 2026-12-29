@@ -270,10 +270,13 @@ fn assert_render_close_rollback(tag: &str, split: bool) {
     if split {
         args.push("--split-mono");
     }
-    refused(&oadec(&args), "not a finite number");
-    assert!(!output.exists());
-    assert!(!dir.join("out.L.wav").exists());
-    assert!(!dir.join("out.R.wav").exists());
+    let before = std::fs::read_dir(&dir).unwrap().count();
+    let got = oadec(&args);
+    refused(&got, "not a finite number");
+    // under no name, a partial one neither: the samples there are no render
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
+    let said = String::from_utf8_lossy(&got.stderr);
+    assert!(!said.contains("partial"), "{said}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
