@@ -314,13 +314,14 @@ fn digest(groups: &[ProgramFrame]) -> u64 {
     h.0
 }
 
-/// The stats' `Debug` text as it read before `layout_follows` and
-/// `undecoded_crc_failures` existed: the pinned digests were recorded then.
+/// The stats' `Debug` text as it read before `layout_follows`,
+/// `leading_silence_dropped` and `undecoded_crc_failures` existed: the pinned digests were recorded then.
 /// Each field is taken out only when it counted nothing, as it must have for
 /// every pinned decode, so a pass that counted there would not match.
 fn pinned_stats_text(stats: &ProgramStats) -> String {
     format!("{stats:?}")
         .replacen(", layout_follows: 0,", ",", 1)
+        .replacen(", leading_silence_dropped: 0,", ",", 1)
         .replacen(", undecoded_crc_failures: {},", ",", 1)
 }
 
@@ -1107,4 +1108,215 @@ fn r18_p1_the_checksum_of_a_dependent_frame_is_counted_once() {
         |map: &std::collections::BTreeMap<_, u64>| map.values().copied().collect::<Vec<_>>();
     assert_eq!(counts(&dec.stats().decode_errors), [2]);
     assert_eq!(counts(&dec.stats().undecoded_crc_failures), [1]);
+}
+
+/// `frame` of a dependent substream with its channel map set to `map` and
+/// its CRC put right: the same audio, said to be other channels.
+fn mapped(frame: &[u8], map: u16) -> Vec<u8> {
+    // the map follows compre, compr where there is one, and chanmape
+    let bit = |at: usize| frame[at / 8] >> (7 - at % 8) & 1;
+    let at = if bit(50) == 1 { 60 } else { 52 };
+    assert_eq!(bit(at - 1), 1, "a frame with a channel map");
+    let mut out = frame.to_vec();
+    for k in 0..16 {
+        let (byte, shift) = ((at + k) / 8, 7 - (at + k) % 8);
+        out[byte] = out[byte] & !(1 << shift) | ((map >> (15 - k) & 1) as u8) << shift;
+    }
+    repair::fix_crcs(&mut out).expect("a whole syncframe");
+    out
+}
+
+/// Forty groups of twelve channels: the core of the 7.1 fixture, its
+/// dependent frame (Ls, Rs, Lrs, Rrs), and the same frame as Vhl, Vhr, Lts and
+/// Rts. In the groups `swapped` the second comes before the first.
+fn twelve_channels(swapped: std::ops::Range<usize>) -> Vec<Vec<u8>> {
+    let groups = tones().into_iter().enumerate();
+    groups
+        .flat_map(|(n, group)| {
+            let mut dependents = [group[1].clone(), mapped(&group[1], 0x0014)];
+            if swapped.contains(&n) {
+                dependents.reverse();
+            }
+            let [first, second] = dependents;
+            [
+                group[0].clone(),
+                renumbered(&first, 0),
+                renumbered(&second, 1),
+            ]
+        })
+        .collect()
+}
+
+/// A programme whose dependent substreams change places has the same channels
+/// as before, and is the same programme: every channel goes on where it was,
+/// with its own samples, and nothing is a change of layout.
+#[test]
+fn r20_p8_channels_in_another_order_are_the_same_programme() {
+    use ChannelLoc::{Lts, Rts, Vhl, Vhr};
+    // the dither of a substream goes on in the one that takes its number
+    let opts = Options {
+        dither: false,
+        ..Options::default()
+    };
+    let t = tones();
+    let core = decode_alone_with(opts, t.iter().map(|g| &g[0]));
+    let rear = decode_alone_with(opts, t.iter().map(|g| &g[1]));
+    let channels = [&SEVEN_ONE[..], &[Vhl, Vhr, Lts, Rts]].concat();
+    for config in [None, choose(None), follow(None)] {
+        for swapped in [0..0, 20..40, 10..30] {
+            let what = format!("{config:?}, {swapped:?}");
+            let r = run_with(opts, &twelve_channels(swapped.clone()), config);
+            assert_eq!((r.end, r.groups.len()), (Ok(()), 40), "{what}");
+            assert!(r.stats.is_clean(), "{what}: {:?}", r.stats);
+            assert_eq!(r.stats.layout_follows, 0, "{what}");
+            for (n, g) in r.groups.iter().enumerate() {
+                assert_eq!(g.layout.channels, channels, "{what}: group {n}");
+                assert!(!g.layout_changed, "{what}: group {n}");
+                if n > 0 && [swapped.start, swapped.end].contains(&n) {
+                    // the overlap of the one that had the number before
+                    continue;
+                }
+                let (core, rear) = (&core[n], &rear[n]);
+                let want = [
+                    &core[0], &core[1], &core[2], &rear[0], &rear[1], &core[5], &rear[2], &rear[3],
+                    &rear[0], &rear[1], &rear[2], &rear[3],
+                ];
+                for (ch, want) in want.into_iter().enumerate() {
+                    let name = channels[ch].name();
+                    assert!(g.channel(ch) == want, "{what}: group {n}, {name}");
+                }
+            }
+        }
+    }
+}
+
+/// A frame of `bytes` bytes that begins as `like` does and fails its
+/// checksum, of programme `id`.
+fn short(like: &[u8], id: u8, bytes: usize) -> Vec<u8> {
+    let mut frame = vec![0; bytes];
+    frame[..6].copy_from_slice(&like[..6]);
+    let words = bytes / 2 - 1;
+    frame[2] = id << 3 | (words >> 8) as u8;
+    frame[3] = words as u8;
+    let h = header(&frame);
+    assert_eq!((h.frame_bytes, h.samples()), (bytes, 1536));
+    assert!(!oadec_eac3::frame::crc_ok(&frame, &h));
+    frame
+}
+
+/// The samples of a pass with the silence before them, and that silence
+/// alone, which frames that were concealed one by one are part of.
+fn with_the_lead(r: &Run) -> (u64, u64) {
+    let all = |g: &ProgramFrame| g.leading_silence + g.samples() as u64;
+    let lead = r.groups.iter().take_while(|g| g.core().crc_concealed);
+    let lead: u64 = lead.map(all).sum();
+    let first = r.groups.iter().find(|g| !g.core().crc_concealed);
+    let rest = first.map_or(0, |g| g.leading_silence);
+    (r.groups.iter().map(all).sum(), lead + rest)
+}
+
+/// Damaged frames before the first sound one are silence for no longer than
+/// their bytes last at 32 kbit/s, however long they say they are and whether
+/// or not they are more than the decoder looks ahead over; what is left out
+/// is counted and said.
+#[test]
+fn r20_p8_the_silence_at_the_beginning_is_held_to_the_bytes_there() {
+    for (name, eighths) in [
+        ("eac3-20-48000.ec3", 96_000),
+        ("eac3-20-44100.ec3", 88_200),
+        ("eac3-20-32000.ec3", 64_000),
+        ("authored-scene.ec3", 96_000),
+    ] {
+        let sound = &flatten(&fixture_groups(name))[..3];
+        for (count, bytes) in [(1, 8), (62, 8), (63, 8), (1000, 8), (62, 126), (200, 126)] {
+            let what = format!("{name}, {count} of {bytes} bytes");
+            let mut frames = vec![short(&sound[0], 0, bytes); count];
+            frames.extend_from_slice(sound);
+            let asked = count as u64 * 1536;
+            // so many samples a thousand frames of eight bytes
+            let most = (count * bytes) as u64 * eighths / 8000;
+            for config in [None, follow(None), choose(Some(0))] {
+                let r = run(&frames, config);
+                assert_eq!(r.end, Ok(()), "{what}");
+                let given = asked.min(most);
+                assert_eq!(with_the_lead(&r), (given + 3 * 1536, given), "{what}");
+                assert_eq!(r.stats.leading_silence_dropped, asked - given, "{what}");
+                let said = r.stats.first_error.as_deref().unwrap_or_default();
+                assert_eq!(said.contains("too few"), given < asked, "{what}: {said}");
+                assert_eq!(r.stats.is_clean(), given == asked, "{what}");
+            }
+        }
+    }
+}
+
+/// A stream of 32 kbit/s and up has room for all its damaged frames, in the
+/// lookahead and behind it, and so has a short frame among whole ones.
+#[test]
+fn r20_p8_a_damaged_beginning_keeps_its_time() {
+    let scene = flatten(&scene());
+    let low = short(&scene[0], 0, 128);
+    let whole = failing_its_crc(&scene[0]);
+    let shortest = short(&scene[0], 0, 8);
+    for count in [1, 10, 62, 63, 200] {
+        for (kind, mut frames) in [
+            ("32 kbit/s", vec![low.clone(); count]),
+            ("whole", vec![whole.clone(); count]),
+            (
+                "a short one first",
+                [vec![shortest.clone()], vec![whole.clone(); count]].concat(),
+            ),
+            (
+                "a short one last",
+                [vec![whole.clone(); count], vec![shortest.clone()]].concat(),
+            ),
+        ] {
+            let lead = frames.len() as u64 * 1536;
+            frames.extend_from_slice(&scene[..3]);
+            let r = run(&frames, None);
+            let what = format!("{count} {kind}");
+            assert_eq!(with_the_lead(&r), (lead + 3 * 1536, lead), "{what}");
+            assert!(r.stats.is_clean(), "{what}: {:?}", r.stats);
+        }
+    }
+}
+
+/// What the bytes of another programme would last gives a programme no room,
+/// and what comes behind its first sound frame is not of its beginning.
+#[test]
+fn r20_p8_the_beginning_of_a_programme_is_its_own() {
+    let scene = flatten(&scene());
+    let shortest = short(&scene[0], 0, 8);
+    let other = failing_its_crc(&renumbered(&scene[0], 1));
+    for count in [40, 1000] {
+        let mut frames: Vec<_> = (0..count)
+            .flat_map(|_| [shortest.clone(), other.clone()])
+            .collect();
+        frames.extend_from_slice(&scene[..3]);
+        for config in [None, choose(Some(0))] {
+            let r = run(&frames, config);
+            let given = count * 96;
+            assert_eq!(with_the_lead(&r).1, given, "{count}");
+            assert_eq!(r.stats.leading_silence_dropped, count * 1440, "{count}");
+        }
+        let r = run(&frames, choose(Some(1)));
+        assert_eq!(r.stats.leading_silence_dropped, 0, "{count}");
+    }
+    let mut frames = vec![scene[0].clone()];
+    frames.extend(vec![shortest; 10]);
+    frames.extend_from_slice(&scene[1..3]);
+    let r = run(&frames, None);
+    assert_eq!(with_the_lead(&r), (13 * 1536, 0));
+    assert_eq!(r.stats.leading_silence_dropped, 0);
+    // nor where the layout is not known yet, of a sound core whose dependent
+    // frame is damaged
+    let tones = tones();
+    let mut frames = Vec::new();
+    for group in &tones[..2] {
+        frames.extend([group[0].clone(), failing_its_crc(&group[1])]);
+    }
+    frames.extend(vec![short(&tones[0][0], 0, 8); 10]);
+    frames.extend(flatten(&tones[2..5]));
+    let r = run(&frames, None);
+    assert_eq!(with_the_lead(&r).0, 15 * 1536);
+    assert_eq!(r.stats.leading_silence_dropped, 0);
 }

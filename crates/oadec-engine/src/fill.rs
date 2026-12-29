@@ -148,8 +148,9 @@ struct Place {
     sound: bool,
     /// Its channels are not those of the programme.
     changed: bool,
-    /// What is the same all through one programme.
-    programme: (Option<JocHeader>, u32, usize, usize, u8),
+    /// What is the same all through one programme, the coded channel each of
+    /// its channels is taken from among it.
+    programme: (Option<JocHeader>, u32, usize, Vec<(usize, usize)>, u8),
 }
 
 impl Place {
@@ -176,7 +177,7 @@ impl Place {
                 header,
                 core.header.sample_rate,
                 frame.samples(),
-                frame.channels(),
+                frame.layout.sources.clone(),
                 core.bsi.dialnorm,
             ),
         }

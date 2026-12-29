@@ -589,7 +589,10 @@ extend it. Four clauses settle everything a decoder needs.
   out with its own channels, flagged where they change and counted in
   `layout_follows`, which is not a fault; a substream that leaves the programme
   is flushed at the group it is missing from, so its last frame is delivered
-  without waiting for the pending window. On the command line
+  without waiting for the pending window. A group that carries the same
+  channels in another order is no change under either policy: dependent
+  substreams that change places name the same channels, and the group is put in
+  the order of the one before it. On the command line
   `decode --on-layout-change split` decodes with `Follow` and writes each
   layout to a file of its own (`docs/streaming.md`); `fixed`, and a decode to
   a file without the option, decode with `Fixed`. Under `--core-only` it is
@@ -1092,6 +1095,18 @@ unresolved starting cores without keeping their bytes. It writes that duration
 as silence when a trustworthy layout becomes available. A later unit can
 establish the layout if delivery has yet to open, or update it for outputs
 that follow layout changes. An entirely damaged stream can produce no audio.
+
+What a damaged header says of its duration cannot be checked: a syncframe of
+eight bytes can say 1536 samples, and a few kilobytes of them hours. The
+silence before the first sound frame of a programme is therefore never longer
+than the bytes of its damaged independent frames there last at 32 kbit/s, 12
+samples a byte at 48 kHz and in proportion at the other rates. A stream of 32
+kbit/s or more keeps its time. What goes over that is left out, counted in the
+decode's findings (`samples of silence before the first sound frame left out`;
+in an object output it is told as the first problem), and the run exits 7. The
+limit is for the beginning alone: a damaged frame behind a sound one takes the
+time its header says.
+
 If a 7.1 stream starts with healthy cores and more than two seconds of
 damaged dependents, a fixed-layout WAVE delivery stays at 5.1, while split
 delivery writes a second file when the 7.1 layout returns.

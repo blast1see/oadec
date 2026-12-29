@@ -782,6 +782,34 @@ fn a_change_of_channels_and_a_frame_that_does_not_decode_are_told_apart() {
         assert_eq!(reasons(&of(parts)), [reason], "{parts:?}");
     }
 
+    // the same channels, each in the substream it was in before the place or
+    // in the other one
+    let height = |n: usize, id: u8| {
+        let mut frame = dependent(n, id);
+        let header = FrameHeader::parse(&frame).unwrap();
+        let (at, _) = Bsi::parse(&frame, &header).unwrap().dialnorm_bits;
+        // the map is behind dialnorm, compre, compr and chanmape
+        let compr = usize::from(frame[(at + 5) / 8] >> (7 - (at + 5) % 8) & 1) * 8;
+        overwrite(&mut frame, at + 5 + 1 + compr + 1, 16, 0x0014);
+        fix_crcs(&mut frame).unwrap();
+        frame
+    };
+    for (moved, reason) in [(false, None), (true, Some(ANOTHER))] {
+        let parts: Vec<_> = [5, 6, 9, 10]
+            .into_iter()
+            .enumerate()
+            .map(|(n, seq)| {
+                let two = if moved && n >= 2 {
+                    [height(n, 0), dependent(n, 1)]
+                } else {
+                    [dependent(n, 0), height(n, 1)]
+                };
+                counted(&[core(n), two.concat()].concat(), seq)
+            })
+            .collect();
+        assert_eq!(reasons(&parts), [reason], "moved {moved}");
+    }
+
     // two dependent frames a group, and the first of one of them is a frame
     // of ones under a checksum that holds
     for (broken, reason) in [
