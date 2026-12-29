@@ -505,7 +505,7 @@ of a file, every write to it, and its closing, where the sizes go into the
 header; it fails where the system refuses one of them: a full disk, a drive
 gone, a name that is a directory or is not allowed. It fails too where the
 metadata of an ADM file does not fit: the size of its `axml` chunk is a 32-bit
-number in RF64 as well, and the run ends before the text passes it, at 4 GiB.
+number in RF64 as well, and the run ends before the text passes it, just under 4 GiB.
 The rule holds in every
 container (`pcm`, `wav` and the RF64 a `wav` becomes, `caf`, `w64`), with
 `--split-mono` and `--on-layout-change split`, for the object outputs

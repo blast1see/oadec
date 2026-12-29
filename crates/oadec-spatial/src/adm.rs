@@ -368,6 +368,10 @@ pub struct AdmWriter<E: Events = MemoryEvents> {
 }
 
 const JUNK_LEN: u32 = 28;
+/// The most bytes a chunk after `data` may have. A size of `0xFFFFFFFF` says
+/// in RF64 that the size is in the table of `ds64`, which this writer leaves
+/// empty.
+const MAX_CHUNK_SIZE: u32 = u32::MAX - 1;
 /// Byte offset of the `data` chunk size field.
 const DATA_SIZE_POS: u64 = 12 + 8 + JUNK_LEN as u64 + 8 + 16 + 4;
 
@@ -495,7 +499,7 @@ impl<E: Events> AdmWriter<E> {
             bed_last: BTreeMap::new(),
             unasked: BTreeMap::new(),
             losses,
-            axml_limit: u32::MAX,
+            axml_limit: MAX_CHUNK_SIZE,
         })
     }
 
@@ -1135,8 +1139,8 @@ fn zone_rectangles(
 }
 
 /// The size field of a chunk of `len` bytes that may have `limit`. The field
-/// has 32 bits in RF64 too, whose `ds64` carries the long sizes of the file
-/// and of `data` alone.
+/// has 32 bits in RF64 too: the `ds64` written here carries the long sizes
+/// of the file and of `data` alone.
 fn chunk_size(id: &str, len: u64, limit: u32) -> io::Result<u32> {
     u32::try_from(len)
         .ok()
@@ -1180,7 +1184,11 @@ impl Xml {
 
 /// Writes a RIFF chunk with its pad byte.
 fn write_chunk(out: &mut impl Write, id: &[u8; 4], payload: &[u8]) -> io::Result<()> {
-    let size = chunk_size(&String::from_utf8_lossy(id), payload.len() as u64, u32::MAX)?;
+    let size = chunk_size(
+        &String::from_utf8_lossy(id),
+        payload.len() as u64,
+        MAX_CHUNK_SIZE,
+    )?;
     out.write_all(id)?;
     out.write_all(&size.to_le_bytes())?;
     out.write_all(payload)?;
@@ -1207,7 +1215,10 @@ fn coord(v: f32) -> String {
 fn ticks(samples: u64, rate: u32) -> u64 {
     let total = samples as f64 / f64::from(rate);
     let whole = total.floor();
-    whole as u64 * 100_000 + ((total - whole) * 100_000.0).round() as u64
+    // a rate of 0, which the library lets in, has no time: it saturates
+    (whole as u64)
+        .saturating_mul(100_000)
+        .saturating_add(((total - whole) * 100_000.0).round() as u64)
 }
 
 /// `hh:mm:ss.fffff` (five fractional digits) of a count of [`ticks`]. A
@@ -1241,6 +1252,13 @@ mod tests {
         assert_eq!(clock(ticks(64, 48000)), "00:00:00.00133");
         assert_eq!(clock(ticks(5_075_800, 48000)), "00:01:45.74583");
         assert_eq!(clock(ticks(2_058_304, 48000)), "00:00:42.88133");
+    }
+
+    /// The library lets a rate of 0 in, and no count of samples may panic.
+    #[test]
+    fn a_rate_of_zero_saturates() {
+        assert_eq!(ticks(0, 0), 0);
+        assert_eq!(ticks(1, 0), u64::MAX);
     }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
@@ -1852,17 +1870,19 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The size field of a chunk has 32 bits: its largest value is a size,
-    /// and one byte more is refused by name.
+    /// The size field of a chunk has 32 bits and its largest value is no size
+    /// in RF64: the one below it is the last, and one byte more is refused by
+    /// name, as is a size the field cannot hold.
     #[test]
     fn a_chunk_size_is_refused_past_32_bits() {
-        let most = u64::from(u32::MAX);
-        assert_eq!(chunk_size("axml", most, u32::MAX).unwrap(), u32::MAX);
-        let e = chunk_size("axml", most + 1, u32::MAX).unwrap_err();
+        let size = |len: u64| chunk_size("axml", len, MAX_CHUNK_SIZE);
+        assert_eq!(size(0xFFFF_FFFE).unwrap(), 0xFFFF_FFFE);
+        assert!(size(1 << 32).is_err());
+        let e = size(0xFFFF_FFFF).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::FileTooLarge);
         assert_eq!(
             e.to_string(),
-            "the axml chunk would have more than the 4294967295 bytes its size field can say"
+            "the axml chunk would have more than the 4294967294 bytes its size field can say"
         );
     }
 
@@ -1886,7 +1906,7 @@ mod tests {
         let path = dir.join("t.wav");
         let write = |limit: Option<u32>| {
             let mut w = one_object_writer(&dir, 128);
-            assert_eq!(w.axml_limit, u32::MAX, "what the size field can say");
+            assert_eq!(w.axml_limit, 0xFFFF_FFFE, "what the size field can say");
             w.axml_limit = limit.unwrap_or(w.axml_limit);
             w.push_event(&object_event(10, 0, state()));
             w.finish()
