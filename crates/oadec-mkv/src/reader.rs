@@ -150,6 +150,14 @@ impl<R> TrackReader<R> {
         &self.summary
     }
 
+    /// How far into the input the track has been read, what was passed over
+    /// included: a place in the file, where [`Summary::bytes`] is one in the
+    /// track. It never goes back, and is at the end of the file or before it.
+    #[must_use]
+    pub fn input_offset(&self) -> u64 {
+        self.input.offset()
+    }
+
     /// What the timestamps say so far.
     #[must_use]
     pub fn timing(&self) -> &Timing {
@@ -191,6 +199,12 @@ impl<R: Read> TrackReader<R> {
                 return Ok(n);
             }
             if self.lace < self.laces {
+                // no header goes before a frame the input has nothing of
+                if !self.track.stripped.is_empty() && self.input.peek(1)?.is_empty() {
+                    return Err(Error::Cut {
+                        offset: self.input.offset(),
+                    });
+                }
                 self.left = self.sizes[self.lace];
                 self.strip_left = self.track.stripped.len();
                 self.lace += 1;
@@ -360,8 +374,10 @@ impl<R: Read> TrackReader<R> {
         let relative = i16::from_be_bytes(self.input.bytes(end, at)?);
         let [flags] = self.input.bytes(end, at)?;
         let laces = self.lacing(flags, end, at)?;
-        if !self.track.stripped.is_empty() && self.sizes[..laces].contains(&0) {
-            return Err(Error::damaged(at, Fault::EmptyFrame));
+        let stripped = self.track.stripped.len() as u64;
+        let mut sizes = self.sizes[..laces].iter();
+        if sizes.any(|size| stripped > size * limits::STRIPPED_RATIO) {
+            return Err(Error::damaged(at, Fault::StrippedFrame));
         }
         self.block = None;
         self.laces = laces;

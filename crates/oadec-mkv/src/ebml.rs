@@ -221,6 +221,10 @@ pub(crate) struct Element<'a> {
     /// Where it begins in the input.
     pub at: u64,
     pub data: &'a [u8],
+    /// It is one [`home`] knows, and not the first of its id in its parent.
+    /// Whoever reads one that may be there once has to look: taking the last
+    /// would let it undo the first.
+    pub again: bool,
     /// Where `data` begins in the input.
     data_at: u64,
 }
@@ -232,8 +236,17 @@ impl<'a> Element<'a> {
             id,
             at,
             data,
+            again: false,
             data_at,
         }
+    }
+
+    /// Refuses one that is there [`again`](Self::again).
+    pub fn once(&self) -> Result<(), Error> {
+        if self.again {
+            return Err(Error::damaged(self.at, Fault::Repeated));
+        }
+        Ok(())
     }
 
     /// The elements in this one, which is a `home`.
@@ -242,6 +255,7 @@ impl<'a> Element<'a> {
             data: self.data,
             at: self.data_at,
             home,
+            seen: Vec::new(),
         }
     }
 
@@ -289,6 +303,8 @@ pub(crate) struct Children<'a> {
     data: &'a [u8],
     at: u64,
     home: Home,
+    /// The ids that have come, of those of `home`: a few at most.
+    seen: Vec<u32>,
 }
 
 impl<'a> Iterator for Children<'a> {
@@ -314,7 +330,8 @@ impl<'a> Children<'a> {
             Bad::Short => fail(Fault::PastParent),
             Bad::Never(fault) => fail(fault),
         })?;
-        if home(id).is_some_and(|home| home != self.home && home != Home::Anywhere) {
+        let known = home(id);
+        if known.is_some_and(|home| home != self.home && home != Home::Anywhere) {
             return Err(fail(Fault::Misplaced));
         }
         let size = size.ok_or(fail(Fault::UnknownSize))?;
@@ -326,7 +343,14 @@ impl<'a> Children<'a> {
         let data_at = at + len as u64;
         self.data = rest;
         self.at = data_at + size;
-        Ok(Element::new(id, at, data_at, data))
+        let mut element = Element::new(id, at, data_at, data);
+        if known == Some(self.home) {
+            element.again = self.seen.contains(&id);
+            if !element.again {
+                self.seen.push(id);
+            }
+        }
+        Ok(element)
     }
 }
 

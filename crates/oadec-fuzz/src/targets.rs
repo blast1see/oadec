@@ -1341,18 +1341,17 @@ pub fn mkv_demux(data: &[u8]) {
     use oadec_mkv::{Demux, Ending, Error, TrackKey, limits};
     use std::io::{Cursor, Read};
 
-    /// What a track gave: its bytes, what the reader said, and its end.
-    type Told = (Vec<u8>, String);
+    /// What a track gave: its bytes, what the reader said of them and of
+    /// the end, and the timestamps.
+    type Told = (Vec<u8>, String, String);
 
     fn drain<R: Read>(demux: Demux<R>, key: TrackKey, input: usize, size: usize) -> Option<Told> {
-        /// The bytes of a track that are looked at. A stripped header can
-        /// make far more of an input than there is anything to learn from.
-        const ENOUGH: usize = 4 << 20;
         let mut reader = demux.select(key).ok()?;
         let mut said = String::new();
         let mut errors = 0;
         let mut bytes = Vec::new();
         let mut buf = vec![0; size];
+        let mut place = 0;
         loop {
             let read = reader.read(&mut buf);
             if let Ok(n) = read {
@@ -1361,16 +1360,15 @@ pub fn mkv_demux(data: &[u8]) {
             let summary = reader.summary();
             assert_eq!(summary.bytes, bytes.len() as u64);
             assert!(summary.frames <= summary.blocks * 256);
-            // a whole frame has a byte in the input behind what is put back
-            // before it, and one more may be on its way
-            let most = input + (summary.frames as usize + 1) * limits::STRIPPED;
+            // what the input holds and what is put back before it; the frame
+            // that is on its way may have only the latter
+            let most = input * (1 + limits::STRIPPED_RATIO as usize) + limits::STRIPPED;
             assert!(bytes.len() <= most, "more bytes than the input has");
+            assert!(place <= reader.input_offset(), "it goes back");
+            place = reader.input_offset();
+            assert!(place <= input as u64, "past the end of the input");
             match read {
                 Ok(0) => break,
-                Ok(_) if bytes.len() >= ENOUGH => {
-                    bytes.truncate(ENOUGH);
-                    return Some((bytes, String::new()));
-                }
                 Ok(_) => {}
                 Err(e) => {
                     errors += 1;
@@ -1385,10 +1383,11 @@ pub fn mkv_demux(data: &[u8]) {
         let (summary, timing) = (reader.summary(), reader.timing());
         assert!(timing.anomalies.len() <= limits::ANOMALIES);
         assert!(timing.anomaly_count <= summary.blocks);
-        said += &format!("{summary:?} {timing:?}");
+        said += &format!("{summary:?}");
         let clean = matches!(reader.ending(), Some(Ending::Clean));
+        let times = format!("{timing:?}");
         assert_eq!(reader.read(&mut buf).is_ok_and(|n| n == 0), clean);
-        Some((bytes, said))
+        Some((bytes, said, times))
     }
 
     let Some((&first, file)) = data.split_first() else {
@@ -1428,9 +1427,13 @@ pub fn mkv_demux(data: &[u8]) {
         assert_eq!(whole.is_some(), track.unsupported.is_none());
         if piped {
             let pieces = drain(pipe().expect("as before"), key, file.len(), most);
-            let sound = |told: &Option<Told>| told.as_ref().map(|told| told.0.clone());
-            assert!(sound(&whole) == sound(&pieces), "a file and a pipe differ");
-            assert!(!one_clock || whole == pieces, "they say other things of it");
+            let but_times = |told: &Option<Told>| {
+                let (bytes, said, _) = told.as_ref()?;
+                Some((bytes.clone(), said.clone()))
+            };
+            let same = but_times(&whole) == but_times(&pieces);
+            assert!(same, "a file and a pipe differ");
+            assert!(!one_clock || whole == pieces, "they tell other times");
         }
     }
 }

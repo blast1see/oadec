@@ -86,8 +86,12 @@ pub enum Fault {
     BlockTooLarge,
     /// Laces whose sizes do not add up to their block.
     Lacing,
-    /// A frame with nothing in it but the header stripped from it.
-    EmptyFrame,
+    /// A frame with less in it than one byte for each
+    /// [`limits::STRIPPED_RATIO`](crate::limits::STRIPPED_RATIO) of the
+    /// header stripped from it.
+    StrippedFrame,
+    /// A second element of a kind that may occur once, outside of a track.
+    Repeated,
 }
 
 impl fmt::Display for Fault {
@@ -109,7 +113,8 @@ impl fmt::Display for Fault {
             Self::BlockHeader => "a block that ends inside its header",
             Self::BlockTooLarge => "a block of more than 16 MiB",
             Self::Lacing => "frame sizes that do not add up to their block",
-            Self::EmptyFrame => "a frame with nothing in it but its stripped header",
+            Self::StrippedFrame => "a frame of less than an eighth of the header stripped from it",
+            Self::Repeated => "an element that may be there once and is there twice",
         })
     }
 }

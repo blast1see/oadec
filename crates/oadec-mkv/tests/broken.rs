@@ -6,7 +6,7 @@
 mod common;
 mod harness;
 
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -166,12 +166,11 @@ fn elements_nested_where_none_belong_are_refused_at_the_first() {
     }
     let deep = track(1, AUDIO, "A_AC3", &nested);
     assert_eq!(refused_tracks(&el(TRACKS, &deep)), Fault::Misplaced);
-    // empty ones one after another are no nesting, and no more use
-    let told = soon(|| {
-        let wide = track(1, AUDIO, "A_AC3", &el(ENCODINGS, &[]).repeat(10_000));
-        open(&file(&[wide], &[]), 1).unwrap()
-    });
-    assert!(told.clean);
+    // empty ones one after another are no nesting, and one too many at two
+    let wide = track(1, AUDIO, "A_AC3", &el(ENCODINGS, &[]).repeat(10_000));
+    let error = soon(|| open(&file(&[wide], &[]), 1).unwrap_err());
+    let why = Unsupported::Repeated;
+    assert!(matches!(error, Error::Unsupported { why: w, .. } if w == why));
     // a Segment in Tracks, a TrackEntry in the Segment, a block in no cluster
     for misplaced in [
         el(TRACKS, &el(SEGMENT, &[])),
@@ -368,32 +367,122 @@ fn a_track_that_would_have_to_be_unpacked_is_refused_by_name() {
     }
     // the most that is put back
     let most = encoded(&[strips(1, &[7; limits::STRIPPED])]);
-    let blocks = [simple(1, 0, Lacing::Fixed, &[&b"a"[..]; 256])];
+    let blocks = [simple(1, 0, Lacing::Fixed, &[&[1; 512][..]; 256])];
     let track = track(1, AUDIO, "A_EAC3", &most);
     let told = read(&file(&[track], &[cluster(0, &blocks)]), 1);
-    assert_eq!(told.bytes.len(), 256 * (limits::STRIPPED + 1));
+    assert_eq!(told.bytes.len(), 256 * (limits::STRIPPED + 512));
 }
 
-/// A frame that is nothing but its stripped header is no frame of these
-/// codecs, and the one way to make much out of nothing.
+/// A long header before each of many short frames is the one way to make
+/// much out of little: a frame has to hold an eighth of what goes before it.
 #[test]
 fn a_stripped_header_without_a_frame_is_not_multiplied() {
-    let track = track(1, AUDIO, "A_EAC3", &stripping(&[7; 4096]));
     let empty: [&[u8]; 256] = [&[]; 256];
-    let blocks = [
-        simple(1, 0, Lacing::Fixed, &empty),
-        simple(1, 0, Lacing::None, &[b""]),
-        simple(1, 0, Lacing::Xiph, &[b"a", b""]),
-        simple(1, 0, Lacing::None, &[b"b"]),
-    ];
-    let told = read(&file(&[track], &[cluster(0, &blocks)]), 1);
-    assert_eq!(told.faults(), [Fault::EmptyFrame; 3]);
-    assert_eq!(told.bytes, [&[7; 4096][..], b"b"].concat());
+    for header in [16, limits::STRIPPED] {
+        let track = track(1, AUDIO, "A_EAC3", &stripping(&vec![7; header]));
+        let least = vec![1; header / limits::STRIPPED_RATIO as usize];
+        let less = &least[1..];
+        let blocks = [
+            simple(1, 0, Lacing::Fixed, &empty),
+            simple(1, 0, Lacing::Fixed, &[less; 256]),
+            simple(1, 0, Lacing::None, &[b""]),
+            simple(1, 0, Lacing::None, &[less]),
+            // one frame of a lace is enough, and nothing comes of the others
+            simple(1, 0, Lacing::Xiph, &[&least, less]),
+            simple(1, 0, Lacing::Ebml, &[less, &least, &least]),
+            simple(1, 0, Lacing::None, &[&least]),
+        ];
+        let told = read(&file(&[track], &[cluster(0, &blocks)]), 1);
+        assert_eq!(told.faults(), [Fault::StrippedFrame; 6]);
+        assert_eq!(told.bytes, [vec![7; header], least].concat());
+    }
     // without one an empty frame is no bytes
     let blocks = [simple(1, 0, Lacing::Fixed, &empty), plain(b"b")];
     let told = read(&file(&[ac3()], &[cluster(0, &blocks)]), 1);
     assert!(told.clean && told.errors.is_empty());
     assert_eq!((told.bytes, told.summary.frames), (b"b".to_vec(), 257));
+}
+
+/// Of an element that may be there once the second does not undo what the
+/// first one said, nor the first the second: the track is refused, and
+/// the one beside it is not.
+#[test]
+fn an_element_that_is_there_twice_lifts_no_refusal() {
+    let twice = |a: Vec<u8>, b: Vec<u8>| [a, b].concat();
+    let encrypted = el(ENCODING, &[uint(0x5033, 1), el(0x5035, &[])].concat());
+    let compression = |algo: u64| el(0x5034, &uint(0x4254, algo));
+    let encoding = |parts: Vec<u8>| encoded(&[el(ENCODING, &parts)]);
+    let stripping = |more: Vec<u8>| encoding(twice(compression(3), more));
+    let inner = |parts: Vec<u8>| encoding(el(0x5034, &parts));
+    for (what, first, second) in [
+        ("ContentEncodings", encoded(&[encrypted]), encoded(&[])),
+        (
+            "CodecPrivate",
+            el(0x63a2, &vec![0; 300 << 10]),
+            el(0x63a2, b"tiny"),
+        ),
+        ("CodecID", el(0x86, b"A_OPUS"), vec![]),
+        ("TrackUID", uint(0x73c5, 5), vec![]),
+        ("TrackType", uint(0x83, AUDIO), vec![]),
+        ("TrackNumber", uint(0xd7, 7), uint(0xd7, 1)),
+        ("Language", el(0x22_b59c, b""), el(0x22_b59c, b"")),
+    ] {
+        for extra in [twice(first.clone(), second.clone()), twice(second, first)] {
+            // the entry has a CodecID of its own, which stands last
+            let entry = [
+                extra,
+                uint(0xd7, 1),
+                uint(0x73c5, 1001),
+                uint(0x83, AUDIO),
+                el(0x86, b"A_AC3"),
+            ];
+            refused_as_repeated(what, &el(0xae, &entry.concat()));
+        }
+    }
+    for (what, encodings) in [
+        (
+            "Compression",
+            encoding(twice(compression(0), compression(3))),
+        ),
+        (
+            "Compression",
+            encoding(twice(compression(3), compression(0))),
+        ),
+        ("Scope", stripping(twice(uint(0x5032, 1), uint(0x5032, 2)))),
+        ("Type", stripping(twice(uint(0x5033, 1), uint(0x5033, 0)))),
+        ("Order", stripping(twice(uint(0x5031, 1), uint(0x5031, 0)))),
+        ("Encryption", stripping(el(0x5035, &[]).repeat(2))),
+        ("Algo", inner(twice(uint(0x4254, 0), uint(0x4254, 3)))),
+        (
+            "Settings",
+            inner([uint(0x4254, 3), el(0x4255, &[7; 5000]), el(0x4255, b"")].concat()),
+        ),
+    ] {
+        refused_as_repeated(what, &track(1, AUDIO, "A_AC3", &encodings));
+    }
+    // what goes for the whole file refuses it
+    let scales = [uint(TIMESTAMP_SCALE, 7), uint(TIMESTAMP_SCALE, 9)].concat();
+    let body = [el(INFO, &scales), el(TRACKS, &ac3())];
+    assert_eq!(fault(&refused(&segment(&body))), Fault::Repeated);
+    let types = [el(0x4282, b"mkv"), el(0x4282, b"matroska")].concat();
+    let head = [el(0x1a45_dfa3, &types), el(SEGMENT, &el(TRACKS, &ac3()))];
+    assert_eq!(fault(&refused(&head.concat())), Fault::Repeated);
+}
+
+fn refused_as_repeated(what: &str, entry: &[u8]) {
+    let blocks = [
+        simple(1, 0, Lacing::None, &[b"lost"]),
+        simple(2, 0, Lacing::None, &[b"sound"]),
+    ];
+    let tracks = [entry.to_vec(), track(2, AUDIO, "A_AC3", &[])];
+    let file = file(&tracks, &[cluster(0, &blocks)]);
+    let error = open(&file, 1).unwrap_err();
+    let why = Unsupported::Repeated;
+    assert!(
+        matches!(error, Error::Unsupported { why: w, .. } if w == why),
+        "{what}: {error}"
+    );
+    assert_eq!(read(&file, 2).bytes, b"sound", "{what}");
 }
 
 #[test]
@@ -516,6 +605,97 @@ fn damage_a_file_can_be_read_without_does_not_refuse_it() {
     let next = len + cluster(0, &[plain(b"x")]).len() as u64;
     let error = sought(&seek(TRACKS, next), &el(TRACKS, &[0; 4]));
     assert_eq!(fault(&error), Fault::Id);
+}
+
+/// A file that is cut in what a `SeekHead` leads to is read up to there, as
+/// a pipe reads it, and the cut is said where a track gets to it. What the
+/// `SeekHead` names besides is still visited.
+#[test]
+fn a_cut_behind_a_seek_head_is_met_at_the_end_of_the_track() {
+    let sound = cluster(0, &[plain(b"sound")]);
+    let tracks = el(TRACKS, &ac3());
+    let one = el(SEEK_HEAD, &seek(INFO, 0)).len() as u64;
+    let two = el(SEEK_HEAD, &seek(INFO, 0).repeat(2)).len() as u64;
+    let behind = (tracks.len() + sound.len()) as u64;
+    let open_ended = |body: &[Vec<u8>]| [ebml(), el_unknown(SEGMENT, &body.concat())].concat();
+    // little that is missing, more than is read ahead, and all that is left
+    // for metadata: `Tracks` may still have that
+    let rest = limits::METADATA - (ebml().len() as u64 - 5);
+    for (id, size) in [INFO, SEEK_HEAD]
+        .into_iter()
+        .flat_map(|id| [16, 60_000, 1 << 20, rest].map(|size| (id, size)))
+    {
+        let cut = el_sized(id, size, &[0x2a, 0xd7]);
+        let front = [
+            el(SEEK_HEAD, &seek(id, one + behind)),
+            tracks.clone(),
+            sound.clone(),
+            cut.clone(),
+        ];
+        let seeks = [
+            seek(id, two + behind),
+            seek(TRACKS, two + sound.len() as u64),
+        ];
+        let back = [
+            el(SEEK_HEAD, &seeks.concat()),
+            sound.clone(),
+            tracks.clone(),
+            cut,
+        ];
+        for file in [open_ended(&front), open_ended(&back)] {
+            let demux = Demux::probe_seekable(Cursor::new(&file)).unwrap();
+            assert_eq!(demux.timestamp_scale_ns(), None);
+            let told = read(&file, 1);
+            assert_eq!(told.bytes, b"sound");
+            assert_eq!(told.cut_at(), file.len() as u64);
+        }
+        // the pipe that is held to the same answer did open
+        assert!(Demux::probe(&open_ended(&front)[..]).is_ok());
+    }
+}
+
+/// An input that says it is as long as an offset can be, and has an element
+/// at its very end.
+#[test]
+fn an_offset_that_would_run_over_is_no_place() {
+    struct Endless {
+        head: Vec<u8>,
+        at: u64,
+    }
+    impl Read for Endless {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let from = (self.at as usize).min(self.head.len());
+            let far: &[u8] = &[0x15, 0x49, 0xa9, 0x66, 1, 0, 0, 0, 0, 0, 0, 1];
+            let bytes = if self.at > 1 << 40 {
+                far
+            } else {
+                &self.head[from..]
+            };
+            let n = bytes.len().min(out.len());
+            out[..n].copy_from_slice(&bytes[..n]);
+            self.at = self.at.saturating_add(n as u64);
+            Ok(n)
+        }
+    }
+    impl Seek for Endless {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.at = match to {
+                SeekFrom::Start(at) => at,
+                SeekFrom::End(_) => u64::MAX,
+                SeekFrom::Current(_) => self.at,
+            };
+            Ok(self.at)
+        }
+    }
+    let segment = (ebml().len() + 5) as u64;
+    let body = [
+        el(SEEK_HEAD, &seek(INFO, u64::MAX - 5 - segment)),
+        el(TRACKS, &ac3()),
+        cluster(0, &[plain(b"sound")]),
+    ];
+    let head = [ebml(), el_unknown(SEGMENT, &body.concat())].concat();
+    let demux = Demux::probe_seekable(Endless { head, at: 0 }).unwrap();
+    assert_eq!(demux.timestamp_scale_ns(), None);
 }
 
 /// A file without a list of tracks is told from one that has it at its end.
@@ -822,6 +1002,26 @@ fn a_file_cut_anywhere_is_never_called_whole() {
         // after the tracks, each Cluster header, each Timestamp and each
         // block or group but the last, which is the whole file
         assert_eq!(clean, if states_ends { 0 } else { 7 });
+    }
+}
+
+/// The header that was stripped from a frame is not given for a frame the
+/// input ends before.
+#[test]
+fn a_cut_between_stripped_frames_adds_nothing() {
+    let track = track(1, AUDIO, "A_EAC3", &stripping(b"ab"));
+    let blocks = [simple(1, 0, Lacing::Fixed, &[b"cdef", b"ghij"])];
+    let whole = file(&[track], &[cluster(0, &blocks)]);
+    for (less, bytes) in [
+        (0, &b"abcdefabghij"[..]),
+        (3, b"abcdefabg"),
+        (4, b"abcdef"),
+        (5, b"abcde"),
+        (8, b""),
+    ] {
+        let told = read(&whole[..whole.len() - less], 1);
+        assert_eq!(told.bytes, bytes, "{less}");
+        assert_eq!(told.clean, less == 0);
     }
 }
 

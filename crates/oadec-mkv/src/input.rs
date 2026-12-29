@@ -88,15 +88,20 @@ impl<R> Input<R> {
         self.offset += n as u64;
     }
 
+    /// The offset of the end of what has been read.
+    fn reached(&self) -> u64 {
+        self.offset.saturating_add(self.buffered().len() as u64)
+    }
+
     fn cut(&self) -> Error {
         Error::Cut {
-            offset: self.offset + self.buffered().len() as u64,
+            offset: self.reached(),
         }
     }
 
     fn io(&self, source: io::Error) -> Error {
         Error::Io {
-            offset: self.offset + self.buffered().len() as u64,
+            offset: self.reached(),
             source: Arc::new(source),
         }
     }
@@ -222,12 +227,15 @@ impl<R: Read> Input<R> {
             Err(Bad::Short) => return Err(Error::damaged(at, Fault::PastParent)),
             Err(Bad::Never(fault)) => return Err(Error::damaged(at, fault)),
         };
-        let data = at + len as u64;
+        let past = Error::damaged(at, Fault::PastParent);
+        let Some(data) = at.checked_add(len as u64) else {
+            return Err(past);
+        };
         let end = match size {
             None => None,
             Some(size) => match data.checked_add(size) {
                 Some(end) if parent.is_none_or(|parent| end <= parent) => Some(end),
-                _ => return Err(Error::damaged(at, Fault::PastParent)),
+                _ => return Err(past),
             },
         };
         Ok(Some(Header { id, at, data, end }))
@@ -291,11 +299,14 @@ impl<R: Read> Input<R> {
         let Some(Seeker { seek, base, .. }) = &self.seeker else {
             unreachable!("only an input that can seek is told to");
         };
-        let place = SeekFrom::Start(base.saturating_add(target));
-        seek(&mut self.inner, place).map_err(|e| Error::Io {
-            offset: target,
-            source: Arc::new(e),
-        })?;
+        let place = base.checked_add(target);
+        place
+            .ok_or(io::ErrorKind::InvalidInput.into())
+            .and_then(|place| seek(&mut self.inner, SeekFrom::Start(place)))
+            .map_err(|e| Error::Io {
+                offset: target,
+                source: Arc::new(e),
+            })?;
         self.start = 0;
         self.end = 0;
         self.offset = target;

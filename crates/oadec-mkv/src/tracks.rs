@@ -55,6 +55,9 @@ pub enum Unsupported {
     CodecPrivateTooLarge,
     /// Its `TrackTimestampScale` is not a number above 0.
     TimestampScale,
+    /// An element that may be in its `TrackEntry` once, or in one of those
+    /// inside it, is there twice. Which of the two is meant is not known.
+    Repeated,
 }
 
 impl fmt::Display for Unsupported {
@@ -73,6 +76,7 @@ impl fmt::Display for Unsupported {
             }
             Self::CodecPrivateTooLarge => f.write_str("its codec data are larger than 256 KiB"),
             Self::TimestampScale => f.write_str("its timestamp scale is not a number above 0"),
+            Self::Repeated => f.write_str("its entry has an element twice that may be there once"),
         }
     }
 }
@@ -179,8 +183,10 @@ fn track(entry: &Element<'_>) -> Result<Track, Error> {
     let mut timestamp_scale = 1.0;
     let mut private = 0;
     let mut encodings = Ok(Vec::new());
+    let mut repeated = false;
     for child in entry.children(Home::TrackEntry) {
         let child = child?;
+        repeated |= child.again;
         match child.id {
             id::TRACK_NUMBER => number = child.uint()?.unwrap_or(0),
             id::TRACK_UID => uid = child.uint()?.unwrap_or(0),
@@ -191,6 +197,8 @@ fn track(entry: &Element<'_>) -> Result<Track, Error> {
             id::TRACK_TIMESTAMP_SCALE => timestamp_scale = child.float()?.unwrap_or(1.0),
             id::CODEC_DELAY => codec_delay_ns = child.uint()?.unwrap_or(0),
             id::NAME => name = Some(child.string()),
+            // empty stands for the default
+            id::LANGUAGE if child.data.is_empty() => {}
             id::LANGUAGE => language = Some(child.string()),
             id::LANGUAGE_BCP47 => bcp47 = Some(child.string()),
             id::CODEC_ID => codec_id = child.string(),
@@ -219,6 +227,8 @@ fn track(entry: &Element<'_>) -> Result<Track, Error> {
         Some(Unsupported::NotAudio)
     } else if codec.is_none() {
         Some(Unsupported::Codec)
+    } else if repeated {
+        Some(Unsupported::Repeated)
     } else if let Err(why) = encodings {
         Some(why)
     } else if private > limits::CODEC_PRIVATE {
@@ -259,14 +269,17 @@ fn stripped(element: &Element<'_>) -> Result<Result<Vec<u8>, Unsupported>, Error
         }
         let (mut scope, mut kind) = (1, 0);
         let (mut algo, mut settings) = (0, &[][..]);
+        let mut repeated = false;
         for child in encoding.children(Home::Encoding) {
             let child = child?;
+            repeated |= child.again;
             match child.id {
                 id::ENCODING_SCOPE => scope = child.uint()?.unwrap_or(1),
                 id::ENCODING_TYPE => kind = child.uint()?.unwrap_or(0),
                 id::COMPRESSION => {
                     for setting in child.children(Home::Compression) {
                         let setting = setting?;
+                        repeated |= setting.again;
                         match setting.id {
                             id::COMP_ALGO => algo = setting.uint()?.unwrap_or(0),
                             id::COMP_SETTINGS => settings = setting.data,
@@ -278,6 +291,7 @@ fn stripped(element: &Element<'_>) -> Result<Result<Vec<u8>, Unsupported>, Error
             }
         }
         let why = match (kind, scope) {
+            _ if repeated => Some(Unsupported::Repeated),
             (1, _) => Some(Unsupported::Encrypted),
             // CodecPrivate alone, which is not used
             (0, 2) => None,

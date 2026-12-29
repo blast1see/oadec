@@ -23,7 +23,9 @@ below are those of RFC 9559 unless they say otherwise.
   not taken for the first. The number is the `TrackNumber`, not the id
   `mkvextract` counts by.
 - `TrackReader` is a `Read` of the track. `ending()`, `summary()` and
-  `timing()` say how it ended, what was read and what the timestamps are.
+  `timing()` say how it ended, what was read and what the timestamps are, and
+  `input_offset()` how far into the file it has come, which is what a progress
+  display needs: a track is a small part of a film.
 
 `SimpleBlock` and `BlockGroup`, all four lacings (section 10.3), track numbers
 of any length, and a `Segment` or `Cluster` of unknown size are read. Of the
@@ -34,9 +36,38 @@ whose frames were stripped twice: section 5.1.4.1.31.2 has an order for that,
 `mkvextract` 104.0 puts the bytes back in the other order and FFmpeg does not
 put them back, so no reading of such a file can be relied on.
 
+What is put back is limited to eight times what the block holds of the frame.
+A header of 4 KiB before each of many frames of one byte would otherwise make
+gigabytes out of a megabyte, all of it valid sound if the header is made for
+that. What the frames of these codecs have in common at their start is a few
+bytes, and they are far longer. A frame that breaks the limit is damage of its
+block, so a track is never more than nine times what the file holds of it.
+
 `Tracks` has to come before the first cluster in a pipe. In a file it may be
 anywhere a `SeekHead` leads to. `Cues`, `Tags`, `Chapters` and `Attachments`
 are passed over unread.
+
+### An element that is there twice
+
+Most elements may occur once in their parent (`maxOccurs` 1). A second one is
+never taken instead of the first, nor the first instead of the second: which of
+them is meant is not known, and a second one could otherwise undo what the
+first is refused for, an encryption for example. There is one rule for every
+such element that is read into memory:
+
+- in a `TrackEntry`, or anywhere inside it, the track is refused by name
+  (`Unsupported::Repeated`), whatever the element is and even where both say
+  the same. The list shows what the last one says. The tracks beside it are not
+  touched.
+- in the EBML header and in `Info`, which are for the whole file, it is damage
+  (`Fault::Repeated`).
+
+`Info` and `Tracks` themselves may be repeated as copies; the first that is
+found counts, and later ones are passed over. Two entries with one track number
+refuse the file. A `Seek` is only advice, and what is at the place it names
+counts and not what it promised. In a cluster a second `Timestamp`, or a second
+`BlockDuration` in its group, counts for what follows it: they decide nothing
+but timestamps, and no sound is dropped for them.
 
 ## How a track ends
 
@@ -56,7 +87,8 @@ to every further read. A clean end therefore means a whole track only when
 
 A block is passed on as it arrives. All of its frame sizes are checked before
 the first byte of it is given out, but a block that the input is cut in has
-given the bytes that were there; `frames` counts whole frames only.
+given the bytes that were there; `frames` counts whole frames only. A stripped
+header is given only when the input has at least one byte of its frame.
 
 Three things are no error and are counted, because each can also be the trace
 of a damaged byte: elements whose id has no place in a cluster
@@ -101,7 +133,7 @@ with arithmetic that cannot run over.
 | A `SeekHead` that is followed | 64 KiB, two levels, 16 places |
 | Tracks | 256 |
 | `CodecPrivate` of the track that is read | 256 KiB |
-| Bytes put back before a frame | 4 KiB |
+| Bytes put back before a frame | 4 KiB, and 8 times what the block holds of it |
 | A block of the track that is read | 16 MiB, passed on in pieces |
 | Timestamp anomalies kept | 256 |
 
@@ -117,8 +149,10 @@ under the same numbers.
 | 3 | An element where it does not belong, nested to any depth | refused at the first | damage at the first; on with the next cluster |
 | 4 | Laces that do not fit their block | | damage; nothing of that block, on with the next one |
 | 5 | Encryption, compression, two strippings, more than 4 KiB stripped | the track is refused | |
-| 5 | A frame of nothing but its stripped header | | damage; on with the next block |
+| 5 | A frame of less than an eighth of its stripped header | | damage; on with the next block |
+| 5 | An element twice that may be there once | the track is refused; in the EBML header or `Info` the file | |
 | 6 | A `SeekHead` that loops, leads out of the file or is damaged | passed over; refused if `Tracks` is not found | never read |
+| 6 | An `Info` or a second `SeekHead` a `SeekHead` leads to, damaged or cut | passed over; the other places are still visited | damage or cut, where the track gets to it |
 | 7 | `Void`, `CRC-32` and unknown elements of any size or number | passed over; refused as cut past the end of the input | passed over; cut past the end of the input |
 | 8 | Track number 0 or twice, more than 256 tracks | refused | |
 | 9 | `TimestampScale` 0 | refused | |

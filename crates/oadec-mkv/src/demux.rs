@@ -139,6 +139,7 @@ fn ebml_header(element: &Element<'_>) -> Result<(), Error> {
     let mut doc_type = String::new();
     for child in element.children(Home::Ebml) {
         let child = child?;
+        child.once()?;
         let fits = match child.id {
             id::READ_VERSION => child.uint()?.unwrap_or(1) == 1,
             id::MAX_ID_LENGTH => child.uint()?.unwrap_or(4) == 4,
@@ -247,6 +248,7 @@ impl Head {
                 let mut scale = DEFAULT_SCALE;
                 for child in element.children(Home::Info) {
                     let child = child?;
+                    child.once()?;
                     if child.id == id::TIMESTAMP_SCALE {
                         scale = child.uint()?.unwrap_or(DEFAULT_SCALE);
                         if scale == 0 {
@@ -325,9 +327,13 @@ impl Head {
                 Err(error @ Error::Io { .. }) => return Err(error),
                 _ => continue,
             };
+            let budget = self.budget;
             match self.element(input, &header, place.level + 1) {
-                // the file can be read without anything but its tracks
-                Err(Error::Damaged { .. }) if header.id != id::TRACKS => {}
+                // The file can be read without anything but its tracks. Where
+                // it is cut is found again by whoever reads a track that far.
+                Err(Error::Damaged { .. } | Error::Cut { .. }) if header.id != id::TRACKS => {
+                    self.budget = budget;
+                }
                 done => _ = done?,
             }
         }

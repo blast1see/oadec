@@ -555,8 +555,8 @@ impl Seeds {
     /// The first byte is the target's.
     pub fn add_matroska(&mut self) {
         use mkv::{
-            AUDIO, BLOCK, BLOCK_DURATION, BLOCK_GROUP, CLUSTER, CUES, ENCODING, ENCODINGS, Lacing,
-            SEEK_HEAD, SEGMENT, TIMESTAMP, TRACKS, VIDEO, VOID, block, cluster, ebml, el,
+            AUDIO, BLOCK, BLOCK_DURATION, BLOCK_GROUP, CLUSTER, CUES, ENCODING, ENCODINGS, INFO,
+            Lacing, SEEK_HEAD, SEGMENT, TIMESTAMP, TRACKS, VIDEO, VOID, block, cluster, ebml, el,
             el_unknown, info, simple, track, uint,
         };
         let frames: [&[u8]; 4] = [&[1; 40], &[2; 300], &[3; 7], &[4; 40]];
@@ -619,11 +619,35 @@ impl Seeds {
         let second = len + clusters.len();
         let body = [
             seek_head(SEEK_HEAD, second),
-            clusters,
+            clusters.clone(),
             seek_head(TRACKS, second + len + info(1_000_000).len()),
             head,
         ];
         files.push([ebml(), el(SEGMENT, &body.concat())].concat());
+        // SeekHead, Tracks, clusters, and behind them the Info or the second
+        // SeekHead the first leads to: a pipe opens this one too. Whole, and
+        // cut in what is behind.
+        let tracks = el(TRACKS, &tracks.concat());
+        let last = len + tracks.len() + clusters.len();
+        for (id, behind) in [(INFO, info(2_000_000)), (SEEK_HEAD, seek_head(INFO, 0))] {
+            let body = [
+                seek_head(id, last),
+                tracks.clone(),
+                clusters.clone(),
+                behind,
+            ];
+            let whole = [ebml(), el_unknown(SEGMENT, &body.concat())].concat();
+            files.push(whole[..whole.len() - 2].to_vec());
+            files.push(whole);
+        }
+        // the longest header the shortest frame may have, and a frame too
+        // short for it
+        let long = track(1, AUDIO, "A_AC3", &mkv::stripping(&[5; 320]));
+        let blocks = [
+            simple(1, 0, Lacing::Fixed, &[frames[0]; 9]),
+            simple(1, 0, Lacing::Xiph, &frames),
+        ];
+        files.push(mkv::file(&[long], &[cluster(0, &blocks)]));
         for file in files {
             for first in [0, 200] {
                 self.push("mkv_demux", [&[first][..], &file].concat());

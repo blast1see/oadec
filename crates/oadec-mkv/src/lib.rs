@@ -59,6 +59,10 @@ pub mod limits {
     pub const CODEC_PRIVATE: usize = 256 << 10;
     /// The bytes header stripping puts back before each frame.
     pub const STRIPPED: usize = 4 << 10;
+    /// How many times the bytes a block holds of a frame are put back before
+    /// it. A frame with less in it is damage: a track is never more than
+    /// nine times what the file holds of it.
+    pub const STRIPPED_RATIO: u64 = 8;
     /// One block of the track that is read, its header included. It is
     /// passed on as it arrives and not collected.
     pub const BLOCK: u64 = 16 << 20;

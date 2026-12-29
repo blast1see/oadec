@@ -7,7 +7,7 @@ use std::io::{Cursor, Read};
 
 use common::*;
 use harness::{Pieces, read, refused};
-use oadec_mkv::{Codec, Demux, Error, Fault, TrackKey, TrackKind, Unsupported};
+use oadec_mkv::{Codec, Demux, Error, Fault, TrackKey, TrackKind, TrackReader, Unsupported};
 
 const MLP: &[u8] = include_bytes!("../../oadec-cli/tests/fixtures/authored-scene.mlp");
 const EC3: &[u8] = include_bytes!("../../oadec-cli/tests/fixtures/authored-scene.ec3");
@@ -257,7 +257,18 @@ fn the_list_says_what_every_track_is() {
             track(2, AUDIO, "A_EAC3", &extra),
             track(3, AUDIO, "A_DTS", &el(0x22_b59c, b"ger")),
             track(4, 17, "S_TEXT/UTF8", &[]),
-            track(5, AUDIO, "A_TRUEHD", &uint(0x73c5, 0)),
+            // a UID of 0 is none, and an empty Language is the default
+            el(
+                0xae,
+                &[
+                    uint(0xd7, 5),
+                    uint(0x73c5, 0),
+                    uint(0x83, AUDIO),
+                    el(0x86, b"A_TRUEHD"),
+                    el(0x22_b59c, b""),
+                ]
+                .concat(),
+            ),
             track(6, 33, "A_AC3", &[]),
         ],
         &[],
@@ -292,6 +303,7 @@ fn the_list_says_what_every_track_is() {
     // the defaults of the standard
     assert_eq!(tracks[2].language, "ger");
     assert_eq!(tracks[4].language, "eng");
+    assert_eq!(tracks[5].language, "eng");
     assert!(tracks[4].default && tracks[4].enabled);
     assert_eq!(tracks[4].name, None);
     assert_eq!(tracks[4].uid, None);
@@ -429,6 +441,50 @@ fn an_input_that_seeks_is_read_from_where_it_stands() {
     let mut bytes = Vec::new();
     demux.select(key).unwrap().read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes, b"soundtrack");
+}
+
+/// How far the input is read, for whoever shows it: past what was given
+/// out, never back, and to the end, by seek and by pipe alike.
+#[test]
+fn the_place_in_the_input_is_told_along_the_way() {
+    fn places<R: Read>(demux: Demux<R>) -> Vec<u64> {
+        let key = demux.tracks()[1].key();
+        let mut reader = demux.select(key).unwrap();
+        let mut places = vec![reader.input_offset()];
+        while reader.read(&mut [0; 5]).unwrap() > 0 {
+            places.push(reader.input_offset());
+        }
+        places.push(reader.input_offset());
+        places
+    }
+    let video = simple(1, 0, Lacing::None, &[&vec![0; 200_000]]);
+    let sound = simple(2, 0, Lacing::None, &[b"sound"]);
+    let track = simple(2, 0, Lacing::None, &[b"track"]);
+    let blocks = [video.clone(), sound, video.clone(), track, video.clone()];
+    let cluster = cluster(0, &blocks);
+    let file = file(&with_video(2, "A_AC3", &[]), std::slice::from_ref(&cluster));
+    let end = file.len();
+    let second = end - video.len();
+    let first = second - blocks[3].len() - video.len();
+    let want = [end - cluster.len(), first, second, end].map(|at| at as u64);
+    let bytes = &file[..];
+    assert_eq!(
+        places(Demux::probe(Pieces { bytes, most: 999 }).unwrap()),
+        want
+    );
+    assert_eq!(
+        places(Demux::probe_seekable(Cursor::new(bytes)).unwrap()),
+        want
+    );
+}
+
+/// A decode may run on another thread than the one that opened the file.
+#[test]
+fn a_reader_can_be_handed_to_a_thread() {
+    fn assert_send<T: Send>() {}
+    assert_send::<Demux<std::fs::File>>();
+    assert_send::<TrackReader<std::fs::File>>();
+    assert_send::<Error>();
 }
 
 /// What follows the end of the `Segment` is reported and not read; padding
