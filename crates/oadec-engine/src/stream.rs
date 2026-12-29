@@ -2068,6 +2068,18 @@ impl Ac3Lane {
         Ok(())
     }
 
+    /// The stream has ended: what waited in the pass is told, and the frame
+    /// groups still held are taken.
+    fn run_out(&mut self, sink: &mut dyn EverySink) -> Result<()> {
+        let groups = &mut self.groups;
+        if let Some(at) = self.walk.settle(None, &mut |frame| groups.group(frame))? {
+            let found = self.listed.new_in(self.walk.diag(), self.groups.groups, at);
+            self.tell(found, sink)?;
+        }
+        let groups = &mut self.groups;
+        self.walk.run_out(&mut |frame| groups.group(frame))
+    }
+
     /// The stream has ended, `pushed` bytes long: what the lane still holds
     /// is told, and its pass drawn up.
     fn finish(
@@ -2080,14 +2092,10 @@ impl Ac3Lane {
         elapsed: f64,
     ) -> Result<StreamEnd> {
         self.take_budget(budget);
-        let groups = &mut self.groups;
-        if let Some(at) = self.walk.settle(None, &mut |frame| groups.group(frame))? {
-            let found = self.listed.new_in(self.walk.diag(), self.groups.groups, at);
-            self.tell(found, sink)?;
-        }
-        let groups = &mut self.groups;
-        self.walk.run_out(&mut |frame| groups.group(frame))?;
+        let ended = self.run_out(sink);
+        // the programmes behind one that fails have what it left
         self.give_budget(budget);
+        ended?;
         let Self {
             walk,
             mut groups,
