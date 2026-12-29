@@ -238,46 +238,66 @@ fn r14_p1_a_split_render_close_error_takes_back_its_files() {
     assert_render_close_rollback("render-close-split", true);
 }
 
+/// The last block of the render, which its close writes, holds samples that
+/// are no numbers. A block is 4096 frames. A stream shorter than one fails
+/// with nothing written; one of eight frames, under a response that comes
+/// two blocks late, with two blocks in the file, which an output given up
+/// would keep as partial.
 fn assert_render_close_rollback(tag: &str, split: bool) {
-    let dir = temp(tag);
-    let input = dir.join("short.ec3");
-    let data = std::fs::read(fixture("authored-scene.ec3")).unwrap();
-    std::fs::write(&input, &data[..4000]).unwrap();
     let directions: Vec<_> = (0..360)
         .step_by(30)
         .flat_map(|a| [0.0, 45.0].map(|e| [f64::from(a), e, 1.2]))
         .collect();
-    let taps = 64;
-    let hrir = hrir::write(
-        &dir,
-        "overflow",
-        48_000,
-        taps,
-        &directions,
-        &vec![3e38; taps * 2 * directions.len()],
-    );
-    let output = dir.join("out.wav");
-    let mut args = vec![
-        "decode",
-        s(&input),
-        "-o",
-        s(&output),
-        "--render",
-        "binaural",
-        "--hrir",
-        s(&hrir),
-    ];
-    if split {
-        args.push("--split-mono");
+    let data = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    for (case, bytes, late) in [("first", 4000, 0), ("last", 8 * 1792, 2 * 4096)] {
+        let dir = temp(&format!("{tag}-{case}"));
+        let input = dir.join("short.ec3");
+        std::fs::write(&input, &data[..bytes]).unwrap();
+        let taps = late + 64;
+        let mut response = vec![0.0; taps * 2];
+        response[late * 2..].fill(3e38);
+        let hrir = hrir::write(
+            &dir,
+            "overflow",
+            48_000,
+            taps,
+            &directions,
+            &response.repeat(directions.len()),
+        );
+        let output = dir.join("out.wav");
+        let mut args = vec![
+            "decode",
+            s(&input),
+            "-o",
+            s(&output),
+            "--render",
+            "binaural",
+            "--hrir",
+            s(&hrir),
+        ];
+        if split {
+            args.push("--split-mono");
+        }
+        let before = std::fs::read_dir(&dir).unwrap().count();
+        let got = oadec(&args);
+        refused(&got, "not a finite number");
+        let said = String::from_utf8_lossy(&got.stderr);
+        let at: usize = said
+            .split_once("the render stops at frame ")
+            .and_then(|(_, n)| n.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{said}"));
+        assert!((late..late + 4096).contains(&at), "{case}: {said}");
+        // under no name, a partial one neither: the samples there are no
+        // whole render
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            before,
+            "{case}: {said}"
+        );
+        assert!(!said.contains("partial"), "{case}: {said}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
-    let before = std::fs::read_dir(&dir).unwrap().count();
-    let got = oadec(&args);
-    refused(&got, "not a finite number");
-    // under no name, a partial one neither: the samples there are no render
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
-    let said = String::from_utf8_lossy(&got.stderr);
-    assert!(!said.contains("partial"), "{said}");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
