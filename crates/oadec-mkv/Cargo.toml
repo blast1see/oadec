@@ -1,0 +1,15 @@
+[package]
+name = "oadec-mkv"
+description = "Reads one TrueHD, AC-3 or E-AC-3 track out of a Matroska file or pipe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true
