@@ -328,6 +328,15 @@ ADM BWF), and in the counts of `warp-mode-dropped` and
 a declared loss, so the exit code is the same (`docs/exit-codes.md`); the
 audio and the events are the same too.
 
+The metadata events of a DAMF set wait until the audio has come to them, so
+that one past the end can be left out. A payload can place its events up to 87
+seconds ahead, and any number of them, so no more than 1 048 576 events wait at
+a time, of at most 64 bytes each. A stream that goes over that ends the run as
+a failed write of the `.atmos.metadata` file does (exit 2, the set taken back;
+[`output.md`](output.md)), and the error says how many wait and for which
+sample. A library caller that never tells `DamfWriter` of its frames is not
+held to it: its events wait until the set is closed.
+
 `--joc-tap` (hidden, a measurement of the JOC decode) runs a second decode of
 the stream, so with it standard input is still taken whole.
 
