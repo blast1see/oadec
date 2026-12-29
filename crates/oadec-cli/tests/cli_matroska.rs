@@ -228,11 +228,12 @@ fn a_report_of_a_track_is_the_report_of_its_stream() {
                     let (stream, track) = (ask(&raw, true), ask(file, true));
                     assert_eq!(track.status.code(), stream.status.code(), "{at}");
                     let (mut stream, mut track) = (parsed(&stream), parsed(&track));
+                    let of = track.as_object_mut().unwrap().remove("track").expect(&at);
+                    assert_eq!(of["number"], 2, "{at}");
+                    assert_eq!(of["container"]["damages"], 0, "{at}");
+                    // `au` stops at its unit, which may be before the end
                     if command[0] != "au" {
-                        let of = track.as_object_mut().unwrap().remove("track").expect(&at);
-                        assert_eq!(of["number"], 2, "{at}");
                         assert_eq!(of["container"]["end"], "clean", "{at}");
-                        assert_eq!(of["container"]["damages"], 0, "{at}");
                     }
                     steady(&mut stream, &[&raw]);
                     steady(&mut track, &[&of_file, of_pipe]);
@@ -1136,6 +1137,90 @@ fn an_object_output_of_a_broken_file_fails() {
                     let made = files(&out);
                     assert!(!made.is_empty());
                     assert!(made.iter().all(|(n, _)| n.contains(".partial") == partial));
+                    if report {
+                        let told: Value =
+                            serde_json::from_slice(&std::fs::read(&report_to).unwrap()).unwrap();
+                        assert_eq!(told["exit_code"], 7, "{args:?}");
+                        assert_eq!(told["verdict"], "faulty", "{args:?}");
+                        let found = told["findings"].to_string();
+                        assert_eq!(found.matches(words).count(), 1, "{args:?}: {found}");
+                        let status = if partial { "partial" } else { "damaged" };
+                        assert_eq!(told["delivery"]["status"], status, "{args:?}");
+                        let end = if partial { "cut" } else { "clean" };
+                        assert_eq!(told["track"]["container"]["end"], end, "{args:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whatever a command says of a broken file says that it is broken: the text
+/// of a report, the log of events, and what the log says of the delivery.
+#[test]
+fn every_word_on_a_broken_file_says_so() {
+    let dir = Dir::new("words");
+    for name in ["authored-scene.mlp", "authored-scene.ec3"] {
+        let sound = wrapped(name);
+        let cut_in_the_index = sound[..sound.len() - 50].to_vec();
+        let mut parts = clusters(name, &fixture(name));
+        parts.push(mkv::cluster(8, &[damaged_block()]));
+        let damaged = mkv::file(&tracks(name), &parts);
+        let sound = dir.file("sound.mkv", &sound);
+        for (bytes, status, words) in [
+            (
+                cut_in_the_index,
+                "partial",
+                "1 cut in the Matroska file, where the track ends",
+            ),
+            (damaged, "damaged", "1 damaged places in the Matroska file"),
+        ] {
+            let film = dir.file("film.mkv", &bytes);
+            for command in ["info", "verify", "emdf", "oamd"] {
+                let words = format!("\nMatroska file:     {words}\n");
+                let whole = text(&run(&[command, &sound]).stdout);
+                assert!(!whole.contains("Matroska file:"), "{command}: {whole}");
+                let ran = run(&[command, &film]);
+                let told = text(&ran.stdout);
+                assert_eq!(ran.status.code(), Some(7), "{command}");
+                assert!(told.contains(&words), "{command}: {told}");
+                if command != "info" {
+                    assert!(whole.ends_with("Result:            CLEAN\n"), "{whole}");
+                    assert!(told.ends_with("Result:            PROBLEMS\n"), "{told}");
+                    assert_eq!(told.matches("Result:").count(), 1, "{told}");
+                }
+            }
+            let all = if is_ac3(name) { "--programme" } else { "-p" };
+            for form in [
+                &["--format", "wav"][..],
+                &["--format", "wav", "--sample-format", "s32"],
+                &[all, "all"],
+                &["--format", "damf"],
+                &["--render", "5.1"],
+            ] {
+                for report in [false, true] {
+                    let out = dir.empty("out").join("o.wav");
+                    let (events, report_to) = (dir.at("events"), dir.at("report"));
+                    let _ = std::fs::remove_file(&events);
+                    let mut args = vec!["decode", &film, "-o", out.to_str().unwrap()];
+                    args.extend(form);
+                    args.extend(["--events", &events]);
+                    if report {
+                        args.extend(["--report", &report_to]);
+                    }
+                    let ran = run(&args);
+                    assert_eq!(ran.status.code(), Some(7), "{args:?}: {}", said(&ran));
+                    let events: Vec<Value> = std::fs::read_to_string(&events)
+                        .unwrap()
+                        .lines()
+                        .map(|line| serde_json::from_str(line).unwrap())
+                        .collect();
+                    let told = events.iter().filter(|e| e["message"] == words).count();
+                    assert_eq!(told, 1, "{args:?}: {events:?}");
+                    let end = events.last().unwrap();
+                    assert_eq!(end["exit_code"], 7, "{args:?}");
+                    assert_eq!(end["delivery"]["status"], status, "{args:?}: {end}");
+                    assert_eq!(end["delivery"]["length"]["exact"], false, "{args:?}: {end}");
                 }
             }
         }

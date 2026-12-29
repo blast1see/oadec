@@ -62,16 +62,16 @@ pub fn is_matroska_file(path: &Path) -> bool {
 }
 
 /// An input whose first bytes were read, given again before the others.
-struct Headed {
+struct Headed<R> {
     head: Vec<u8>,
     at: usize,
     /// What reading the head ended on, to be said after it.
     failed: Option<io::Error>,
-    rest: Bytes,
+    rest: R,
 }
 
-impl Headed {
-    fn new(mut rest: Bytes) -> Self {
+impl<R: Read> Headed<R> {
+    fn new(mut rest: R) -> Self {
         let mut head = Vec::with_capacity(TOLD_BY);
         let failed = rest
             .by_ref()
@@ -87,7 +87,7 @@ impl Headed {
     }
 }
 
-impl Read for Headed {
+impl<R: Read> Read for Headed<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let head = &self.head[self.at..];
         if head.is_empty() {
@@ -120,7 +120,7 @@ impl Read for Headed {
 /// When no track of a Matroska file can be read, and when a track is
 /// wanted of what is not one.
 pub fn arriving(
-    reader: Bytes,
+    reader: impl Read + Send + 'static,
     name: &str,
     wanted: Option<u64>,
 ) -> Result<(Bytes, Option<MkvTrack>)> {
@@ -143,7 +143,7 @@ pub fn arriving(
 /// Those of [`arriving`].
 pub fn opened(file: File, name: &str, wanted: Option<u64>) -> Result<(Bytes, Option<MkvTrack>)> {
     if !file.metadata().is_ok_and(|of| of.is_file()) {
-        return arriving(Box::new(file), name, wanted);
+        return arriving(file, name, wanted);
     }
     if !begins_as_matroska(&file) {
         none_wanted(name, wanted)?;

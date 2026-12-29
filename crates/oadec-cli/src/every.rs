@@ -392,6 +392,7 @@ pub(crate) fn decode(asked: &Asked, err: &mut dyn Write) -> Result<ExitCode> {
                 track.note(&mut end.findings);
             }
         }
+        crate::tell_of_the_file(track);
     }
     for (id, member) in &members {
         match member {

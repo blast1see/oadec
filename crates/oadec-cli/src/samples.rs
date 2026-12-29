@@ -663,6 +663,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
             writeln!(sink.err, "{line}")?;
         }
         track.note(&mut end.findings);
+        crate::tell_of_the_file(track);
     }
     input.record().found(None, &end.findings);
     input.record().dropped_delay(None, end.dropped_delay());

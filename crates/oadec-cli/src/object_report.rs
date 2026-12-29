@@ -105,11 +105,22 @@ impl Asked<'_> {
                 }
             }
         }
+        let mut verdict = report_findings(&findings, err)?;
+        // what is wrong with a Matroska file is said where the run ends
+        let mut findings = findings;
+        if let Some(track) = source.track() {
+            track.note(&mut findings);
+            if track.is_faulty() {
+                verdict = Verdict::Faulty;
+            }
+        }
         source.record().found(None, &findings);
-        let verdict = report_findings(&findings, err)?;
         if self.enabled() {
             let mut report = data.expect("a requested report has delivery details");
             report["stream"] = json!(source.name());
+            if let Some(track) = source.track() {
+                report["track"] = track.to_json();
+            }
             report["findings"] = json!(findings.entries());
             report["first_problem"] = json!(findings.first());
             report["exit_code"] = json!(verdict.exit_code());

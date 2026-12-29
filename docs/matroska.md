@@ -44,8 +44,8 @@ have to escape, are replaced by U+FFFD.
 
 The track that is read is said on standard error, and the reports call the
 stream `film.mkv (track 2)`. With `--json` the reports of `info`, `verify`,
-`emdf`, `oamd` and `decode` have it as `track`: what `--tracks` lists of it, and
-in `container` what the file came to. Offsets and sizes in a report are those of the
+`au`, `emdf`, `oamd` and `decode` have it as `track`: what `--tracks` lists of
+it, and in `container` what the file came to. Offsets and sizes in a report are those of the
 track, as `mkvextract` writes it, but for the ones in `container`, which are
 places in the Matroska file.
 
@@ -86,6 +86,12 @@ This holds of every command, `info` too. A file that is cut inside its index
 has all of its clusters, but nothing in it says so, and it is treated as any
 other that is cut. Whether the last frame is whole is looked for at the end of
 the track, and not in the last bytes of the file, which are an index or tags.
+
+Whatever is said of such a run agrees: the exit code, `exit_code`, `verdict`
+and `findings` of a report, the text of `info`, `verify`, `emdf` and `oamd`,
+which has a line `Matroska file:` and does not end on `CLEAN`, and the log of
+events. `au` stops at the unit it was asked for, and says nothing of what lies
+behind it (`not_reached`).
 
 The findings of a report count the damage, and `container` lists the first 256
 places of it, with their offsets in the file. An output is protected against

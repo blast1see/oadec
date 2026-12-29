@@ -275,7 +275,7 @@ impl Source {
     /// reading it fails, and when no track of a Matroska file can be read.
     pub fn stdin(track: Option<u64>) -> anyhow::Result<Self> {
         let redirected_input = crate::output::OutputGuard::for_stdin()?;
-        let (reader, track) = arriving(Box::new(piped_stdin()?), STDIN_NAME, track)?;
+        let (reader, track) = arriving(piped_stdin()?, STDIN_NAME, track)?;
         let mut source = Self::read_whole(STDIN_NAME, reader).map_err(of_stdin)?;
         source.redirected_input = redirected_input;
         Ok(source.of_track(track))
@@ -290,7 +290,7 @@ impl Source {
     /// when no track of a Matroska file can be read.
     pub fn stdin_once(track: Option<u64>) -> anyhow::Result<Self> {
         let redirected_input = crate::output::OutputGuard::for_stdin()?;
-        let (reader, track) = arriving(Box::new(piped_stdin()?), STDIN_NAME, track)?;
+        let (reader, track) = arriving(piped_stdin()?, STDIN_NAME, track)?;
         let mut source = Self::once(STDIN_NAME, reader).map_err(of_stdin)?;
         source.redirected_input = redirected_input;
         Ok(source.of_track(track))

@@ -943,7 +943,7 @@ fn opened(
     let wanted = track_wanted();
     let (reader, track) = match file {
         Some(file) => source::opened(file, &name, wanted)?,
-        None => source::arriving(Box::new(source::piped_stdin()?), &name, wanted)?,
+        None => source::arriving(source::piped_stdin()?, &name, wanted)?,
     };
     let Some(track) = track else {
         return Ok(Opened {
@@ -1031,6 +1031,55 @@ fn print_with_track(
     Ok(true)
 }
 
+/// Writes the text `print` writes of a stream. Where the Matroska file it was
+/// read from is cut or damaged the text says so, and its last word is not that
+/// all is well, which is all the stream knows.
+fn print_text(
+    print: impl FnOnce(&mut dyn std::io::Write) -> anyhow::Result<()>,
+    out: &mut dyn std::io::Write,
+) -> anyhow::Result<()> {
+    const RESULT: &str = "Result:            ";
+    let Some(track) = track_read() else {
+        return print(out);
+    };
+    let mut text = Vec::new();
+    print(&mut text)?;
+    // the end of the file is known once the stream has been read
+    if !track.is_faulty() {
+        return Ok(out.write_all(&text)?);
+    }
+    let mut findings = Findings::default();
+    track.note(&mut findings);
+    let text = String::from_utf8_lossy(&text);
+    let verdict = text.rsplit_once(RESULT);
+    let stream = verdict.map_or(&*text, |(stream, _)| stream);
+    writeln!(
+        out,
+        "{stream}Matroska file:     {}",
+        findings.entries().join(", ")
+    )?;
+    if verdict.is_some() {
+        writeln!(out, "{RESULT}PROBLEMS")?;
+    }
+    Ok(())
+}
+
+/// Tells the log of events what is wrong with the file `track` is read from,
+/// and the record of the run that there is something.
+fn tell_of_the_file(track: &MkvTrack) {
+    if !track.is_faulty() {
+        return;
+    }
+    outcome::record().fault();
+    if events::active() {
+        let mut findings = Findings::default();
+        track.note(&mut findings);
+        for message in findings.entries() {
+            events::warning_at("integrity", Severity::Error, message, None, true, false);
+        }
+    }
+}
+
 /// Says what was found of the Matroska file the run read, and gives the
 /// findings of it, none where it read none.
 fn say_the_file(err: &mut dyn std::io::Write) -> std::io::Result<Findings> {
@@ -1040,11 +1089,7 @@ fn say_the_file(err: &mut dyn std::io::Write) -> std::io::Result<Findings> {
             writeln!(err, "{line}")?;
         }
         track.note(&mut findings);
-    }
-    if events::active() {
-        for message in findings.entries() {
-            events::warning_at("integrity", Severity::Error, message, None, true, false);
-        }
+        tell_of_the_file(&track);
     }
     Ok(findings)
 }
@@ -1355,7 +1400,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
         .and_then(|report| {
             let compact = matches!(report, api::Info::Ac3(_));
             if !(json && print_with_track(|| report.json(), compact, out)?) {
-                report.print(json, out, err)?;
+                print_text(|out| report.print(json, out, err), out)?;
             }
             exit_of(true, err)
         }),
@@ -1413,7 +1458,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 }
                 let compact = matches!(report, api::Verified::Ac3(_));
                 if !(json && print_with_track(|| report.json(), compact, out)?) {
-                    report.print(json, out, err)?;
+                    print_text(|out| report.print(json, out, err), out)?;
                 }
                 exit_of(report.clean(), err)
             })
@@ -1429,7 +1474,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             }
             .and_then(|report| {
                 if !(json && print_with_track(|| report.json().map(Some), false, out)?) {
-                    report.print(json, out)?;
+                    print_text(|out| report.print(json, out), out)?;
                 }
                 exit_of(report.clean(), err)
             })
@@ -1445,7 +1490,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             }
             .and_then(|report| {
                 if !(json && print_with_track(|| report.json().map(Some), false, out)?) {
-                    report.print(json, out)?;
+                    print_text(|out| report.print(json, out), out)?;
                 }
                 exit_of(report.clean(), err)
             })
