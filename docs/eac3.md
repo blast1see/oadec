@@ -1522,6 +1522,57 @@ and exit code is what it was, and the rate `--require-disc bd` reads is
 too: the sum of F.6.2.2 changes none of the corpus
 (`audit/evidence/round-11-2026-12/p5-eac3-profiles.json`).
 
+## The stages held to a second reading of the standard
+
+Most of what the sections above say was found against other decoders, and a
+test written by the author of the code it tests repeats the author's reading.
+`tools/eac3_reference` is a second reading: a program that works out the
+stages of a decode from the text of TS 102 366 V1.4.1 alone, written without
+sight of this decoder and frozen before the two were compared.
+`crates/oadec-eac3/src/reference_tests.rs` holds the decoder to it.
+
+**What is verified this way**, each over cases that take every row of the
+tables the stage reads:
+
+| Stage | Clause | Agreement |
+|---|---|---|
+| Exponents, D15, D25 and D45, and the 32 frame strategies | 6.1, E.1.3.2 | exact |
+| Bit allocation, delta segments included | 6.2.2 | exact, pointer by pointer |
+| Mantissas and their groups, over two blocks | 6.3 | within 2^-16 of full scale: the levels are held to 15 bits |
+| Rematrixing, with and without coupling and extension | 6.5, E.2.3.2 | within the 15 bits a coefficient is held in |
+| Standard coupling, with phase flags and the default bands | 6.4, E.1.3.3 | the same |
+| Inverse transform, long and short, and the overlap | 6.9.4 | to the rounding of an `f64`, with this decoder's window |
+| The window | table 6.33 | to the five decimals printed |
+| Spectral extension, with its notch | E.2.6 | to the rounding of an `f64` |
+
+The dither and the noise of the extension are the decoder's own in these
+tests: the standard leaves them open, and the reference takes them as given.
+Outside the tests the same comparison was made on 1 422 blocks of 235 frames,
+chosen from 80 streams for the tools they use, and found nothing else. Where
+the two differ, the difference is one this page describes:
+
+- The allocation of an enhanced coupling channel that begins at band 13 has a
+  low-frequency compensation the clause does not give it
+  ([above](#the-bit-allocation-where-enhanced-coupling-begins-at-its-lowest-sub-band)).
+  The tests compare such a channel from band 22 on.
+- A mantissa code above its range is read as the highest of the range; the
+  standard gives it no value.
+- The clause saturates its output. This decoder hands out what the transform
+  gives.
+- Exponents come in groups of three, and the last group of a channel can reach
+  past its last coefficient. The decoder refuses a frame whose exponents leave
+  the range of 0 to 24 there as well, where the reference looks only at the
+  ones in use. The standard does not say which. None of 162 147 frames of those
+  80 streams does it.
+
+**What is not**: the reading of a syncframe as a whole. The frames of the tests
+come from a writer that knows the syntax as the decoder does
+(`tools/eac3_reference/frames.py`), so a field both of them take for another
+would not show. Neither do the adaptive hybrid transform and its pointers, the
+synthesis of enhanced coupling, in either profile, transient pre-noise
+processing, and the generators of the dither and the noise. The sign of a phase
+flag has been compared on written frames only: no stream at hand has one set.
+
 ## Delta bit allocation, on frames written for it
 
 Delta bit allocation (clause 6.2.2.6) lets an encoder move the masking curve
