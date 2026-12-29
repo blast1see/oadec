@@ -219,6 +219,11 @@ and the renderer are as they were:
   without audio is told its frames as they pass (`DamfWriter::write_frames`,
   rows of no elements) and its end (`DamfWriter::ends_at`).
 
+The times of an ADM block (`rtime`, `duration`) have five decimals. Since round
+20 a `duration` is the written `rtime` of the next block less the block's own,
+and that of the last block ends at the written end of the programme, so the
+blocks of an object neither overlap nor leave a gap in the text.
+
 What the loss ledger says of the two elements kept as their bytes: the one after
 a second object element is `alternate-object-data-dropped`, the one before any
 object element `unknown-element-dropped` (it has a syntax and nothing to read it
