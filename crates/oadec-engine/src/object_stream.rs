@@ -1,9 +1,30 @@
 //! Experimental, may change. Read one TrueHD Atmos or E-AC-3 JOC programme
 //! as borrowed, interleaved object PCM and typed Object Audio Metadata.
 //!
-//! The samples are those that were decoded: a burst after missing access
-//! units of a TrueHD stream is not muted here, as [`crate::burst`] does in a
-//! decode to files.
+//! What a receiver can rely on, each held by a test in
+//! `tests/object_stream.rs`; `docs/streaming.md` says it at length, with what
+//! is to stay as it is and what can still change:
+//!
+//! - **Calls.** [`decode_object_reader`] calls the sink on its caller's
+//!   thread, one event at a time, and reads on when the call has returned.
+//!   What an event borrows is lent for that call. After an error, of the
+//!   sink, the reader or the decode, there is no further call.
+//! - **Order.** [`ObjectEvent::Opened`] comes once, before any metadata and
+//!   PCM. What a unit brings comes in the order of the units, and for each its
+//!   findings, then its metadata, then the PCM it releases.
+//! - **Time.** Every `first_sample` counts the samples delivered for a column
+//!   since the start of the call. A gap adds none. The container offset of a
+//!   payload is already in [`OamdRef::first_sample`].
+//! - **Damage.** The samples are those that were decoded, and none is muted: a
+//!   burst after missing access units of a TrueHD stream is delivered, where
+//!   a decode to files mutes it ([`crate::burst`]). Damage is told as an
+//!   [`ObjectFinding`], and what is done about it is the receiver's.
+//! - **One section.** Where the configuration changes, the audio of the old
+//!   one is delivered to its end and the call returns
+//!   [`ObjectEnd::Stopped`]. Reading on into a new section will be an option
+//!   that has to be asked for.
+
+#![warn(missing_docs)]
 
 use std::io::{self, Read};
 
@@ -26,6 +47,9 @@ pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
 pub use oadec_truehd::timing::{Branch, BranchConditions, TimingShortfall};
 
 /// Options for a single programme (TrueHD presentation 3 or E-AC-3 programme 0).
+///
+/// Another crate begins with the default and sets fields. The default of an
+/// option added later delivers what was delivered without it.
 #[derive(Debug, Clone, Copy, Default)]
 #[non_exhaustive]
 pub struct ObjectStreamOptions {
@@ -39,23 +63,39 @@ pub struct ObjectStreamOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ObjectCodec {
+    /// Presentation 3 of a TrueHD stream: the units are access units.
     TrueHd,
+    /// Programme 0 of an E-AC-3 stream with JOC: the units are frame groups,
+    /// an independent syncframe and the dependent ones that belong to it.
     Eac3Joc,
 }
 
-/// Identity of a PCM column in programme order.
+/// Identity of a PCM column in programme order: the beds, then the objects of
+/// an intermediate spatial format, then the dynamic objects.
+///
+/// The fields of these variants stay as they are, so that a receiver can
+/// write an identity down and compare; another kind of column would be
+/// another variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ObjectColumn {
+    /// A channel of a bed.
     Bed {
+        /// Zero-based bed of the programme.
         instance: usize,
+        /// The loudspeaker the channel is for.
         channel: BedChannel,
     },
+    /// An object of an intermediate spatial format.
     Isf {
+        /// The format as the stream codes it, `intermediate_spatial_format_idx`.
         format: Option<u8>,
+        /// Zero-based object of the format.
         index: usize,
     },
+    /// An object with a position of its own.
     Dynamic {
+        /// Zero-based among the dynamic objects, beds and ISF not counted.
         index: usize,
     },
 }
@@ -64,14 +104,22 @@ pub enum ObjectColumn {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ObjectConfig {
+    /// The coding, which says what a unit is.
     pub codec: ObjectCodec,
+    /// Samples a second of every column.
     pub sample_rate: u32,
-    /// Zero in a single-section stream.
+    /// Zero-based section of the delivery: always zero, as a call delivers
+    /// one.
     pub section: u64,
-    /// Absolute first delivered sample of this section.
+    /// First sample of this section on the delivered PCM axis: always zero, as
+    /// a call delivers one.
     pub first_sample: u64,
-    /// Multiply decoded OAMD block offsets and ramp lengths by this factor
-    /// to express them in PCM samples.
+    /// PCM samples to a sample of the OAMD clock: 2 for TrueHD at 88.2 and
+    /// 96 kHz, else 1. Block offsets and ramp lengths of a payload are
+    /// multiplied by it. The `block_offset_factor` of an OAMD block is another
+    /// number, which counts steps of 32 samples: the block begins at
+    /// [`OamdRef::first_sample`] + 32 × the factor of the block × this one, and
+    /// its ramp lasts `ramp_duration` × this one.
     pub block_offset_factor: u32,
     /// A row contains one sample for each of these identities, in this order.
     pub columns: Vec<ObjectColumn>,
@@ -114,12 +162,17 @@ impl ObjectConfig {
     }
 }
 
-/// CRC status of the E-AC-3 syncframe selected to carry object metadata.
+/// CRC status of the E-AC-3 syncframe selected to carry object metadata, the
+/// carrier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CarrierCrc {
+    /// The checksum holds.
     Valid,
+    /// The checksum fails and the frame was not concealed.
     Failed,
+    /// The checksum fails or the header does not read, and the frame was
+    /// concealed ([`OnCrcError::Conceal`]): the group has no metadata.
     Concealed,
 }
 
@@ -130,22 +183,35 @@ pub struct OamdRef<'a> {
     /// Zero-based access unit or frame group, as appropriate to the codec.
     pub unit: u64,
     /// Zero-based OAMD payload index in that unit or group, in source order.
+    /// A payload that does not parse can leave its number out.
     pub ordinal: usize,
-    /// Sample of the unit or group before either metadata offset is applied.
+    /// First sample of the unit or group on the delivered PCM axis, before
+    /// either metadata offset is applied. For JOC the PCM from there on can
+    /// arrive with later groups.
     pub base_sample: u64,
-    /// Raw container offset in samples, before any TrueHD double-rate rounding.
+    /// Raw container offset in samples, before any TrueHD double-rate
+    /// rounding. It is in `first_sample` already and is not added again.
     pub container_offset: u32,
-    /// Effective payload start on the delivered PCM axis.
+    /// Effective payload start on the delivered PCM axis: the base with the
+    /// container offset and the OAMD sample offset. The offsets of the blocks
+    /// of the payload count from here
+    /// ([`ObjectConfig::block_offset_factor`]).
     pub first_sample: u64,
+    /// The payload as it was parsed, with its own units: positions, gains and
+    /// ramps as [`oadec_emdf::oamd`] describes them.
     pub payload: &'a Oamd,
+    /// The checksum of the carrier for E-AC-3; `None` for TrueHD.
     pub carrier_crc: Option<CarrierCrc>,
     /// Every element fit within its declared size.
     pub size_ok: bool,
-    /// Number of leading programme columns shared with the PCM.
+    /// Number of leading programme columns shared with the PCM: that of
+    /// [`ObjectConfig::columns`] where the payload describes this programme.
     pub matched_columns: usize,
 }
 
-/// PCM rows in stream column order, with signed 24-bit values stored in i32.
+/// PCM rows in stream column order, with signed 24-bit values stored in i32:
+/// full scale is 8 388 608, and a decoded value beyond it is clipped. How many
+/// rows a block has is not promised.
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct ObjectBlock<'a> {
@@ -154,8 +220,12 @@ pub struct ObjectBlock<'a> {
     pub unit: u64,
     /// Absolute sample index on the delivered PCM axis. Gaps do not advance it.
     pub first_sample: u64,
+    /// Rows, which are samples of each column. Never zero.
     pub frames: usize,
+    /// Samples to a row, one for each of [`ObjectConfig::columns`].
     pub columns: usize,
+    /// `frames` × `columns` samples, row after row: that of column `c` in row
+    /// `n` is `pcm[n * columns + c]`.
     pub pcm: &'a [i32],
 }
 
@@ -163,8 +233,12 @@ pub struct ObjectBlock<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ObjectStop {
+    /// Zero-based access unit or frame group of the change, whose metadata and
+    /// PCM are not delivered.
     pub unit: u64,
+    /// Its first byte in the input, from zero.
     pub offset: u64,
+    /// What changed.
     pub reason: ObjectStopReason,
 }
 
@@ -172,53 +246,101 @@ pub struct ObjectStop {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ObjectStopReason {
+    /// The sampling frequency.
     SampleRate,
+    /// The number, the kind or the order of the columns.
     Columns,
+    /// The channels the JOC objects are made of, or how many objects there
+    /// are.
     JocMapping,
     /// The JOC objects of an E-AC-3 programme end, and its channels go on
     /// alone.
     JocEnded,
+    /// Another part of the configuration of a TrueHD stream that a decoder has
+    /// to start again for.
     TrueHdConfiguration,
+    /// The TrueHD stream goes on without presentation 3.
     TrueHdPresentationGone,
 }
 
 /// Timing, integrity and configuration reports.
+///
+/// In every one, `unit` is the zero-based access unit or frame group it is
+/// about, one past the last for what follows the last, and `first_sample` is
+/// the place on the delivered PCM axis: the samples delivered before it. A
+/// variant with fields can gain some, so another crate matches it with `..`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ObjectFinding<'a> {
+    /// The clocks of a TrueHD stream jump at this access unit, at a seamless
+    /// branch or at a place that is none.
+    #[non_exhaustive]
     Branch {
+        /// The access unit after the jump.
         unit: u64,
+        /// Its place on the delivered PCM axis.
         first_sample: u64,
+        /// The jump and how it was judged.
         branch: Branch,
     },
+    /// A TrueHD access unit that repeats the one before it, as at a seamless
+    /// branch. It delivers neither metadata nor PCM.
+    #[non_exhaustive]
     Duplicate {
+        /// The repeated access unit.
         unit: u64,
+        /// Where it would have been on the delivered PCM axis.
         first_sample: u64,
     },
     /// A late access unit in the interval closed by a restart, stop or EOF.
+    #[non_exhaustive]
     MissedOutput {
+        /// The samples delivered when this is told, which is not where the
+        /// late unit is.
         first_sample: u64,
+        /// The late unit, and by how many samples it was late.
         shortfall: TimingShortfall,
     },
     /// Skipped bytes and the known duration of the gap, if available. Zero
     /// bytes denotes a discontinuity that the TrueHD clocks or the sequence
     /// counter of the JOC payloads show.
+    #[non_exhaustive]
     Gap {
+        /// The unit after the gap.
         unit: u64,
+        /// The place of the gap on the delivered PCM axis, which goes on
+        /// without it.
         first_sample: u64,
+        /// The first byte skipped, or of the unit after the gap where no
+        /// bytes were.
         offset: u64,
+        /// Bytes skipped.
         bytes: u64,
+        /// Samples of each column that are missing, at the rate of the
+        /// stream; `None` where that is not known.
         samples: Option<u32>,
     },
+    /// The carrier of an E-AC-3 frame group, told for every group, the sound
+    /// ones too.
+    #[non_exhaustive]
     CarrierCrc {
+        /// The frame group.
         unit: u64,
+        /// Its checksum, and what was done about it.
         status: CarrierCrc,
     },
+    /// Damage that was decoded around or concealed. Its samples are delivered
+    /// as the decoder gives them.
+    #[non_exhaustive]
     Damaged {
+        /// The damaged access unit or frame group.
         unit: u64,
+        /// Units, frames or payloads with this damage. Never zero.
         count: u64,
+        /// The damage in words, for a person: the wording can change.
         reason: &'static str,
     },
+    /// The change that ends the delivery, the last event of all.
     ConfigChange(&'a ObjectStop),
 }
 
@@ -226,18 +348,34 @@ pub enum ObjectFinding<'a> {
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub enum ObjectEvent<'a> {
+    /// The columns and the rate, once, before any metadata and PCM.
     Opened(&'a ObjectConfig),
+    /// Something about the stream that is no metadata and no sound. It can
+    /// come before `Opened`, also where there turns out to be no programme.
     Finding(ObjectFinding<'a>),
+    /// An OAMD payload.
     Metadata(OamdRef<'a>),
+    /// Samples of every column.
     Pcm(ObjectBlock<'a>),
 }
 
 /// Receives one programme synchronously. Returning an error stops all callbacks.
+///
+/// A method added later has a body of its own, so a sink goes on compiling.
 pub trait ObjectSink {
+    /// Takes one event, on the thread that called [`decode_object_reader`].
+    /// The next bytes are read once this returns, and what the event borrows
+    /// is not there any more: a sink copies what it keeps.
+    ///
+    /// # Errors
+    /// Whatever ends the delivery for the receiver. It comes back as
+    /// [`ObjectError::Sink`].
     fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult;
 }
 
 /// Totals for the portion of the programme delivered.
+///
+/// `samples` and `payloads` count what the sink was given.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ObjectStats {
@@ -259,27 +397,43 @@ pub struct ObjectStats {
     pub joc_sequence_gaps: u64,
 }
 
+/// How a delivery without an error ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ObjectEnd {
+    /// The input was read to its end. That says nothing of its conformance:
+    /// [`ObjectStats::errors`] counts what was found.
     Complete(ObjectStats),
+    /// The configuration changed. All metadata and PCM before the change
+    /// were delivered, and none of the unit of the change or after it. The
+    /// variant can gain fields, so another crate matches it with `..`.
+    #[non_exhaustive]
     Stopped {
+        /// Totals up to the change.
         stats: ObjectStats,
+        /// The change, as [`ObjectFinding::ConfigChange`] told it.
         change: ObjectStop,
     },
 }
 
+/// Why a delivery failed. What was delivered before stands; what the decoder
+/// still held is not delivered.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ObjectError {
+    /// The input has no object programme, or begins without one.
     #[error("the input has no decodable object programme")]
     NoObjects,
+    /// The start of the stream contradicts itself on its columns.
     #[error("the object PCM width or metadata column assignments disagree with the programme")]
     ColumnMismatch,
+    /// The reader failed.
     #[error("object stream I/O: {0}")]
     Io(#[source] io::Error),
+    /// The error the sink returned.
     #[error("the object sink stopped: {0:#}")]
     Sink(#[source] anyhow::Error),
+    /// The stream cannot be decoded on.
     #[error("decoding the object stream: {0:#}")]
     Decode(#[source] anyhow::Error),
 }

@@ -7,18 +7,18 @@ use std::{
 
 use oadec_emdf::{PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_engine::{
-    api::{ObjectOptions, Source, VerifyOptions, decode_objects, verify},
+    api::{ObjectOptions, OnBurst, Source, VerifyOptions, decode_objects, verify},
     object_stream::{
-        CarrierCrc, ObjectCodec, ObjectConfig, ObjectEnd, ObjectError, ObjectEvent, ObjectFinding,
-        ObjectSink, ObjectStopReason, ObjectStreamOptions, OnCrcError, SinkResult,
-        decode_object_reader,
+        CarrierCrc, ObjectCodec, ObjectColumn, ObjectConfig, ObjectEnd, ObjectError, ObjectEvent,
+        ObjectFinding, ObjectSink, ObjectStop, ObjectStopReason, ObjectStreamOptions, OnCrcError,
+        SinkResult, decode_object_reader,
     },
     stream::{
         LayoutChange, PcmFrame, SinkResult as SinkOf, StreamDecoder, StreamEvent, StreamOptions,
         StreamSink,
     },
 };
-use oadec_spatial::Timeline;
+use oadec_spatial::{Timeline, program::ElementState};
 use oadec_synth::{
     Above, Coding, Family, Layout, Sixteen, UnitPlan,
     bits::BitWriter,
@@ -42,16 +42,73 @@ struct Capture {
     payloads: Vec<(u64, usize, u64, u64)>,
     matches: Vec<usize>,
     blocks: Vec<usize>,
+    /// The unit told of last, and what of it: 0 a finding, 1 metadata, 2 PCM.
+    place: (u64, u8),
+    change: Option<ObjectStop>,
+}
+
+impl Capture {
+    /// Holds the order that is promised: unit after unit, for each its
+    /// findings, its metadata, its PCM, and nothing behind a change of
+    /// configuration.
+    fn in_order(&mut self, event: &ObjectEvent<'_>) {
+        assert!(self.change.is_none(), "behind the change: {event:?}");
+        let place = match event {
+            ObjectEvent::Finding(finding) => match finding {
+                ObjectFinding::Branch { unit, .. }
+                | ObjectFinding::Duplicate { unit, .. }
+                | ObjectFinding::Gap { unit, .. }
+                | ObjectFinding::CarrierCrc { unit, .. }
+                | ObjectFinding::Damaged { unit, .. } => (*unit, 0),
+                ObjectFinding::ConfigChange(stop) => {
+                    self.change = Some((*stop).clone());
+                    (stop.unit, 0)
+                }
+                // of no unit, but not between the metadata and the PCM of one
+                _ => {
+                    assert_ne!(self.place.1, 1, "{event:?}");
+                    return;
+                }
+            },
+            ObjectEvent::Metadata(m) => (m.unit, 1),
+            ObjectEvent::Pcm(block) => (block.unit, 2),
+            _ => {
+                assert_eq!(self.place.1, 0, "{event:?}");
+                return;
+            }
+        };
+        assert!(place >= self.place, "{event:?} behind {:?}", self.place);
+        self.place = place;
+    }
+
+    /// Holds what the call returned to what it told.
+    fn ended_as_told(&self, end: &ObjectEnd) {
+        let stats = match end {
+            ObjectEnd::Complete(stats) => {
+                assert_eq!(self.change, None);
+                stats
+            }
+            ObjectEnd::Stopped { stats, change, .. } => {
+                assert_eq!(self.change.as_ref(), Some(change));
+                stats
+            }
+            _ => unreachable!("unexpected end: {end:?}"),
+        };
+        let columns = self.configuration.as_ref().unwrap().columns.len();
+        assert_eq!(stats.samples as usize * columns, self.pcm.len());
+        assert_eq!(stats.payloads as usize, self.payloads.len());
+    }
 }
 
 impl ObjectSink for Capture {
     fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+        self.in_order(&event);
         match event {
             ObjectEvent::Opened(config) => {
                 assert!(self.configuration.replace(config.clone()).is_none());
                 assert_eq!((config.section, config.first_sample), (0, 0));
             }
-            ObjectEvent::Finding(ObjectFinding::CarrierCrc { unit, status }) => {
+            ObjectEvent::Finding(ObjectFinding::CarrierCrc { unit, status, .. }) => {
                 self.groups.push((unit, status));
             }
             ObjectEvent::Metadata(m) => {
@@ -118,6 +175,7 @@ fn read_with(
     };
     let reader = io::BufReader::with_capacity(4 << 20, reader);
     let end = decode_object_reader(reader, options, &mut out).unwrap();
+    out.ended_as_told(&end);
     (end, out)
 }
 
@@ -231,12 +289,16 @@ fn truehd_with_layout(rate: u32, count: usize, declared_columns: u8) -> Vec<u8> 
 }
 
 fn damf_pcm(bytes: &[u8], key: &str) -> Vec<i32> {
+    damf_pcm_with(bytes, key, &ObjectOptions::default())
+}
+
+fn damf_pcm_with(bytes: &[u8], key: &str, options: &ObjectOptions) -> Vec<i32> {
     let dir = std::env::temp_dir().join(format!("object-reader-{key}-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let base = dir.join("test");
     let options = ObjectOptions {
         bed_conform: false,
-        ..ObjectOptions::default()
+        ..options.clone()
     };
     decode_objects(
         &Source::memory(key, bytes.to_vec()),
@@ -270,6 +332,8 @@ fn truehd_pcm_and_payload_order_at_both_rates() {
         let config = whole.configuration.as_ref().unwrap();
         assert_eq!(config.sample_rate, rate);
         assert_eq!(config.block_offset_factor, rate / 48_000);
+        // an identity another crate can write down
+        assert!(config.columns.contains(&ObjectColumn::Dynamic { index: 0 }));
         assert_eq!(whole.payloads.len(), 21);
         assert_eq!(whole.matches, vec![10; 21]);
         assert_eq!(
@@ -725,7 +789,7 @@ fn joc_flushes_the_old_configuration_before_stopping() {
     })
     .unwrap();
     let (end, out) = read(&bytes, &[137]);
-    let ObjectEnd::Stopped { stats, change } = end else {
+    let ObjectEnd::Stopped { stats, change, .. } = end else {
         panic!("{end:?}")
     };
     assert_eq!(change.unit, 3);
@@ -853,7 +917,7 @@ fn joc_ends_where_the_sampling_frequency_changes() {
     };
     let (_, want) = read(&whole[..start], &[4096]);
     let (end, out) = read(&saying_44100(&groups[half..], true), &[4096]);
-    let ObjectEnd::Stopped { stats, change } = end else {
+    let ObjectEnd::Stopped { stats, change, .. } = end else {
         panic!("{end:?}")
     };
     assert_eq!(change.reason, ObjectStopReason::SampleRate);
@@ -1077,7 +1141,7 @@ fn a_rate_change_returns_a_partial_result() {
     let first = truehd(48_000, 12);
     let second = truehd(96_000, 12);
     let (end, out) = read(&[first, second].concat(), &[4 << 20]);
-    let ObjectEnd::Stopped { stats, change } = end else {
+    let ObjectEnd::Stopped { stats, change, .. } = end else {
         panic!("{end:?}")
     };
     assert_eq!((stats.samples, change.unit), (480, 12));
@@ -1102,7 +1166,7 @@ fn a_late_unit_is_reported_before_the_rate_change() {
     before[at + 2..at + 4].copy_from_slice(&timing.to_be_bytes());
     oadec_truehd::repair_stream(&mut before);
     let (end, out) = read(&[before, truehd(96_000, 12)].concat(), &[23, 841]);
-    let ObjectEnd::Stopped { stats, change } = end else {
+    let ObjectEnd::Stopped { stats, change, .. } = end else {
         panic!("{end:?}")
     };
     assert_eq!((stats.samples, change.unit), (480, 12));
@@ -1401,4 +1465,355 @@ fn empty_and_cut_input_and_reader_error() {
         decode_object_reader(Broken, &opts, &mut out),
         Err(ObjectError::Io(_))
     ));
+}
+
+/// The calls come on the caller's thread, one at a time, and the reader is
+/// asked for more only between them.
+#[test]
+fn the_sink_is_called_on_the_callers_thread_between_two_reads() {
+    struct Between<'a> {
+        bytes: &'a [u8],
+        called: &'a Cell<bool>,
+        reads: &'a Cell<usize>,
+        thread: std::thread::ThreadId,
+    }
+    impl Read for Between<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            assert!(!self.called.get(), "a read during a call");
+            assert_eq!(std::thread::current().id(), self.thread);
+            self.reads.set(self.reads.get() + 1);
+            let n = buf.len().min(4096);
+            self.bytes.read(&mut buf[..n])
+        }
+    }
+    struct Called<'a> {
+        called: &'a Cell<bool>,
+        reads: &'a Cell<usize>,
+        thread: std::thread::ThreadId,
+        after: Vec<usize>,
+    }
+    impl ObjectSink for Called<'_> {
+        fn on_event(&mut self, _: ObjectEvent<'_>) -> SinkResult {
+            assert!(!self.called.replace(true), "a call during a call");
+            assert_eq!(std::thread::current().id(), self.thread);
+            self.after.push(self.reads.get());
+            self.called.set(false);
+            Ok(())
+        }
+    }
+    let thread = std::thread::current().id();
+    // longer than what is read before the codec is chosen
+    for bytes in [carrier::fixture(FIXTURE_512).repeat(4), truehd(48_000, 200)] {
+        let (called, reads) = (Cell::new(false), Cell::new(0));
+        let mut sink = Called {
+            called: &called,
+            reads: &reads,
+            thread,
+            after: Vec::new(),
+        };
+        let reader = Between {
+            bytes: &bytes,
+            called: &called,
+            reads: &reads,
+            thread,
+        };
+        decode_object_reader(reader, &ObjectStreamOptions::default(), &mut sink).unwrap();
+        // nothing is saved up for the end
+        sink.after.dedup();
+        assert!(sink.after.len() > 5, "{:?}", sink.after);
+    }
+}
+
+/// Whatever kind of event the sink refuses, the first of it or the last, it is
+/// the last call, and the error is the sink's own, whatever its type.
+#[test]
+fn no_call_follows_the_error_of_a_sink_at_any_kind_of_event() {
+    #[derive(Default)]
+    struct Refuse {
+        at: Option<usize>,
+        kinds: Vec<String>,
+    }
+    impl ObjectSink for Refuse {
+        fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+            let words = format!("{event:?}");
+            // `Metadata`, or of a finding `Finding(Gap`
+            let kind = words.split([' ', '{']).next().unwrap();
+            let kind = if kind.starts_with("Finding") {
+                kind
+            } else {
+                kind.split('(').next().unwrap()
+            };
+            self.kinds.push(kind.to_owned());
+            if self.at == Some(self.kinds.len()) {
+                return Err(io::Error::other("the receiver is full").into());
+            }
+            Ok(())
+        }
+    }
+    let joc_changes = [
+        &carrier::fixture(FIXTURE_512)[..],
+        &fixture_of_other_objects(),
+    ]
+    .concat();
+    let rate_changes = [truehd(48_000, 9), truehd(96_000, 9)].concat();
+    let options = ObjectStreamOptions::default();
+    for (bytes, finding) in [
+        (joc_changes, "Finding(CarrierCrc"),
+        (rate_changes, "Finding(ConfigChange(ObjectStop"),
+    ] {
+        let mut whole = Refuse::default();
+        let end = decode_object_reader(&bytes[..], &options, &mut whole);
+        assert!(matches!(end, Ok(ObjectEnd::Stopped { .. })), "{end:?}");
+        let kinds = whole.kinds;
+        for kind in ["Opened", finding, "Metadata", "Pcm"] {
+            let first = kinds.iter().position(|k| k == kind);
+            let last = kinds.iter().rposition(|k| k == kind);
+            for at in [first, last] {
+                let at = at.unwrap_or_else(|| panic!("no {kind} in {kinds:?}")) + 1;
+                let mut sink = Refuse {
+                    at: Some(at),
+                    ..Refuse::default()
+                };
+                let result = decode_object_reader(&bytes[..], &options, &mut sink);
+                assert_eq!(sink.kinds, kinds[..at], "{kind}");
+                let Err(ObjectError::Sink(e)) = result else {
+                    panic!("{kind}: {result:?}")
+                };
+                assert!(e.is::<io::Error>(), "{e:?}");
+            }
+        }
+    }
+}
+
+/// A JOC stream whose columns are not those of [`FIXTURE_512`].
+fn fixture_of_other_objects() -> Vec<u8> {
+    carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3")
+}
+
+/// Where the reader fails, what came before it stands as the whole stream has
+/// it, and what the decoder still holds is not delivered.
+#[test]
+fn an_error_of_the_reader_ends_the_delivery_where_it_is() {
+    struct Fails<'a>(&'a [u8]);
+    impl Read for Fails<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(io::Error::other("the line is down"));
+            }
+            let n = buf.len().min(511);
+            self.0.read(&mut buf[..n])
+        }
+    }
+    // cut behind what is read before the codec is chosen
+    for bytes in [carrier::fixture(FIXTURE_512).repeat(4), truehd(48_000, 200)] {
+        let whole = read(&bytes, &[4096]).1;
+        assert!(bytes.len() > 100 << 10, "{}", bytes.len());
+        let half = &bytes[..90 << 10];
+        let mut out = Capture::default();
+        let end = decode_object_reader(Fails(half), &ObjectStreamOptions::default(), &mut out);
+        assert!(
+            matches!(&end, Err(ObjectError::Io(e)) if e.to_string().contains("the line is down")),
+            "{end:?}"
+        );
+        assert!(!out.events.is_empty() && out.events.len() < whole.events.len());
+        assert_eq!(out.events, whole.events[..out.events.len()]);
+        assert!(out.pcm == whole.pcm[..out.pcm.len()]);
+        // the end of a stream cut there has the rows the decoder holds
+        let cut = read(half, &[4096]).1;
+        assert!(cut.pcm.len() >= out.pcm.len());
+        if whole.configuration.unwrap().codec == ObjectCodec::Eac3Joc {
+            assert!(cut.pcm.len() > out.pcm.len());
+        }
+    }
+}
+
+/// The place of a payload has its container offset in it, and with the factor
+/// of the configuration a receiver finds the blocks and the ramps on the PCM
+/// from the fields alone, where the timeline of the decode to files has them.
+#[test]
+fn the_fields_of_a_payload_place_its_blocks_and_ramps() {
+    #[derive(Default)]
+    struct Places {
+        rate: u32,
+        factor: u32,
+        timeline: Timeline,
+        payloads: usize,
+        raw: Vec<u32>,
+    }
+    impl ObjectSink for Places {
+        fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+            match event {
+                ObjectEvent::Opened(config) => {
+                    self.rate = config.sample_rate;
+                    self.factor = config.block_offset_factor;
+                    self.timeline.set_truehd_rate(config.sample_rate);
+                }
+                ObjectEvent::Metadata(m) => {
+                    let timing = &m.payload.object_element().unwrap().timing;
+                    // at the double rate the last bit of the offset is not read
+                    let read = m.container_offset / self.factor * self.factor;
+                    assert_eq!(
+                        m.first_sample,
+                        m.base_sample
+                            + u64::from(read)
+                            + u64::from(timing.sample_offset) * u64::from(self.factor)
+                    );
+                    let factor = u64::from(self.factor);
+                    let block = timing.blocks[0];
+                    let begins =
+                        m.first_sample + 32 * u64::from(block.block_offset_factor) * factor;
+                    let ramp = u32::from(block.ramp_duration) * self.factor;
+                    assert!(block.block_offset_factor > 0 && ramp > 0);
+                    let mut events = Vec::new();
+                    self.timeline.push(
+                        m.payload,
+                        m.base_sample,
+                        u64::from(m.container_offset),
+                        |e| {
+                            let ramp = match &e.state {
+                                ElementState::Bed(bed) => bed.ramp,
+                                ElementState::Object(object) => object.ramp,
+                            };
+                            events.push((e.sample_pos, ramp));
+                        },
+                    )?;
+                    if self.payloads == 0 {
+                        assert!(!events.is_empty());
+                    }
+                    for event in events {
+                        assert_eq!(event, (begins, ramp));
+                    }
+                    self.payloads += 1;
+                    self.raw.push(m.container_offset);
+                }
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+    for rate in [48_000, 96_000] {
+        let mut places = Places::default();
+        let bytes = truehd(rate, 21);
+        decode_object_reader(&bytes[..], &ObjectStreamOptions::default(), &mut places).unwrap();
+        assert_eq!((places.rate, places.factor), (rate, rate / 48_000));
+        // the offset is told as the container has it
+        assert_eq!(places.raw, [5; 21]);
+    }
+}
+
+/// Behind missing access units the samples are what was decoded, a burst with
+/// them, which a decode to files mutes unless it is told to keep it. The loss
+/// is told, and adds no samples.
+#[test]
+fn a_burst_after_a_loss_is_delivered_as_decoded() {
+    let mut bytes = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.mlp");
+    let unit = |bytes: &[u8], n: usize| {
+        (0..n).fold(0, |at, _| {
+            at + oadec_truehd::AuHeader::parse(&bytes[at..])
+                .unwrap()
+                .length_bytes()
+        })
+    };
+    let sound = read(&bytes, &[4096]).1;
+    let (from, to) = (unit(&bytes, 14), unit(&bytes, 15));
+    bytes.drain(from..to);
+    let (ObjectEnd::Complete(stats), out) = read(&bytes, &[4096]) else {
+        panic!("a loss stopped the reader");
+    };
+    let columns = out.configuration.as_ref().unwrap().columns.len();
+    assert_eq!(out.pcm.len(), sound.pcm.len() - 40 * columns);
+    assert!(stats.errors > 0);
+    assert!(
+        out.events
+            .iter()
+            .any(|e| e.starts_with("Finding(Gap") && e.ends_with("bytes: 0, samples: Some(40) })"))
+    );
+    // to the next restart header, that of unit 125, which is 124 now; from
+    // there the decode to files lies later by what it fills the gap with
+    let stretch = 14 * 40 * columns..124 * 40 * columns;
+    let of = |on_burst| {
+        let options = ObjectOptions {
+            on_burst,
+            ..ObjectOptions::default()
+        };
+        damf_pcm_with(&bytes, &format!("burst-{on_burst:?}"), &options)
+    };
+    let (kept, muted) = (of(Some(OnBurst::Keep)), of(None));
+    assert!(out.pcm[..stretch.end] == kept[..stretch.end]);
+    assert!(out.pcm[..stretch.start] == muted[..stretch.start]);
+    assert!(out.pcm[stretch.clone()] != muted[stretch.clone()]);
+    let quiet = |pcm: &[i32]| pcm[stretch.clone()].iter().filter(|&&s| s == 0).count();
+    assert!(quiet(&muted) > quiet(&out.pcm));
+}
+
+/// A call delivers one section: the programme that follows a change is not
+/// opened, whatever changes, though it would decode by itself.
+#[test]
+fn the_default_never_opens_a_second_section() {
+    let joc = carrier::fixture(FIXTURE_512);
+    let other = fixture_of_other_objects();
+    for (first, second, reason) in [
+        (
+            truehd(48_000, 12),
+            truehd(96_000, 12),
+            ObjectStopReason::SampleRate,
+        ),
+        (joc, other, ObjectStopReason::JocMapping),
+    ] {
+        assert!(matches!(read(&second, &[4096]).0, ObjectEnd::Complete(_)));
+        let (alone, told) = read(&first, &[4096]);
+        let ObjectEnd::Complete(alone) = alone else {
+            panic!("{alone:?}")
+        };
+        let (end, out) = read(&[first.clone(), second].concat(), &[4096]);
+        let ObjectEnd::Stopped { stats, change, .. } = end else {
+            panic!("{end:?}")
+        };
+        assert_eq!(change.reason, reason);
+        assert_eq!(change.offset, first.len() as u64);
+        // the first section to its end, its last samples too
+        assert_eq!(stats, alone);
+        assert!(out.pcm == told.pcm);
+        assert_eq!(out.events[..told.events.len()], told.events);
+        let opened = out.events.iter().filter(|e| e.starts_with("Opened"));
+        assert_eq!(opened.count(), 1);
+    }
+}
+
+/// A finding on the second payload of a unit comes before the first payload
+/// too: a receiver knows all that is said of a unit when its metadata begins.
+#[test]
+fn the_damage_of_a_later_payload_comes_before_the_first_of_its_unit() {
+    let bytes = carrier::fixture(FIXTURE_512);
+    let joc = carrier::joc_payloads(&bytes);
+    let header = oadec_emdf::joc::JocHeader::parse(joc[2].as_ref().unwrap()).unwrap();
+    let whole = payload(header.num_objects);
+    let empty = Payload {
+        elements: Vec::new(),
+        ..Payload::dynamic(header.num_objects)
+    }
+    .write()
+    .unwrap();
+    let bytes = carrier::with_containers(&bytes, |group| {
+        let second = if group == 2 { &empty } else { &whole };
+        Some(carrier::emdf_container(&[
+            (PAYLOAD_ID_OAMD, &whole),
+            (PAYLOAD_ID_JOC, joc[group].as_ref().unwrap()),
+            (PAYLOAD_ID_OAMD, second),
+        ]))
+    })
+    .unwrap();
+    let (end, out) = read(&bytes, &[4096]);
+    assert!(matches!(end, ObjectEnd::Complete(_)), "{end:?}");
+    let damage =
+        "Finding(Damaged { unit: 2, count: 1, reason: \"incomplete OAMD payload\" })".to_owned();
+    let told = out.events.iter().position(|e| *e == damage).unwrap();
+    let of_the_unit = |ordinal: usize| {
+        let start = format!("Metadata(OamdRef {{ unit: 2, ordinal: {ordinal},");
+        out.events.iter().position(|e| e.starts_with(&start))
+    };
+    assert_eq!(
+        (of_the_unit(0), of_the_unit(1)),
+        (Some(told + 1), Some(told + 2))
+    );
 }
