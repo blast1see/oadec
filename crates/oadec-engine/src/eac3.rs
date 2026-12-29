@@ -4445,7 +4445,7 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
     f.note(p.headers_lost, HEADERS_LOST);
     f.note(
         p.program.leading_silence_dropped,
-        "samples of silence before the first sound frame left out, more than the bytes there last at 32 kbit/s",
+        "samples of silence before the first sound frame left out, more than 16 for each byte there",
     );
     f.first_problem(p.first_fault.as_deref());
     f.note(p.missing.filled(), "gaps filled with silence");

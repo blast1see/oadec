@@ -696,8 +696,8 @@ pub struct ProgramStats {
     /// never more than [`MAX_PENDING_GROUPS`].
     pub max_pending_groups: usize,
     /// Samples of silence that damaged syncframes before the first sound one
-    /// asked for and did not get: together they stand for no more than a
-    /// stream of 32 kbit/s has in their bytes (12 samples a byte at 48 kHz).
+    /// asked for and did not get: together they stand for no more than 16
+    /// samples for each byte of the independent ones.
     pub leading_silence_dropped: u64,
     /// Decode errors per substream.
     pub decode_errors: BTreeMap<SubstreamKey, u64>,
@@ -847,12 +847,6 @@ impl TrustedHeader {
         effective.chanmap = self.chanmap;
         effective
     }
-}
-
-/// The bits of a damaged frame that says `rate`, times that rate: what
-/// [`LEAD_BIT_RATE`] divides to samples.
-fn lead_bits(input: &FrameInput<'_>, rate: u32) -> u64 {
-    input.bytes.len() as u64 * 8 * u64::from(rate)
 }
 
 fn same_format(a: &FrameHeader, b: &FrameHeader) -> bool {
@@ -1041,10 +1035,63 @@ struct Prefix {
 const PREFIX_MICROS: u64 = 2_001_000;
 const PREFIX_BYTES: usize = 16 * 1024 * 1024;
 const PREFIX_FRAMES: usize = 72 * 384;
-/// What the header of a damaged syncframe says of its length cannot be
-/// checked, and a few bytes could say hours. The silence before the first
-/// sound frame of a programme is no longer than its bytes last at this rate.
-const LEAD_BIT_RATE: u64 = 32_000;
+
+/// The most samples of silence for each byte of the damaged frames before the
+/// first sound one: 24 kbit/s at 48 kHz.
+const LEAD_SAMPLES_PER_BYTE: u64 = 16;
+
+/// The silence before the first sound independent frame of the programme.
+///
+/// What the header of a damaged frame says of its length cannot be checked,
+/// and a few bytes could say hours. So all the damaged independent frames
+/// there together stand for [`LEAD_SAMPLES_PER_BYTE`] at most, whatever rate
+/// they say. Behind the first sound frame a damaged one has the time its
+/// header says.
+#[derive(Debug, Default)]
+struct Lead {
+    /// The bytes of the damaged frames before the first sound one.
+    bytes: u64,
+    /// The samples of those of them that were concealed each in its place.
+    given: u64,
+    /// The samples of the others, which are silence before the next group.
+    waiting: u64,
+    /// The first sound frame has come.
+    begun: bool,
+}
+
+impl Lead {
+    /// Whether a damaged frame of so many bytes is concealed in its place.
+    /// Behind one that waits none is, so that the silence is in one piece.
+    fn conceals(&mut self, bytes: usize, samples: usize) -> bool {
+        if self.begun {
+            return true;
+        }
+        let bytes = self.bytes.saturating_add(bytes as u64);
+        let given = self.given.saturating_add(samples as u64);
+        let fits = self.waiting == 0 && given <= bytes.saturating_mul(LEAD_SAMPLES_PER_BYTE);
+        if fits {
+            (self.bytes, self.given) = (bytes, given);
+        }
+        fits
+    }
+
+    /// Adds a damaged frame that is not concealed in its place.
+    fn wait(&mut self, bytes: usize, samples: usize) {
+        self.waiting = self.waiting.saturating_add(samples as u64);
+        self.bytes = self.bytes.saturating_add(bytes as u64);
+    }
+
+    /// A sound frame has come. Behind the first, gives the samples that were
+    /// asked for before it and the ones of them there is no room for.
+    fn begin(&mut self) -> (u64, u64) {
+        let asked = self.waiting;
+        if !std::mem::replace(&mut self.begun, true) {
+            let most = self.bytes.saturating_mul(LEAD_SAMPLES_PER_BYTE);
+            self.waiting = asked.min(most.saturating_sub(self.given));
+        }
+        (asked, asked - self.waiting)
+    }
+}
 
 impl Prefix {
     fn push(&mut self, input: &FrameInput<'_>, damaged: bool) -> bool {
@@ -1182,14 +1229,10 @@ pub struct ProgramDecoder {
     open: Option<GroupSlot>,
     pending: VecDeque<GroupSlot>,
     prefix_ready: VecDeque<ProgramFrame>,
-    prefix_silence: u64,
-    /// The bits of the damaged independent frames before the first sound one,
-    /// each times the sampling frequency it says; and the samples of silence
-    /// that were given for them.
-    lead_bits: u64,
-    lead_given: u64,
-    /// A sound independent frame of the programme has come.
-    begun: bool,
+    lead: Lead,
+    /// The last independent frame is a damaged one that is not concealed in
+    /// its place, and so are the damaged dependent frames behind it.
+    apart: bool,
     prefix_crc_frames: u64,
     prefix_exhausted: bool,
     next_group: u64,
@@ -1255,10 +1298,8 @@ impl ProgramDecoder {
             open: None,
             pending: VecDeque::new(),
             prefix_ready: VecDeque::new(),
-            prefix_silence: 0,
-            lead_bits: 0,
-            lead_given: 0,
-            begun: false,
+            lead: Lead::default(),
+            apart: false,
             prefix_crc_frames: 0,
             prefix_exhausted: false,
             next_group: 0,
@@ -1495,7 +1536,7 @@ impl ProgramDecoder {
             }
             return Ok(());
         }
-        self.push_position(input, damaged)
+        self.push_position(input, damaged, false)
     }
 
     fn resolve_prefix(&mut self, at_end: bool) -> Result<()> {
@@ -1518,33 +1559,17 @@ impl ProgramDecoder {
             self.unit.previous = prefix.unit.previous;
         }
         let mut concealed_micros = 0;
-        let mut too_short = false;
         for frame in prefix.frames {
             let input = frame.input();
             let damaged = self.conceals_crc(&input);
-            if damaged && let Some(h) = self.header_for(&input) {
-                let samples = h.samples() as u64;
-                if h.stream_type != StreamType::Dependent {
-                    too_short = false;
-                    if h.substream_id == self.config.programme.unwrap_or(0) {
-                        concealed_micros += samples * 1_000_000 / u64::from(h.sample_rate);
-                        if !self.begun {
-                            let bits = self.lead_bits + lead_bits(&input, h.sample_rate);
-                            let given = self.lead_given + samples;
-                            // behind one that was, the silence is in one place
-                            too_short = self.prefix_silence > 0 || given > bits / LEAD_BIT_RATE;
-                            if !too_short {
-                                (self.lead_bits, self.lead_given) = (bits, given);
-                            }
-                        }
-                    }
-                }
-                if too_short || concealed_micros >= PREFIX_MICROS * 2 {
-                    self.unbound_crc(&input)?;
-                    continue;
-                }
+            if damaged
+                && let Some(h) = self.header_for(&input)
+                && h.stream_type != StreamType::Dependent
+                && h.substream_id == self.config.programme.unwrap_or(0)
+            {
+                concealed_micros += h.samples() as u64 * 1_000_000 / u64::from(h.sample_rate);
             }
-            self.push_position(&input, damaged)?;
+            self.push_position(&input, damaged, concealed_micros >= PREFIX_MICROS * 2)?;
             while let Some(frame) = self.pop_group() {
                 self.prefix_ready.push_back(frame);
             }
@@ -1552,7 +1577,10 @@ impl ProgramDecoder {
         Ok(())
     }
 
-    fn push_position(&mut self, input: &FrameInput<'_>, damaged: bool) -> Result<()> {
+    /// Takes a frame in its place among the substreams. A damaged independent
+    /// one that comes `late`, or has no room in the [`Lead`], is only counted.
+    fn push_position(&mut self, input: &FrameInput<'_>, damaged: bool, late: bool) -> Result<()> {
+        let wanted = self.config.programme.unwrap_or(0);
         if damaged {
             self.unit.finish_first(input.header);
             let Some(trusted) = self.unit.for_damaged(input) else {
@@ -1560,15 +1588,40 @@ impl ProgramDecoder {
             };
             let trusted = trusted.for_input(input);
             let effective = trusted.bind(input);
-            self.push_group(&effective)?;
+            let h = effective.header;
+            if h.stream_type != StreamType::Dependent {
+                self.apart = late
+                    || h.substream_id == wanted
+                        && !self.lead.conceals(input.bytes.len(), h.samples());
+            }
+            if self.apart {
+                self.unbound_crc(&effective)?;
+            } else {
+                self.push_group(&effective)?;
+            }
             self.unit.record(&effective, true);
         } else {
-            self.begun |= input.header.stream_type != StreamType::Dependent
-                && input.header.substream_id == self.config.programme.unwrap_or(0);
+            if input.header.stream_type != StreamType::Dependent {
+                self.apart = false;
+                if input.header.substream_id == wanted {
+                    self.begin_lead();
+                }
+            }
             self.push_group(input)?;
             self.unit.record(input, false);
         }
         Ok(())
+    }
+
+    fn begin_lead(&mut self) {
+        let (asked, dropped) = self.lead.begin();
+        if dropped > 0 {
+            self.stats.leading_silence_dropped += dropped;
+            self.stats.note(format!(
+                "group {}: the damaged syncframes before it say {asked} samples, and their bytes are too few for {dropped} of them",
+                self.next_group
+            ));
+        }
     }
 
     fn unbound_crc(&mut self, input: &FrameInput<'_>) -> Result<()> {
@@ -1589,8 +1642,7 @@ impl ProgramDecoder {
         } else {
             if raw.substream_id == wanted {
                 self.note_withheld(input);
-                self.prefix_silence += raw.samples() as u64;
-                self.lead_bits += lead_bits(input, raw.sample_rate);
+                self.lead.wait(input.bytes.len(), raw.samples());
                 self.prefix_crc_frames += 1;
             } else if self.config.programme.is_none() {
                 self.note_withheld(input);
@@ -1600,23 +1652,6 @@ impl ProgramDecoder {
         self.unit.damaged = true;
         self.unit.crc_failed = true;
         Ok(())
-    }
-
-    /// The silence of the unresolved frames so far, as long as it may be.
-    fn take_lead(&mut self) -> u64 {
-        let asked = std::mem::take(&mut self.prefix_silence);
-        let room = (self.lead_bits / LEAD_BIT_RATE).saturating_sub(self.lead_given);
-        let given = asked.min(room);
-        self.lead_given += given;
-        if given < asked {
-            let dropped = asked - given;
-            self.stats.leading_silence_dropped += dropped;
-            self.stats.note(format!(
-                "group {}: the damaged syncframes before it say {asked} samples, and their bytes are too few for {dropped} of them",
-                self.next_group
-            ));
-        }
-        given
     }
 
     /// The trusted identity of this frame, if its access unit is known.
@@ -1774,18 +1809,13 @@ impl ProgramDecoder {
         let slot = self.slot_for(key);
         if !dependent {
             self.close_open_group()?;
-            let leading_silence = if self.prefix_silence > 0 {
-                self.take_lead()
-            } else {
-                0
-            };
             self.open = Some(GroupSlot {
                 index: self.next_group,
                 offset: input.offset,
                 unresolved_crc: false,
                 undecoded_dependents: 0,
                 undecoded_carrier_crc: None,
-                leading_silence,
+                leading_silence: std::mem::take(&mut self.lead.waiting),
                 leading_crc_frames: std::mem::take(&mut self.prefix_crc_frames),
                 members: Vec::new(),
                 core: Some(slot),
@@ -2447,9 +2477,28 @@ mod tests {
         for _ in 0..64 {
             decoder.push(&broken, &header).unwrap();
         }
-        assert_eq!(decoder.prefix_silence, 64 * 1536);
+        assert_eq!(decoder.lead.waiting, 64 * 1536);
         assert!(decoder.prefix.is_none());
         assert!(decoder.pop().is_none());
+    }
+
+    /// The fields of a header are public, and a stream may be of any length:
+    /// no number of samples or bytes goes over.
+    #[test]
+    fn r20_p8_the_silence_at_the_beginning_does_not_overflow() {
+        let mut lead = Lead::default();
+        assert!(lead.conceals(usize::MAX, usize::MAX));
+        assert!(lead.conceals(usize::MAX, usize::MAX));
+        assert_eq!((lead.bytes, lead.given), (u64::MAX, u64::MAX));
+        let mut lead = Lead::default();
+        assert!(!lead.conceals(1, usize::MAX));
+        for _ in 0..3 {
+            lead.wait(usize::MAX, usize::MAX);
+        }
+        assert_eq!((lead.bytes, lead.waiting), (u64::MAX, u64::MAX));
+        assert_eq!(lead.begin(), (u64::MAX, 0));
+        lead.wait(usize::MAX, usize::MAX);
+        assert_eq!(lead.begin(), (u64::MAX, 0));
     }
 
     /// Each counter the verdict reads, one at a time.

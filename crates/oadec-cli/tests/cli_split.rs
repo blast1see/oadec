@@ -777,3 +777,35 @@ fn r20_p8_channels_that_change_substreams_are_no_change_of_layout() {
     assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stdout));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Eight damaged bytes before a 7.1 programme, and a damaged dependent frame
+/// in its first group: the output is one file of eight channels, whichever
+/// the policy.
+#[test]
+fn r20_p8_a_short_damaged_beginning_is_no_change_of_layout() {
+    let dir = temp("short-beginning");
+    let mut groups = groups(&fixture("eac3-71-tones.ec3"));
+    groups.truncate(6);
+    let mut short = groups[0][0][..8].to_vec();
+    short[2..4].copy_from_slice(&[0, 3]);
+    let middle = groups[0][1].len() / 2;
+    groups[0][1][middle] ^= 0x5A;
+    let stream = [short, groups.concat().concat()].concat();
+    for policy in ["stop", "fixed", "split"] {
+        let out = dir.join(format!("{policy}.wav"));
+        let args = ["--on-layout-change", policy];
+        let ran = decode(&dir, "in", &stream, &args, &out);
+        let said = text(&ran.stderr);
+        assert_eq!(ran.status.code(), Some(7), "{policy}: {said}");
+        let file = std::fs::read(&out).expect("written under its own name");
+        let (channels, _, data) = wave(&file);
+        let samples = 8 * 16 + 6 * 1536;
+        assert_eq!(
+            (channels, data.len()),
+            (8, samples * 8 * 4),
+            "{policy}: {said}"
+        );
+        assert!(!dir.join(format!("{policy}.002.wav")).exists(), "{policy}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

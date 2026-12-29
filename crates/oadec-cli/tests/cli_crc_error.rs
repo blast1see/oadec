@@ -438,7 +438,7 @@ fn startup_overflow_keeps_silence_and_leaves_another_programme_alone() {
 }
 
 /// Damaged syncframes of eight bytes before the first sound one each say 1536
-/// samples: the output has the silence their bytes last at 32 kbit/s, and
+/// samples: the output has 16 samples of silence for each byte of them, and
 /// what is left out is said, in a decode of the channels and of the objects.
 #[test]
 fn r20_p8_a_few_damaged_bytes_do_not_begin_with_hours_of_silence() {
@@ -449,7 +449,7 @@ fn r20_p8_a_few_damaged_bytes_do_not_begin_with_hours_of_silence() {
     short[..6].copy_from_slice(&sound[0].1[..6]);
     short[2..4].copy_from_slice(&[0, 3]);
     assert!(!crc_ok(&short, &FrameHeader::parse(&short).unwrap()));
-    for (count, silence, dropped) in [(62, 5952, 89_280), (1000, 96_000, 1_440_000)] {
+    for (count, silence, dropped) in [(62, 7936, 87_296), (1000, 128_000, 1_408_000)] {
         let mut bytes = short.repeat(count);
         bytes.extend([sound[0].1, sound[1].1].concat());
         let input = dir.join("in.ec3");
