@@ -163,7 +163,7 @@ default builds.
 # Fuzzing
 
 `crates/oadec-fuzz` holds what must be true of the parsers and decoders
-whatever bytes they are given, as twenty-one plain functions (twenty in `src/targets.rs`,
+whatever bytes they are given, as twenty-two plain functions (twenty-one in `src/targets.rs`,
 `verdict_parity` in `src/parity.rs`): the
 TrueHD extractor, the access-unit and segment parsers, the TrueHD decoder, the
 EMDF container in both its carriages, the OAMD and JOC payloads, and the frame
@@ -175,8 +175,9 @@ decoded in one pass (`truehd_multi`), a stream pushed in pieces
 (`truehd_threads`), the stages of a pass told the same units however its reads
 are cut (`pipeline_push`), records given to a spool and read back
 (`spool_merge`), the check of a finished DAMF set and of an ADM BWF file
-([`master-check`](master-check.md): `master_damf`, `master_adm`), and the reader
-of Matroska tracks, from a file and from a pipe (`mkv_demux`). The unit parser, the
+([`master-check`](master-check.md): `master_damf`, `master_adm`), the reader
+of Matroska tracks, from a file and from a pipe (`mkv_demux`), and that of MP4
+tracks (`mp4_demux`). The unit parser, the
 TrueHD decoder and the decode on threads are there twice, the second time on
 the input with its checksums put right first (below), which is what gets a changed field past
 the checksum over it and into the code behind. A function takes bytes

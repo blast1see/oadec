@@ -155,6 +155,7 @@ targets!(
     master_damf,
     master_adm,
     mkv_demux,
+    mp4_demux,
 );
 
 /// A target added to the crate and not to the list above would never run.

@@ -19,6 +19,9 @@ use crate::masters::Odd;
 /// The writer the tests of `oadec-mkv` make their files with.
 #[path = "../../oadec-mkv/tests/common/mod.rs"]
 mod mkv;
+/// And that of `oadec-mp4`.
+#[path = "../../oadec-mp4/tests/common/mod.rs"]
+mod mp4;
 
 /// Pieces of one kind taken from one stream.
 const PIECES: usize = 6;
@@ -563,6 +566,7 @@ impl Seeds {
         }
         seeds.add_written();
         seeds.add_matroska();
+        seeds.add_mp4();
         Ok(seeds)
     }
 
@@ -669,6 +673,109 @@ impl Seeds {
         for file in files {
             for first in [0, 200] {
                 self.push("mkv_demux", [&[first][..], &file].concat());
+            }
+        }
+    }
+
+    /// Small MP4 files that hold between them everything the reader has a
+    /// branch for: the ways to write sizes and offsets, tables before the
+    /// media data and behind them, samples of more than one frame, tracks
+    /// that are refused, and fragments whose offsets and defaults come from
+    /// each place they can. The first byte is the target's.
+    pub fn add_mp4(&mut self) {
+        use mp4::{
+            FROM_MOOF, SIZE, Trak, ac3_frame, bx, dinf, first, fragment, full, hdlr, last, mvex,
+            sizes, sound, stsd, syncframe, table, tfdt, tfhd, trun, units, words,
+        };
+        let units = units();
+        let of = sizes(&units);
+        let media = units.concat();
+        let core: Vec<Vec<u8>> = (0..5).map(ac3_frame).collect();
+        let joint: Vec<Vec<u8>> = (1..5u8)
+            .map(|i| [syncframe(64, i), syncframe(40, i)].concat())
+            .collect();
+        let mut files = Vec::new();
+        for each in [1, 3] {
+            let mut trak = Trak::new(1, b"mlpa", &of, each);
+            files.push(first(&[trak.clone()], &[], &media));
+            trak.long = true;
+            let edits = [1000, u32::MAX, 0x1_0000, 5000, 96, 0x1_0000];
+            trak.edts = bx(b"edts", &table(b"elst", 2, &edits));
+            trak.in_mdia = full(b"elng", 0, 0, b"tr-TR\0");
+            trak.stts = table(b"stts", 2, &[2, 40, 5, 80]);
+            files.push(last(&[trak], &[], &media));
+        }
+        let mut one = Trak::new(1, b"ac-3", &sizes(&core), 2);
+        one.sizes = full(b"stsz", 0, 0, &words(&[128, 5]));
+        files.push(first(&[one], &[], &core.concat()));
+        for (bits, packed) in [
+            (4, &[0x68, 0x80][..]),
+            (8, &[6, 8, 8]),
+            (16, &[0, 6, 0, 8, 0, 8]),
+        ] {
+            let mut trak = Trak::new(1, b"ec-3", &[6, 8, 8], 2);
+            let head = words(&[bits, 3]);
+            trak.sizes = full(b"stz2", 0, 0, &[&head, packed].concat());
+            let frames = [syncframe(6, 1), syncframe(8, 2), syncframe(8, 3)];
+            files.push(last(&[trak], &[], &frames.concat()));
+        }
+        // two tracks in turn, and others that are refused
+        let mut video = Trak::new(1, b"avc1", &[50; 4], 1);
+        let mut audio = Trak::new(2, b"ec-3", &sizes(&joint), 1);
+        let mut turns = Vec::new();
+        for (i, sample) in joint.iter().enumerate() {
+            video.offsets[i] = turns.len() as u64;
+            turns.extend([0xee; 50]);
+            audio.offsets[i] = turns.len() as u64;
+            turns.extend(sample);
+        }
+        let entry = |kind, boxes: &[u8]| stsd(&[bx(kind, &sound(1, 1, boxes))]);
+        let mut hidden = Trak::new(3, b"mlpa", &[], 1);
+        hidden.stsd = entry(b"mlpa", &bx(b"sinf", &bx(b"frma", b"mlpa")));
+        let mut away = Trak::new(4, b"mlpa", &[], 1);
+        away.dinf = dinf(0);
+        away.hdlr = hdlr(b"soun", b"\x05Sound");
+        files.push(first(&[video, audio, hidden, away], &[], &turns));
+        // fragments
+        let empty = [Trak::new(1, b"avc1", &[], 1), Trak::new(2, b"mlpa", &[], 1)];
+        let init = first(&empty, &mvex(&[[1, 1, 1, 50], [2, 1, 40, 0]]), &[]);
+        let shared = [&[0xee; 50][..], &media].concat();
+        let picture = |flags: u32, base: i64| {
+            let run = full(b"trun", 0, 1, &words(&[1, base as u32]));
+            [tfhd(1, flags, &[]), run].concat()
+        };
+        let flagged = |base: i64| {
+            let runs = [trun(&of[..3], Some(50), base), trun(&of[3..], None, 0)].concat();
+            let sound = [tfhd(2, FROM_MOOF, &[]), tfdt(80), runs].concat();
+            vec![picture(FROM_MOOF, base), sound]
+        };
+        let implied = |base: i64| {
+            // the flags of the first
+            let run = [words(&[7, 0]), words(&of)].concat();
+            let run = full(b"trun", 0, SIZE | 0x4, &run);
+            let sound = [tfhd(2, 0x28, &words(&[80, 0])), run].concat();
+            vec![picture(0, base), sound]
+        };
+        let stated = |base: i64| {
+            // the flags of each sample
+            let entries: Vec<u32> = of.iter().flat_map(|&size| [40, size, 0, 1]).collect();
+            let data = [words(&[7, base as u32 + 50 - 9]), words(&entries)].concat();
+            let run = full(b"trun", 1, SIZE | 0xd01, &data);
+            let base = (init.len() as u64 + 9).to_be_bytes();
+            vec![[tfhd(2, 1, &base), run].concat()]
+        };
+        files.push([&init[..], &fragment(stated, &shared)].concat());
+        let two = [fragment(flagged, &shared), fragment(implied, &shared)].concat();
+        files.push([&init[..], &two].concat());
+        // samples in the tables first, and a cut
+        let begun = Trak::new(2, b"mlpa", &of, 2);
+        let begun = first(&[begun], &mvex(&[[1, 1, 1, 50], [2, 1, 40, 0]]), &media);
+        let whole = [begun, two].concat();
+        files.push(whole[..whole.len() - 700].to_vec());
+        files.push(whole);
+        for file in files {
+            for first in [0, 200] {
+                self.push("mp4_demux", [&[first][..], &file].concat());
             }
         }
     }
@@ -928,6 +1035,43 @@ mod tests {
         seeds.add_truehd(&[]);
         seeds.add_ac3(&[]);
         assert!(seeds.is_empty());
+    }
+
+    /// Each has a track that is read, and all but the one that is cut are
+    /// read to their end without a word.
+    #[test]
+    fn the_mp4_seeds_are_files_that_are_read() {
+        use std::io::Read;
+        let mut cut = 0;
+        for seed in fixtures().of("mp4_demux") {
+            let demux = oadec_mp4::Demux::probe_seekable(std::io::Cursor::new(&seed[1..]));
+            let demux = demux.expect("it opens");
+            let track = demux.tracks().iter().find(|t| t.unsupported.is_none());
+            let key = track.expect("one is read").key();
+            let mut reader = demux.select(key).unwrap();
+            let mut bytes = Vec::new();
+            cut += u32::from(reader.read_to_end(&mut bytes).is_err());
+            assert!(!bytes.is_empty());
+        }
+        // the one that is cut, twice
+        assert_eq!(cut, 2);
+    }
+
+    /// Tables that a file has and a pipe does not hold are no difference
+    /// between the two that would matter.
+    #[test]
+    fn a_pipe_may_refuse_the_tables_of_an_mp4_file() {
+        let count = oadec_mp4::limits::TABLES as usize / 4 + 1;
+        let trak = mp4::Trak::new(1, b"mlpa", &vec![8; count], count);
+        let file = mp4::first(&[trak], &[], &mp4::unit(8, true, 0));
+        let demux = oadec_mp4::Demux::probe(&file[..]).unwrap();
+        let key = demux.tracks()[0].key();
+        let refused = demux.select(key);
+        assert!(matches!(
+            refused,
+            Err(oadec_mp4::Error::TablesTooLarge { .. })
+        ));
+        crate::targets::mp4_demux(&[&[255], &file[..]].concat());
     }
 
     #[test]

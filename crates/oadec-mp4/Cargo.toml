@@ -1,0 +1,15 @@
+[package]
+name = "oadec-mp4"
+description = "Reads one TrueHD, AC-3 or E-AC-3 track out of an MP4 file or pipe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true
