@@ -337,6 +337,12 @@ fn all_play(frame: &ProgramFrame, own: &[ChannelLoc]) -> bool {
     bed_channels(own).is_some() && (same || played.iter().all(|channel| own.contains(channel)))
 }
 
+/// Whether two groups carry the same channels, in whatever order: which
+/// substream a channel comes in is not what the programme is.
+pub(crate) fn are_the_same(a: &[ChannelLoc], b: &[ChannelLoc]) -> bool {
+    a.len() == b.len() && a.iter().all(|loc| b.contains(loc))
+}
+
 /// Whether the substreams of `frame` carry the channels `own`, all of them and
 /// no others, whatever the decoder laid the programme out for.
 pub(crate) fn is_made_of(frame: &ProgramFrame, own: &[ChannelLoc]) -> bool {

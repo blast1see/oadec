@@ -28,6 +28,7 @@ use oadec_synth::oamd::{
     ObjectElement, Payload, Position, Program, Ramp, RawBits, RenderInfo, SampleOffset, SizedBlock,
     Timing, TrimElement,
 };
+use support::bits::overwrite;
 use support::carrier;
 use support::joc_writer::{PayloadSpec, Quant, write_joc};
 
@@ -1225,6 +1226,142 @@ fn r20_p7_a_substream_that_is_lost_for_long_is_a_fault() {
     let bytes = [&high[..], &seven, &core, &core, &high].concat();
     let set = render("lost-among-channels", &bytes);
     assert_eq!(set.verdict, Verdict::Faulty, "{}", set.said);
+}
+
+/// `frame` of a dependent substream as one of the number `id`, with its
+/// channels said to be those of `map`.
+fn dependent(frame: &[u8], id: u64, map: u64) -> Vec<u8> {
+    // the map follows compre, compr where there is one, and chanmape
+    let bit = |at: usize| frame[at / 8] >> (7 - at % 8) & 1;
+    let at = if bit(50) == 1 { 60 } else { 52 };
+    assert_eq!(bit(at - 1), 1, "a frame with a channel map");
+    let mut out = frame.to_vec();
+    overwrite(&mut out, 18, 3, id);
+    overwrite(&mut out, at, 16, map);
+    oadec_eac3::repair::fix_crcs(&mut out).expect("a whole syncframe");
+    out
+}
+
+/// A programme of 5.1.2 in three substreams: dependent substream 0 replaces L,
+/// R, Ls and Rs of the independent one, and 1 has the height channels, and the
+/// objects where there are any. Without 0 in the groups `lost`, its channels
+/// and its payloads are what they were, and nothing but the substream is gone.
+fn three_substreams(objects: bool, lost: std::ops::Range<usize>) -> Vec<u8> {
+    let bytes = if objects {
+        carrier::fixture(DEPENDENT)
+    } else {
+        plain("7.1", 24)
+    };
+    let mut out = Vec::new();
+    for (g, group) in carrier::groups(&bytes).unwrap().iter().enumerate() {
+        let [core, high] = &group[..] else {
+            panic!("a group of two");
+        };
+        let of =
+            |(at, header): &(usize, oadec_eac3::FrameHeader)| &bytes[*at..*at + header.frame_bytes];
+        out.extend_from_slice(of(core));
+        if !lost.contains(&g) {
+            out.extend(dependent(of(high), 0, 0xB800));
+        }
+        out.extend(dependent(of(high), 1, 0xA010));
+    }
+    out
+}
+
+/// A dependent substream that has neither the payloads nor a channel of its
+/// own is lost without a trace in either. Between two groups of one part, of
+/// objects or of channels alone, that is a fault as it is of the programme,
+/// whatever parts there are around it; where a part ends, substreams leave.
+#[test]
+fn r20_p7_a_substream_that_is_lost_inside_a_part_is_a_fault() {
+    let (whole, flat) = (three_substreams(true, 0..0), plain("5.1", 12));
+    let high = carrier::fixture(DEPENDENT);
+    let own = three_substreams(false, 0..0);
+    let mut cases = vec![
+        ("whole", whole.clone(), 0),
+        ("channels behind", [&whole[..], &flat].concat(), 0),
+        ("channels between", [&whole[..], &flat, &whole].concat(), 0),
+        ("its own channels", [&high[..], &own, &high].concat(), 0),
+        ("for a short time", three_substreams(true, 5..8), 0),
+    ];
+    for lost in [5..12, 17..24] {
+        let hurt = three_substreams(true, lost.clone());
+        cases.extend([
+            ("alone", hurt.clone(), 1),
+            ("before channels", [&hurt[..], &flat].concat(), 1),
+            ("behind channels", [&flat[..], &hurt].concat(), 1),
+            ("between", [&flat[..], &hurt, &flat, &whole].concat(), 1),
+        ]);
+        let hurt = three_substreams(false, lost);
+        cases.push(("among channels", [&high[..], &hurt, &high].concat(), 1));
+    }
+    let what = "substreams flushed after they stopped supplying frames";
+    for (n, (case, bytes, lost)) in cases.iter().enumerate() {
+        let tag = format!("inside-{n}");
+        let (sets, _) = sets(&tag, bytes, &split());
+        let outputs = [("render", &render(&tag, bytes)), ("split", &sets[0])];
+        for (output, set) in outputs {
+            let at = format!("{case}, {n}, {output}: {}", set.said);
+            assert_eq!(set.said.contains(what), *lost > 0, "{at}");
+            assert_eq!(
+                set.said.contains(&format!("{lost} {what}")),
+                *lost > 0,
+                "{at}"
+            );
+            assert_eq!(set.verdict == Verdict::Clean, *lost == 0, "{at}");
+        }
+        // one without the option ends with the first objects
+        let set = damf(&tag, bytes);
+        let reached = *lost > 0 && *case != "among channels";
+        assert_eq!(
+            set.said.contains(what),
+            reached,
+            "{case}, {n}: {}",
+            set.said
+        );
+    }
+}
+
+/// Which dependent substream a channel comes in is not what the programme is,
+/// in a part of other channels than the stream began with too.
+#[test]
+fn r20_p7_channels_that_change_substreams_are_the_same_part() {
+    let core = plain("5.0", 8);
+    let core = independent(&core);
+    let source = carrier::fixture(TONES);
+    let tones = carrier::groups(&source).unwrap();
+    let flat = |swapped: std::ops::Range<usize>| -> Vec<u8> {
+        let groups = core.iter().enumerate().flat_map(|(g, core)| {
+            let (at, header) = &tones[g][1];
+            let frame = &source[*at..*at + header.frame_bytes];
+            // L, C, R and LFE, and Ls, Rs, Vhl and Vhr
+            let mut maps = [0xE001, 0x1810];
+            if swapped.contains(&g) {
+                maps.reverse();
+            }
+            let [first, second] = maps;
+            [
+                core.to_vec(),
+                dependent(frame, 0, first),
+                dependent(frame, 1, second),
+            ]
+            .concat()
+        });
+        groups.collect()
+    };
+    let (five, high) = (plain("5.1", 4), carrier::fixture(DEPENDENT));
+    for swapped in [0..0, 4..8, 2..6] {
+        for ahead in [&[][..], &five] {
+            let bytes = [ahead, &high, &flat(swapped.clone()), &high].concat();
+            let set = render("swapped", &bytes);
+            let at = format!("{swapped:?}, {}: {}", ahead.len(), set.said);
+            assert_eq!(
+                (set.verdict, others_told(&set)),
+                (Verdict::Clean, 0),
+                "{at}"
+            );
+        }
+    }
 }
 
 /// The first `n` groups of [`TONES`], 7.1 in two substreams, with objects made

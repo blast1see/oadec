@@ -42,8 +42,8 @@ use crate::eac3::{Cut, Rate, RateStop, for_each_cut, for_each_cut_read};
 use crate::fill::{self, Fill, Filler};
 use crate::integrity::{Findings, JOC_TAIL, Missing, MissingBasis, Verdict};
 use crate::joc_part::{
-    JocChange, JocGroup, JocSeen, JocWatch, Stop, bed_channels, channel_of, is_made_of,
-    stands_after,
+    JocChange, JocGroup, JocSeen, JocWatch, Stop, are_the_same, bed_channels, channel_of,
+    is_made_of, stands_after,
 };
 use crate::missing::{JocCounter, JocSeq, MissingList};
 use crate::object_stream::{
@@ -1719,6 +1719,11 @@ struct Tally {
     followed: u64,
     /// Groups it does not count so and that are not known to be heard whole.
     cut: u64,
+    /// Of the substreams the decoder counts as stalled, those whose last frame
+    /// is in the group just taken ([`ProgramFrame::departed_substreams`]).
+    leaving: u64,
+    /// And those that left where a part ends ([`Self::parts_at`]).
+    departed: u64,
     /// A render has begun with channels, before objects that were found ahead
     /// and have not come yet.
     awaits: bool,
@@ -1733,6 +1738,15 @@ impl Tally {
         } else {
             self.cut += u64::from(!heard_whole);
         }
+    }
+
+    /// Takes the next group, which has the last frames of `leaving`
+    /// substreams, and whether a part `ends` before it: the substreams that
+    /// left with the group before it left with their part then, and were lost
+    /// inside it where not.
+    fn parts_at(&mut self, ends: bool, leaving: u32) {
+        let left = std::mem::replace(&mut self.leaving, leaving.into());
+        self.departed += if ends { left } else { 0 };
     }
 
     /// The verdict of the object decode, from what it counted, what the
@@ -1783,12 +1797,11 @@ impl Tally {
             stats.duplicate_substream_frames,
             "substream frames repeated within one group",
         );
-        // A programme of other substreams can follow: one that leaves with
-        // all its frames given takes nothing from an output. Where it was
-        // lost instead, the payload it carried is missing, or the channels
-        // are others inside a part, and both are told above.
+        // a programme of other substreams can follow where a part ends, and
+        // one that leaves there with all its frames given takes nothing from
+        // an output
         f.note(
-            stats.stalled_substreams - stats.departed_substreams,
+            stats.stalled_substreams.saturating_sub(self.departed),
             "substreams flushed after they stopped supplying frames",
         );
         f.note(
@@ -3020,6 +3033,10 @@ pub fn write_as(
             first = opening(begins)?;
         }
         let (group, change, stop) = watch.take(frame, &payloads);
+        tally.parts_at(
+            change.is_some() || stop.is_some(),
+            frame.departed_substreams,
+        );
         let seen = JocSeen::with(frame, &payloads);
         // channels alone before the first objects, or between two sets
         let alone = may_begin_alone && group == JocGroup::Before && seen.is_channels()
@@ -3358,7 +3375,10 @@ pub fn write_as(
         // a group that has lost a substream is not told from one of a
         // programme with fewer, but by the groups before it
         let carried = flat.then(|| own_channels(frame));
-        let goes_on = !flat || flat_before.is_none() || flat_before == carried;
+        let goes_on = match (&flat_before, &carried) {
+            (Some(before), Some(now)) => are_the_same(before, now),
+            _ => true,
+        };
         flat_before = carried;
         tally.channels_of(frame, whole && goes_on);
         let others = flat && !made_of;
@@ -3515,7 +3535,10 @@ pub fn write_as(
         pass.map_err(|e| crate::output::carrying(e, lines.clone()))?;
     match ended {
         Some(Ended::Rate(stop)) => tally.rate_stop = Some(stop),
-        Some(Ended::Layout(group, stop)) => tally.layout_stop = Some((group, stop)),
+        Some(Ended::Layout(group, stop)) => {
+            tally.parts_at(true, 0);
+            tally.layout_stop = Some((group, stop));
+        }
         None => {}
     }
     let stats = decoder.stats().clone();
@@ -4492,20 +4515,34 @@ mod tests {
         }
     }
 
-    /// Of the substreams that stalled, those that had left the programme with
-    /// all their frames given are no fault of an output of objects.
+    /// Of the substreams that stalled, those that left where a part ends are no
+    /// fault of an output of objects, and those lost between two groups of one
+    /// part are, whatever other parts there are.
     #[test]
-    fn r20_p7_a_substream_that_stalls_is_a_fault_and_one_that_left_is_not() {
-        for (departed, told) in [(3, None), (1, Some("2 substreams flushed"))] {
+    fn r20_p7_a_substream_that_leaves_inside_a_part_is_a_fault() {
+        // whether a part ends before each group, and the last frames in it
+        type Groups = [(bool, u32)];
+        let cases: [(&Groups, u64); 6] = [
+            (&[(false, 1), (true, 0)], 2),
+            (&[(false, 2), (true, 1), (true, 0)], 0),
+            (&[(false, 1), (false, 0)], 3),
+            (&[(false, 1), (false, 0), (true, 0)], 3),
+            (&[(true, 1), (false, 0), (false, 1), (true, 0)], 2),
+            (&[(false, 0), (true, 1)], 3),
+        ];
+        for (groups, told) in cases {
+            let mut tally = Tally::default();
+            for &(ends, leaving) in groups {
+                tally.parts_at(ends, leaving);
+            }
             let stats = oadec_eac3::ProgramStats {
                 stalled_substreams: 3,
-                departed_substreams: departed,
                 ..oadec_eac3::ProgramStats::default()
             };
-            let found = Tally::default().findings(&stats, &LossLedger::default());
-            let entries = found.entries();
-            assert_eq!(entries.len(), usize::from(told.is_some()), "{entries:?}");
-            assert!(told.is_none_or(|told| entries[0].starts_with(told)));
+            let found = tally.findings(&stats, &LossLedger::default());
+            let want = format!("{told} substreams flushed after they stopped supplying frames");
+            let want: Vec<String> = (told > 0).then_some(want).into_iter().collect();
+            assert_eq!(found.entries(), want, "{groups:?}");
         }
     }
 

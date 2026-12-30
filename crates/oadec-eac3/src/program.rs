@@ -522,6 +522,12 @@ pub struct ProgramFrame {
     /// metadata (TS 103 420 clause 8.2), which [`Self::metadata_part`] then
     /// is not.
     pub undecoded_carrier_crc: Option<bool>,
+    /// Substreams whose last frame is in this group, as far as the stream was
+    /// read when they were counted in [`ProgramStats::stalled_substreams`]:
+    /// every frame they were given came out, and the newest group had none of
+    /// theirs. Whether they left with their programme or were lost out of it
+    /// is for the caller to tell, by what the group after this one is.
+    pub departed_substreams: u32,
     /// This group carried a different set of channels from the programme's.
     /// Under [`LayoutPolicy::Fixed`] the programme's are the first group's,
     /// and the ones this group did not carry are silent; under
@@ -577,6 +583,7 @@ impl ProgramFrame {
             unresolved_crc: false,
             undecoded_dependents: 0,
             undecoded_carrier_crc: None,
+            departed_substreams: 0,
             layout_changed: false,
             filled: Vec::new(),
             tail: None,
@@ -684,11 +691,6 @@ pub struct ProgramStats {
     /// delivery could go on. A healthy substream releases its frame long
     /// before that; this one had stopped supplying frames.
     pub stalled_substreams: u64,
-    /// Of those, the substreams that had left the programme and owed it
-    /// nothing: every frame they were given came out, and the newest group
-    /// waiting had none of theirs. Whether that is where the programme
-    /// changed is not known here, and the verdict does not ask this count.
-    pub departed_substreams: u64,
     /// Substream frames a group was delivered without because they never came
     /// out of their decoder, not even flushed. A dependent one is counted in
     /// `dependent_dropped` as well; a group left without its independent
@@ -779,6 +781,8 @@ struct GroupSlot {
     /// [`ProgramFrame::undecoded_carrier_crc`].
     undecoded_dependents: u32,
     undecoded_carrier_crc: Option<bool>,
+    /// See [`ProgramFrame::departed_substreams`].
+    departed_substreams: u32,
     leading_silence: u64,
     leading_crc_frames: u64,
     /// Substream slots fed this group, in bitstream order.
@@ -1726,6 +1730,7 @@ impl ProgramDecoder {
                 unresolved_crc: false,
                 undecoded_dependents: 0,
                 undecoded_carrier_crc: None,
+                departed_substreams: 0,
                 leading_silence: std::mem::take(&mut self.prefix_silence),
                 leading_crc_frames: std::mem::take(&mut self.prefix_crc_frames),
                 members: Vec::new(),
@@ -2011,7 +2016,13 @@ impl ProgramDecoder {
             // frame inside it
             sub.inflight.clear();
             self.stats.stalled_substreams += 1;
-            self.stats.departed_substreams += u64::from(gone && !owes);
+            let last = |g: &&mut GroupSlot| g.members.contains(&s);
+            if gone
+                && !owes
+                && let Some(last) = self.pending.iter_mut().rev().find(last)
+            {
+                last.departed_substreams += 1;
+            }
             let (t, id) = sub.key;
             let kind = if t == 1 { "dependent" } else { "independent" };
             self.stats.note(format!(
@@ -2190,6 +2201,7 @@ impl ProgramDecoder {
                 unresolved_crc: g.unresolved_crc,
                 undecoded_dependents: g.undecoded_dependents,
                 undecoded_carrier_crc: g.undecoded_carrier_crc,
+                departed_substreams: g.departed_substreams,
                 layout_changed,
                 filled: Vec::new(),
                 tail: None,
@@ -2245,6 +2257,7 @@ impl ProgramDecoder {
             unresolved_crc: g.unresolved_crc,
             undecoded_dependents: g.undecoded_dependents,
             undecoded_carrier_crc: g.undecoded_carrier_crc,
+            departed_substreams: g.departed_substreams,
             layout_changed,
             filled,
             tail: None,
@@ -2739,6 +2752,7 @@ mod tests {
             unresolved_crc: false,
             undecoded_dependents: 0,
             undecoded_carrier_crc: None,
+            departed_substreams: 0,
             leading_silence: 0,
             leading_crc_frames: 0,
             members: vec![core, dep],
@@ -2849,6 +2863,7 @@ mod tests {
                 unresolved_crc: false,
                 undecoded_dependents: 0,
                 undecoded_carrier_crc: None,
+                departed_substreams: 0,
                 leading_silence: 0,
                 leading_crc_frames: 0,
                 members,
@@ -2872,24 +2887,32 @@ mod tests {
             (1, 1, 1),
             "{stats:?}"
         );
-        assert_eq!(stats.departed_substreams, 0, "it owed a frame");
         assert!(!stats.is_clean());
         assert!(dec.subs[dep].inflight.is_empty(), "the substream was reset");
     }
 
     /// A substream whose every frame came out had left the programme where the
-    /// newest group has none of its frames, and is counted as one that stalled
-    /// all the same.
+    /// newest group has none of its frames. The group of its last frame says
+    /// so, and it is counted as one that stalled all the same.
     #[test]
     fn r20_p7_a_substream_that_left_is_told_from_one_that_stalls() {
         let bytes = include_bytes!("../tests/fixtures/joc-512-tones.ec3");
         let core = FrameHeader::parse(bytes).unwrap().frame_bytes;
-        for (again, departed) in [(None, 1), (Some(MAX_PENDING_GROUPS as u64 - 1), 0)] {
+        let last = MAX_PENDING_GROUPS as u64 - 1;
+        for (again, owes, departed) in [
+            (None, false, Some(0)),
+            (Some(1), false, Some(1)),
+            (Some(last), false, None),
+            (None, true, None),
+        ] {
             let mut dec = ProgramDecoder::new(Options::default());
             let independent = dec.slot_for((0, 0));
             let dep = dec.slot_for((1, 0));
             assert!(dec.subs[dep].dec.decode(&bytes[core..]).unwrap().is_none());
             dec.subs[dep].inflight.push_back(0);
+            if owes {
+                dec.subs[dep].inflight.push_back(0);
+            }
             for index in 0..MAX_PENDING_GROUPS as u64 {
                 let mut members = vec![independent];
                 if index == 0 || again == Some(index) {
@@ -2901,6 +2924,7 @@ mod tests {
                     unresolved_crc: false,
                     undecoded_dependents: 0,
                     undecoded_carrier_crc: None,
+                    departed_substreams: 0,
                     leading_silence: 0,
                     leading_crc_frames: 0,
                     members,
@@ -2913,8 +2937,13 @@ mod tests {
             let stats = dec.stats();
             assert_eq!(stats.stalled_substreams, 1, "{stats:?}");
             assert_eq!(stats.missing_substream_frames, 0, "{stats:?}");
-            assert_eq!(stats.departed_substreams, departed, "{stats:?}");
             assert!(!stats.is_clean());
+            let said = dec.pending.iter().map(|g| (g.index, g.departed_substreams));
+            let said: Vec<_> = said.filter(|(_, n)| *n > 0).collect();
+            let want: Vec<_> = departed.map(|g| (g, 1)).into_iter().collect();
+            assert_eq!(said, want, "{again:?}, {owes}");
+            let first = dec.pop().expect("the group that waited");
+            assert_eq!(first.departed_substreams, u32::from(departed == Some(0)));
         }
     }
 
@@ -2941,6 +2970,7 @@ mod tests {
                 unresolved_crc: false,
                 undecoded_dependents: 0,
                 undecoded_carrier_crc: None,
+                departed_substreams: 0,
                 leading_silence: 0,
                 leading_crc_frames: 0,
                 members,

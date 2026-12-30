@@ -514,10 +514,13 @@ split at frame group 11 (byte 18944): the JOC objects end, and the channels go o
 A set is what its own frames alone decode to, but for its first 1,215 samples,
 which can hold what the filter banks had of the part before it, and for the
 sequence of the dither, which runs on. The parts are laid out one by one as
-they come, with nothing read ahead and nothing held, so a file, a pipe and a
-track of a Matroska file give the same sets. The loss reports are named as those of
-a TrueHD stream are. A stream in which one set of objects lasts from its first
-frame to its last gives the one set it gives without the option.
+they come and nothing is held, so a file, a pipe and a track of a Matroska file
+give the same sets. A pipe is not read ahead. A file that begins with channels
+alone is read a second time up to its first objects, for its metadata alone, so
+that one without any is refused before anything is decoded
+([`joc.md`](joc.md#where-the-objects-end)). The loss reports are named as those
+of a TrueHD stream are. A stream in which one set of objects lasts from its
+first frame to its last gives the one set it gives without the option.
 
 A change that was followed is no fault by itself, and neither are the channels
 in no set: exit 0 where nothing else is wrong. A change of the sampling

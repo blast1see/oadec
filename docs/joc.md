@@ -794,9 +794,10 @@ has plays whole, and that they are others is no fault (from round 20; up to
 5.1.2 or 7.1 core, and 5.0, 3.0 or 2.0, or any other of the channels of 5.1,
 beside objects with a 5.1 core. The substream that carried the objects ends
 there with all its frames given, and that is no fault of the render either,
-however long the part is. A decode of the channels has one layout and
-still exits 7 there. So does a render where the channels change inside such a
-part, back to those the stream began with too: a programme with fewer channels
+however long the part is; one that stops and is flushed inside a part, of
+objects or of channels alone, is one. A decode of the channels has one layout
+and still exits 7 there. So does a render where the channels change inside such
+a part, back to those the stream began with too: a programme with fewer channels
 and one that lost a substream look the same there. Every such change counts
 once.
 

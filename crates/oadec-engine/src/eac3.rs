@@ -3192,7 +3192,6 @@ fn add_stats(all: &mut oadec_eac3::ProgramStats, more: &oadec_eac3::ProgramStats
     all.dependent_dropped += more.dependent_dropped;
     all.duplicate_substream_frames += more.duplicate_substream_frames;
     all.stalled_substreams += more.stalled_substreams;
-    all.departed_substreams += more.departed_substreams;
     all.missing_substream_frames += more.missing_substream_frames;
     all.max_pending_groups = all.max_pending_groups.max(more.max_pending_groups);
     for (key, n) in &more.decode_errors {
@@ -9546,20 +9545,6 @@ mod r7_oamd {
             );
         }
         assert_eq!(filed(&[V::zone(5)]), []);
-    }
-
-    /// What the programme had before its sampling frequency changed and what it
-    /// has after that count together.
-    #[test]
-    fn r20_p7_the_substreams_that_left_are_added_up() {
-        let one = oadec_eac3::ProgramStats {
-            stalled_substreams: 2,
-            departed_substreams: 1,
-            ..oadec_eac3::ProgramStats::default()
-        };
-        let mut all = one.clone();
-        add_stats(&mut all, &one);
-        assert_eq!((all.stalled_substreams, all.departed_substreams), (4, 2));
     }
 
     /// Clause 5.6.4.14: padding is zero bits. A byte 0x01 inside the object
