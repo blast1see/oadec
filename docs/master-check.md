@@ -41,7 +41,7 @@ and every report names it.
 
 | Rule | Class | What it finds |
 |---|---|---|
-| `file.syntax` | error | a line of a DAMF file, or XML, that does not read; a field of the header, the `sampleRate` of the metadata, an attribute of an XML tag or a chunk of an audio file that is there twice: of a chunk the first is read |
+| `file.syntax` | error | a line of a DAMF file, or XML, that does not read; a field of the header, the `sampleRate` of the metadata, an attribute of an XML tag or a chunk of an audio file that is there twice: of a chunk the first is read; a `ds64` chunk that is not the first of its file |
 | `file.value` | error | a value that is not one its field takes, or one that is missing |
 | `id.duplicate` | error | two elements of one id |
 | `column.missing` | error | a bed channel, an object or an ADM track UID without an audio column |
@@ -123,10 +123,13 @@ a value and the metadata, to the depth of nesting and to the number of channels,
 elements and references. What the check of a DAMF set holds in memory at one
 time has a limit of its own, 32 MiB: events in the order of their `samplePos`
 need next to none of it, and a file with some hundred thousand events out of
-order can pass it. A file past one of them exits with 2 and says which; it
-is never checked in part. So does a file that can be sound and has something
-this reader does not know: exit code 7 is for those that are not. A synthetic
-ADM file of two hours with 25 columns and 112 MB of `axml` took 6 MiB of memory.
+order can pass it. To sort the events never makes it need more. Of an ADM file,
+the references followed from its packs to their channels are at most 524,288,
+those of all packs and objects together. A file past one of these limits exits
+with 2 and says which; it is never checked in part. So does a file that can be
+sound and has something this reader does not know: exit code 7 is for those that
+are not. A synthetic ADM file of two hours with 25 columns and 112 MB of `axml`
+took 6 MiB of memory.
 
 The XML reader opens no file and no address and knows only the five entities of
 XML: a document type declaration is refused. So are text in UTF-16 or UTF-32,

@@ -46,15 +46,23 @@ struct Text {
     bytes: Vec<u8>,
     /// There is more than is kept.
     cut: bool,
+    /// It has a zero byte, which no XML has.
+    zero: bool,
 }
 
 impl Text {
     fn clear(&mut self) {
         self.bytes.clear();
         self.cut = false;
+        self.zero = false;
     }
 
     fn add(&mut self, piece: &[u8]) {
+        self.zero |= piece.contains(&0);
+        self.keep(piece);
+    }
+
+    fn keep(&mut self, piece: &[u8]) {
         let piece = if self.bytes.is_empty() {
             piece.trim_ascii_start()
         } else {
@@ -67,10 +75,11 @@ impl Text {
     }
 
     /// Adds what stands in a CDATA section, where an `&` is an `&`: it is kept
-    /// as a zero, which no XML has.
+    /// as a zero.
     fn add_plain(&mut self, piece: &[u8]) {
+        self.zero |= piece.contains(&0);
         let plain = |b: &u8| if *b == b'&' { 0 } else { *b };
-        self.add(&piece.iter().map(plain).collect::<Vec<_>>());
+        self.keep(&piece.iter().map(plain).collect::<Vec<_>>());
     }
 }
 
@@ -112,6 +121,7 @@ fn unescaped(raw: &[u8]) -> Result<String, Stop> {
             u32::from_str_radix(digits, radix)
                 .ok()
                 .and_then(char::from_u32)
+                .filter(|c| *c != '\0')
         };
         let name = &rest[..end];
         out.push(
@@ -130,7 +140,7 @@ fn unescaped(raw: &[u8]) -> Result<String, Stop> {
                 },
             }
             .ok_or(Stop::Malformed(
-                "a reference to an entity XML does not have",
+                "a reference to an entity or a character XML does not have",
             ))?,
         );
         rest = &rest[end + 1..];
@@ -153,6 +163,7 @@ impl<R: BufRead> Xml<R> {
             text: Text {
                 bytes: Vec::new(),
                 cut: false,
+                zero: false,
             },
             open: Vec::new(),
             empty: false,
@@ -173,6 +184,9 @@ impl<R: BufRead> Xml<R> {
     pub(super) fn text(&self) -> Result<String, Stop> {
         if self.text.cut {
             return Err(too_many("bytes of the text of an XML element", MAX_TEXT).into());
+        }
+        if self.text.zero {
+            return Err(Stop::Malformed("a zero byte in the text of an element"));
         }
         Ok(unescaped(&self.text.bytes)?.trim().replace('\0', "&"))
     }

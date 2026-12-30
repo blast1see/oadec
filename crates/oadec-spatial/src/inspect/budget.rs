@@ -1,6 +1,10 @@
 //! The memory the check of a DAMF set may hold at one time. What is counted is
 //! what the allocator gives, and not what is used of it: the capacity of a
 //! list, and a share of its nodes for each entry of a map.
+//!
+//! While events in order are read, what is counted only grows, and which list
+//! grew last makes no difference to it. So a set whose events are in order
+//! never counts for more than the same events in another order.
 
 use super::{CheckError, MAX_HELD, too_many};
 
@@ -24,6 +28,12 @@ pub(super) const fn entry<K, V>() -> usize {
     (size_of::<K>() + size_of::<V>()) * 11 / 5 + 16
 }
 
+/// The bytes a list that grew to `capacity` counts for: its own, and those of
+/// its old room, which was there beside the new one.
+const fn grown<T>(capacity: usize) -> usize {
+    list_of::<T>(capacity) + list_of::<T>(capacity / 2)
+}
+
 #[derive(Debug)]
 pub(super) struct Budget {
     left: usize,
@@ -37,7 +47,7 @@ impl Budget {
     pub(super) fn take(&mut self, bytes: usize) -> Result<(), CheckError> {
         self.left = self.left.checked_sub(bytes).ok_or_else(|| {
             too_many(
-                "bytes held of a DAMF set at one time (sort the events by samplePos)",
+                "bytes held of a DAMF set at one time (events in the order of samplePos take the least)",
                 MAX_HELD,
             )
         })?;
@@ -48,17 +58,19 @@ impl Budget {
         self.left += bytes;
     }
 
-    /// Adds `item` to `list`. While a list grows its old room is there beside
-    /// the new one.
+    /// Adds `item` to `list`, which is given back with [`Self::free`].
     pub(super) fn push<T>(&mut self, list: &mut Vec<T>, item: T) -> Result<(), CheckError> {
         let old = list.capacity();
         if list.len() == old {
             let new = (2 * old).max(4);
-            self.take(list_of::<T>(new))?;
+            self.take(grown::<T>(new) - grown::<T>(old))?;
             list.reserve_exact(new - old);
-            self.give(list_of::<T>(old));
         }
         list.push(item);
         Ok(())
+    }
+
+    pub(super) fn free<T>(&mut self, list: Vec<T>) {
+        self.give(grown::<T>(list.capacity()));
     }
 }

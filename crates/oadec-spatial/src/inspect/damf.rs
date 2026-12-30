@@ -557,22 +557,34 @@ struct Event {
     twice: Option<(Cow<'static, str>, Value, Value)>,
 }
 
-/// [`put`], with what is held counted in `budget`.
-fn hold(
-    held: &mut Fields,
-    new: Fields,
-    budget: &mut Budget,
-) -> Result<Option<(Cow<'static, str>, Value, Value)>, CheckError> {
-    budget.give(weight(held));
-    let differs = put(held, new);
-    budget.take(weight(held))?;
-    if held.len() > MAX_SAMPLE_FIELDS {
-        return Err(too_many(
-            "fields of an element at one sample",
-            MAX_SAMPLE_FIELDS,
-        ));
+/// The fields given to an element at one sample.
+#[derive(Debug, Default)]
+struct Given {
+    fields: Fields,
+    /// The most bytes they took so far, at this sample or one before it: that
+    /// is what the budget has of them.
+    counted: usize,
+}
+
+impl Given {
+    /// [`put`], with what is held counted in `budget`.
+    fn hold(
+        &mut self,
+        new: Fields,
+        budget: &mut Budget,
+    ) -> Result<Option<(Cow<'static, str>, Value, Value)>, CheckError> {
+        let differs = put(&mut self.fields, new);
+        let more = weight(&self.fields).saturating_sub(self.counted);
+        budget.take(more)?;
+        self.counted += more;
+        if self.fields.len() > MAX_SAMPLE_FIELDS {
+            return Err(too_many(
+                "fields of an element at one sample",
+                MAX_SAMPLE_FIELDS,
+            ));
+        }
+        Ok(differs)
     }
-    Ok(differs)
 }
 
 /// The bytes `fields` take.
@@ -693,14 +705,19 @@ fn events(
                             (&mut event.sample, given)
                         };
                         let old = held.replace(row.value.to_string());
-                        // they are held to each other as the whole numbers they are
+                        // one whole number can be written in two ways
                         let whole = |text: &str| text.parse::<u64>().ok();
-                        if let Some(old) = old.filter(|_| given)
-                            && let (old_whole, new_whole) = (whole(&old), whole(&row.value))
-                            && (old_whole.is_none() || old_whole != new_whole)
-                            && let (old, new) = (Value::of(&old), Value::of(&row.value))
-                            && (old_whole.is_some() || old != new)
-                        {
+                        let same = |old: &str| {
+                            old == row.value
+                                || whole(old).is_some_and(|n| whole(&row.value) == Some(n))
+                        };
+                        if let Some(old) = old.filter(|old| given && !same(old)) {
+                            let said = [&*old, &*row.value];
+                            let [mut old, mut new] = said.map(Value::of);
+                            if old == new {
+                                // `10` and `10.0`, which is no ID
+                                [old, new] = said.map(|text| Value::Word(text.to_owned()));
+                            }
                             event.twice = event
                                 .twice
                                 .take()
@@ -736,7 +753,7 @@ struct Element {
     object: bool,
     /// The latest sample an event had so far, and the fields given there.
     latest: Option<u64>,
-    given: Fields,
+    given: Given,
     /// Its audio column.
     column: usize,
     /// The earliest sample of an event, and of one with a position.
@@ -818,14 +835,8 @@ pub(super) fn check_set(
     check_rate(rate, &mut report, beyond);
     if !late.keys.is_empty() {
         metadata.rewind().map_err(reading("metadata"))?;
-        for element in elements.values_mut() {
-            // no event is held to these again
-            budget.give(weight(&element.given));
-            element.given = Fields::new();
-            if element.shuffled {
-                budget.give(list_of::<Switch>(element.switches.capacity()));
-                element.switches = Vec::new();
-            }
+        for element in elements.values_mut().filter(|e| e.shuffled) {
+            budget.free(std::mem::take(&mut element.switches));
         }
         events(
             &mut metadata,
@@ -833,6 +844,11 @@ pub(super) fn check_set(
             |event| late.take(event, &mut elements, &mut report, budget),
         )?;
         late.release(budget);
+    }
+    // these count up to here though no event is held to them as the file is
+    // read again: in order all of the fields can be among them
+    for element in elements.values_mut() {
+        budget.give(std::mem::take(&mut element.given).counted);
     }
     for (id, element) in elements.iter().filter(|(_, e)| e.object) {
         let at = |rule, message: &str| {
@@ -888,6 +904,7 @@ fn check_inactive(
 ) -> Result<(), CheckError> {
     let mut stretches = Vec::new();
     for (id, mut element) in elements {
+        budget.give(entry::<u32, Element>());
         // the last event of a sample is the one that counts
         element
             .switches
@@ -912,7 +929,7 @@ fn check_inactive(
             let stretch = (id, element.column, start, samples.frames);
             budget.push(&mut stretches, stretch)?;
         }
-        budget.give(list_of::<Switch>(element.switches.capacity()));
+        budget.free(element.switches);
     }
     stretches.retain(|(_, _, start, end)| start.sample < (*end).min(samples.frames));
     stretches.sort_unstable_by_key(|(id, _, start, _)| (start.sample, *id));
@@ -1050,6 +1067,7 @@ fn check_header(
         };
         budget.take(entry::<u32, Element>())?;
         if let Some(before) = elements.insert(id, element) {
+            budget.give(entry::<u32, Element>());
             report.add(
                 Finding::new(
                     Rule::DuplicateId,
@@ -1178,7 +1196,7 @@ fn conflict(
 #[derive(Debug, Default)]
 struct Late {
     /// The element and the sample of each, and the fields given there.
-    keys: BTreeMap<(u32, u64), Fields>,
+    keys: BTreeMap<(u32, u64), Given>,
     /// The latest sample so far of each of these elements, as the file is read
     /// again.
     latest: BTreeMap<u32, u64>,
@@ -1188,8 +1206,8 @@ impl Late {
     /// Keeps `sample` of `id`, at which an event stands after a later one.
     fn keep(&mut self, id: u32, sample: u64, budget: &mut Budget) -> Result<(), CheckError> {
         if let btree_map::Entry::Vacant(key) = self.keys.entry((id, sample)) {
-            budget.take(entry::<(u32, u64), Fields>())?;
-            key.insert(Fields::new());
+            budget.take(entry::<(u32, u64), Given>())?;
+            key.insert(Given::default());
         }
         if let btree_map::Entry::Vacant(key) = self.latest.entry(id) {
             budget.take(entry::<u32, u64>())?;
@@ -1200,10 +1218,10 @@ impl Late {
 
     /// Gives back what is held here.
     fn release(self, budget: &mut Budget) {
-        let fields = self.keys.values().map(weight);
+        let fields = self.keys.values().map(|given| given.counted);
         budget.give(
             fields.sum::<usize>()
-                + self.keys.len() * entry::<(u32, u64), Fields>()
+                + self.keys.len() * entry::<(u32, u64), Given>()
                 + self.latest.len() * entry::<u32, u64>(),
         );
     }
@@ -1235,7 +1253,7 @@ impl Late {
         let Some(held) = self.keys.get_mut(&(id, sample)) else {
             return Ok(());
         };
-        let differs = hold(held, event.fields, budget)?;
+        let differs = held.hold(event.fields, budget)?;
         // one that is not late was held to the others as it was read
         if late && let Some(differs) = differs {
             report.add(conflict(event.line, id, sample, differs));
@@ -1357,11 +1375,9 @@ fn take_event(
         latest => {
             if latest != Some(sample) {
                 element.latest = Some(sample);
-                budget.give(weight(&element.given));
-                element.given.clear();
-                budget.take(weight(&element.given))?;
+                element.given.fields.clear();
             }
-            if let Some(differs) = hold(&mut element.given, event.fields, budget)? {
+            if let Some(differs) = element.given.hold(event.fields, budget)? {
                 report.add(conflict(line, id, sample, differs));
             }
         }
@@ -1371,7 +1387,7 @@ fn take_event(
 
 #[cfg(test)]
 mod tests {
-    use super::{Budget, Event, Late, Report};
+    use super::{Budget, Event, Given, Late, Report};
     use crate::inspect::Format;
     use std::collections::BTreeMap;
 
@@ -1380,7 +1396,7 @@ mod tests {
     #[test]
     fn an_id_without_a_late_event_is_not_kept() {
         let mut late = Late::default();
-        late.keys.insert((10, 5), Vec::new());
+        late.keys.insert((10, 5), Given::default());
         late.latest.insert(10, 0);
         let mut report = Report::new(Format::Damf);
         let budget = &mut Budget::new(1 << 10);

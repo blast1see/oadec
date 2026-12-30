@@ -550,21 +550,29 @@ fn a_set_past_a_limit_is_refused() {
 /// The bytes of one of the events that change `active`.
 const SWITCH: usize = 24;
 
+/// Whether the set is checked in a budget of `bytes`.
+fn fits(header: &str, metadata: &str, audio: Option<&[u8]>, bytes: usize) -> bool {
+    let header = damf::Header::read(header.as_bytes()).unwrap();
+    let budget = &mut Budget::new(bytes);
+    match damf::check_set(
+        header,
+        Cursor::new(metadata),
+        audio.map(Cursor::new),
+        budget,
+    ) {
+        Ok(_) => true,
+        Err(e) => {
+            assert!(e.to_string().contains("bytes held"), "{e}");
+            false
+        }
+    }
+}
+
 /// The least budget the set is checked in, with an audio file of so many
 /// columns or without one.
 fn least(header: &str, metadata: &str, columns: Option<u32>) -> usize {
-    let fits = |bytes| {
-        let audio = columns.map(|n| Cursor::new(caf(n)));
-        let header = damf::Header::read(header.as_bytes()).unwrap();
-        let budget = &mut Budget::new(bytes);
-        match damf::check_set(header, Cursor::new(metadata), audio, budget) {
-            Ok(_) => true,
-            Err(e) => {
-                assert!(e.to_string().contains("bytes held"), "{e}");
-                false
-            }
-        }
-    };
+    let audio = columns.map(caf);
+    let fits = |bytes| fits(header, metadata, audio.as_deref(), bytes);
     let (mut less, mut enough) = (0, MAX_HELD);
     assert!(fits(enough));
     while enough - less > 1 {
@@ -595,7 +603,10 @@ fn what_is_held_of_a_set_has_one_limit() {
     let two = flips(10, 1000) + &flips(11, 1000);
     assert!(needs(&two, None) > 2 * list + list / 2);
     // the stretches made of them take as much again
-    assert!(needs(&flips(10, 1000), Some(12)) > 2 * list + list / 2);
+    let sound = needs(&flips(10, 1000), Some(12));
+    assert!(sound > 2 * list + list / 2);
+    // and the elements before that one are gone by then
+    assert!(sound < 3 * list + 2500, "{sound}");
     // those of an element in order are held as the file is read again for the
     // other one
     let late = [10, 9].map(|n| format!("  - ID: 11\n    samplePos: {n}\n    active: true\n"));
@@ -618,8 +629,8 @@ fn what_is_held_of_a_set_has_one_limit() {
     let word = format!("    a: {}\n", "x".repeat(200));
     let words = needs(&lates(&word), None);
     assert!(words > bare + 999 * (200 + 4 * 56 + NAME), "{words} {bare}");
-    // the fields of the last sample of each element, which are not held as the
-    // file is read again
+    // the fields of the last sample of each element, which count until all
+    // events are read
     let ids: String = (12..1012).map(|id| format!("      - ID: {id}\n")).collect();
     let header = format!("{HEADER}{ids}");
     let givens = |field: &str| -> String { (12..1012).map(|id| event(id, 0, field)).collect() };
@@ -633,13 +644,86 @@ fn what_is_held_of_a_set_has_one_limit() {
     let each: String = (12..1012).map(each).collect();
     assert!(needs(&each) > needs(&one) + 1000 * 30);
     let both = needs(&(givens(field) + &lates(field)));
-    let sum = given + 1000 * (entry + 20);
-    assert!((given + 999 * entry..sum).contains(&both), "{both} {sum}");
-    // nor what was read again as the audio is
+    let sum = given + 1000 * (entry + FIELD + NAME);
+    assert!((sum - 2000..sum + 40_000).contains(&both), "{both} {sum}");
+    // an ID that is there again is no element more
+    let again = "      - ID: 9\n".repeat(1000);
+    assert!(least(&format!("{HEADER}{again}"), METADATA, None) < 1000 * 200);
+    // neither the fields count as the audio is read
+    let many: String = (0..60).map(|n| format!("    a{n}{word}")).collect();
+    let many = many.replace("    a: ", ": ");
+    let ordered = format!("{METADATA}{}{}", flips(10, 1000), event(11, 2000, &many));
+    let read = least(HEADER, &ordered, None);
+    assert!(read < 3 * list, "{read}");
+    assert!(least(HEADER, &ordered, Some(12)) < 3 * list + 2500);
+    // nor what was read again
     let sounds = lates(field) + &flips(10, 1000);
     let sounds = format!("{METADATA}{sounds}");
     let most = least(HEADER, &sounds, None).max(base + 3 * list);
     assert!(least(HEADER, &sounds, Some(12)) <= most);
+}
+
+/// Events in the order of their samples take no more than the same events in
+/// any other order: what is checked is not refused once it is sorted.
+#[test]
+fn a_set_put_in_order_is_not_refused() {
+    let mut state = 1u32;
+    let mut below = |n: u32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 16) % n
+    };
+    let audio = caf(12);
+    let mut late = 0;
+    for set in 0..32 {
+        // sets of many fields, of many switches, and of both
+        let (samples, most, active) = (1 + below(60), below(12), below(4));
+        let mut events: Vec<_> = (0..20 + below(200))
+            .map(|_| {
+                let (id, sample) = (8 + below(4), below(samples));
+                let mut event = format!("  - ID: {id}\n    samplePos: {sample}\n");
+                for _ in 0..below(most + 1) {
+                    let value = match below(3) {
+                        0 => "[0, 0, 0, 0, 0]".into(),
+                        1 => "x".repeat(below(200) as usize + 1),
+                        _ => "1".into(),
+                    };
+                    event += &format!("    k{}: {value}\n", below(40));
+                }
+                if below(4) < active {
+                    event += &format!("    active: {}\n", below(2) == 0);
+                }
+                (id, sample, event)
+            })
+            .collect();
+        match set % 4 {
+            0 => {}
+            // element after element, each in order
+            1 => events.sort_by_key(|(id, sample, _)| (*id, *sample)),
+            2 => events.sort_by_key(|(_, sample, _)| std::cmp::Reverse(*sample)),
+            // one event out of order
+            _ => {
+                events.sort_by_key(|(_, sample, _)| *sample);
+                let first = events.remove(0);
+                events.push(first);
+            }
+        }
+        let text = |events: &[(u32, u32, String)]| {
+            let events: String = events.iter().map(|(.., event)| event.as_str()).collect();
+            ["sampleRate: 48000", "events:", &events].join("\n")
+        };
+        let given = text(&events);
+        events.sort_by_key(|(_, sample, _)| *sample);
+        let ordered = text(&events);
+        for audio in [None, Some(&*audio)] {
+            let enough = least(HEADER, &given, audio.map(|_| 12));
+            assert!(fits(HEADER, &ordered, audio, enough), "set {set}");
+        }
+        let report = damf(HEADER, &given, &audio);
+        late += usize::from(report.counts().contains_key(&Rule::EventOrder));
+        let report = damf(HEADER, &ordered, &audio);
+        assert!(!report.counts().contains_key(&Rule::EventOrder));
+    }
+    assert!((16..=24).contains(&late), "{late}");
 }
 
 /// The names of the header are in its lists, and in the report.
@@ -1534,12 +1618,23 @@ fn a_field_given_twice_is_told() {
         ("    samplePos: 2001\n", 1),
         ("    samplePos: 2000\n", 0),
         ("    samplePos: +2000\n", 0),
+        ("    samplePos: 2000.0\n    samplePos: 2000\n", 1),
     ] {
         let report = metadata(id, &format!("{id}{more}"));
         let conflicts = report.counts().get(&Rule::Conflict).copied();
         assert_eq!(conflicts.unwrap_or_default(), count, "{more}");
         assert_eq!(report.counts().len() as u64, count, "{report:?}");
     }
+    // `10.0` is no ID, before one or after it
+    let first = metadata(id, &id.replace("10", "10.0\n    ID: 10"));
+    assert_eq!(found(&first), [("event.conflict", 1)]);
+    let message = &first.listed()[0].message;
+    assert!(
+        message.contains("ID is both \"10.0\" and \"10\""),
+        "{message}"
+    );
+    let last = metadata(id, &format!("{id}    ID: 10.0\n"));
+    assert_eq!(found(&last), [("file.value", 1)]);
 }
 
 #[test]
@@ -1976,6 +2071,11 @@ fn a_cdata_section_is_text() {
     let most = "&".repeat(MAX_TEXT);
     let full = format!("<![CDATA[{most}]]></speakerLabel>");
     assert_eq!(adm(&with(&axml(), label, &full)).bed[9], most);
+    // a zero is in no XML, as a byte or as a reference
+    for zero in ["\0", "&#0;", "&#x0;", "<![CDATA[\0]]>"] {
+        let text = format!("RC_Rts{zero}</speakerLabel>");
+        assert_eq!(edited(label, &text)[0], ("file.syntax", 1), "{zero:?}");
+    }
     let plain = "<![CDATA[a&lt;<b>]]]]>";
     let report = adm(&with(&axml(), label, &format!("{plain}</speakerLabel>")));
     assert_eq!(found(&report), [("bed.not_712", 1)]);
