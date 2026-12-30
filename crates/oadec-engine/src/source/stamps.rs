@@ -301,9 +301,7 @@ impl Line {
         self.found.derived_frames += mark.frames.saturating_sub(1);
         if let Some(timestamp_ns) = mark.timestamp_ns {
             self.found.blocks += 1;
-            if self.found.why_not.is_none() {
-                self.stamp(mark, timestamp_ns);
-            }
+            self.stamp(mark, timestamp_ns);
         }
         Some(mark.frames)
     }
