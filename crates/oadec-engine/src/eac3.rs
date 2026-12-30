@@ -5286,6 +5286,8 @@ pub struct Report {
     pub(crate) written: u64,
     /// How long the programme should be, in seconds, if `verify` was told.
     expected_seconds: Option<f64>,
+    /// The track of a Matroska file the stream was read from, of a decode.
+    pub(crate) track: Option<crate::source::MkvTrack>,
 }
 
 /// What `verify` may be told about the rules of an AC-3 family stream.
@@ -5461,6 +5463,7 @@ fn report_of(
         dropped_delay: 0,
         written: 0,
         expected_seconds: options.expected_seconds,
+        track: None,
     })
 }
 
@@ -5591,6 +5594,7 @@ impl Report {
             dropped_delay: 0,
             written: 0,
             expected_seconds: None,
+            track: None,
         })
     }
 
@@ -6045,6 +6049,7 @@ pub fn decode_into(
         dropped_delay: delay.dropped,
         written,
         expected_seconds: None,
+        track: source.track().cloned(),
     })
 }
 

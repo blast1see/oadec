@@ -438,3 +438,55 @@ fn a_call_of_the_library_knows_the_file() {
         }
     }
 }
+
+/// What a decode of the library finds has the damage of the file in it, once,
+/// with the samples and with the objects of either family; the same frames
+/// from no file have none.
+#[test]
+fn the_findings_of_a_decode_have_the_file_once() {
+    use oadec_engine::api::{
+        ObjectOptions, PcmBytes, PcmOptions, Verdict, decode_objects, decode_pcm,
+    };
+    let dir = std::env::temp_dir().join(format!("oadec-mkv-findings-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, codec) in [
+        ("authored-scene.ec3", "A_EAC3"),
+        ("authored-scene.mlp", "A_TRUEHD"),
+    ] {
+        let stream = fixture(name);
+        let block = |frame: &&[u8]| simple(2, 0, Lacing::None, &[frame]);
+        let blocks: Vec<u8> = mkv::frames(&stream, codec == "A_TRUEHD")
+            .iter()
+            .flat_map(block)
+            .collect();
+        let bad = el(
+            SIMPLE_BLOCK,
+            &[&[0x82, 0, 0, 0x04, 1][..], &[1, 2, 3]].concat(),
+        );
+        let bytes = mkv::file(
+            &[mkv::track(2, AUDIO, codec, &[])],
+            &[mkv::cluster(0, &[blocks, bad])],
+        );
+        let file = Temp::new("found", &bytes);
+        let found = |source: &Source| {
+            let (pcm, objects) = (PcmOptions::default(), ObjectOptions::default());
+            let mut samples = PcmBytes::default();
+            let pcm = decode_pcm(source, &pcm, &mut samples, &mut io::sink()).unwrap();
+            let base = dir.join("out");
+            let objects = decode_objects(source, &base, &objects, &mut io::sink()).unwrap();
+            [pcm.findings().unwrap(), objects.findings().unwrap()]
+        };
+        for findings in found(&Source::memory("frames", stream)) {
+            assert_eq!(findings.verdict(), Verdict::Clean, "{name}");
+        }
+        for findings in found(&Source::named(&file.0, None).unwrap()) {
+            assert_eq!(findings.verdict(), Verdict::Faulty, "{name}");
+            assert_eq!(
+                findings.entries(),
+                ["1 damaged places in the Matroska file"],
+                "{name}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
