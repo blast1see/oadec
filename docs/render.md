@@ -30,7 +30,11 @@ a virtual 7.1.4 through the HRIR set that is given, and makes no claim to
 sound like Dolby's headphone render. The exams of rounds 12 to 14 were taken
 with the stream's own timing. A later exam of TrueHD 7.1.4 with that timing, on
 [the sealed films of round 19](#the-sealed-films-of-round-19), did not pass. The default is `--render-timing player` since; it met the criteria
-there, but was measured for information only. What the renderer does
+there, but was measured for information only. A measurement of `player` of its
+own, with limits written first, [did not pass
+either](#the-player-timing-on-whole-films-round-20): it was nearer to Dolby's
+render than `stream` in every window where the two differ, but not everywhere
+by as much as had been asked. What the renderer does
 is taken from open documents, and, where Dolby's render was measured to differ
 from their text, from that measurement: a stream's own trims, the bed
 channels, the targets of the top loudspeakers, the surrounds of 5.1.2 and
@@ -326,6 +330,35 @@ Reference Player. For the other five, objects and metadata taken from the
 stream by oadec were fed straight to the same Dolby renderer, so they test the
 render and not the decode. The 32-sample block is that player's default; no
 other device was measured.
+
+#### The `player` timing on whole films (round 20)
+
+`player` was then measured by itself, against Dolby Reference Player 4.3 in
+7.1.4, on whole films. The films, the number of runs and the limits were
+written down and sealed first. The films had been used in round 19, so this is
+a measurement and not an exam on unseen material. Beside the criteria of round
+19 it asked, in windows of 5 s, for
+
+- an error of at most -90 dBFS on every loudspeaker in every window, and below
+  -96 dBFS in 99 % of them;
+- in at least 95 % of the windows where the renders with `player` and with
+  `stream` differ by more than -100 dBFS, an error at least 12 dB smaller with
+  `player` than with `stream`;
+- at least three films that meet everything and have 30 such windows or more.
+
+**It did not pass.** Five films were given to the player. It refused two of
+them. The other three:
+
+| Film | Windows measured | Largest error, `player` | Largest error, `stream` | Windows where the two differ | Of these, at least 12 dB nearer | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 1245 | -103.9 dBFS | -77.8 dBFS | 6 | 6 | undecided: too few such windows |
+| 2 | 1115 | -99.7 dBFS | -83.7 dBFS | 54 | 44 (81 %) | not passed |
+| 3 | 1541 | -100.2 dBFS | -73.2 dBFS | 193 | 183 (94.8 %) | not passed |
+
+`player` met every other criterion on all three. In the windows that missed
+the 12 dB it was still the nearer of the two, by 5 to 12 dB. What is left of
+the error there is about -100 dBFS, and where it comes from is not known.
+`player` stays the default. The limit was not changed after the result.
 
 ### Warp mode
 

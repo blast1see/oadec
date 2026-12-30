@@ -6,6 +6,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-30
+
 ### Breaking
 
 - `oadec_engine::source::Source::named`, `stdin` and `stdin_once` take the
@@ -109,6 +111,10 @@ Semantic Versioning.
 - An E-AC-3 programme whose dependent substreams change places, so that the
   same channels come in another order, is no change of layout any more: the
   output is neither cut nor split, and `verify` finds nothing.
+- The documents say how the default render timing, `player`, did in a
+  measurement of its own on whole films: it did not pass
+  ([`docs/render.md`](docs/render.md#the-player-timing-on-whole-films-round-20)).
+  The timing has not changed.
 - The programmes of `--programme all` have one limit between them on the
   silence `--fill-missing` puts in, instead of one each.
 

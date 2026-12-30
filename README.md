@@ -34,7 +34,7 @@ the repository's [Releases page](https://github.com/blast1see/oadec/releases).
 CI builds the arm64 programs and runs the test suite on both platforms. The
 macOS build has not been run on physical Mac hardware.
 
-The Linux executables of 0.22.0 need glibc 2.34 or newer.
+The Linux executables of 0.23.0 need glibc 2.34 or newer.
 
 The macOS executable has no Developer ID signature or notarization. Verify
 the download against its SHA-256 file. If Gatekeeper blocks `oadec`, run
@@ -175,7 +175,7 @@ reports](docs/streaming.md#machine-readable-progress-and-delivery-reports).
 | TrueHD and DVD-Audio MLP | Done. TrueHD decodes all four presentations, including the 16-channel object presentation. DVD-Audio needs one sample rate for all channels. |
 | AC-3 and E-AC-3 core | Done, including enhanced coupling and transient pre-noise processing. One known difference: Dolby's decoders decorrelate coupled channels when they decode E-AC-3 to channels. oadec does this only for standard coupling, with the [experimental `--decorrelate`](docs/status.md#experimental-coupling-decorrelation). |
 | Object audio and metadata | TrueHD Atmos and E-AC-3 JOC export to DAMF and ADM BWF. |
-| Object rendering | Both codecs passed exams against Dolby's renderer in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. A later TrueHD exam in 7.1.4 [did not pass](docs/render.md#the-sealed-films-of-round-19); the default render timing has changed since. Binaural is a virtual 7.1.4 through the HRIR set you give; it is not a copy of Dolby's headphone sound. |
+| Object rendering | Both codecs passed exams against Dolby's renderer in 2.0, 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6. A later TrueHD exam in 7.1.4 [did not pass](docs/render.md#the-sealed-films-of-round-19); the default render timing has changed since, and [did not pass](docs/render.md#the-player-timing-on-whole-films-round-20) a measurement of its own on whole films. Binaural is a virtual 7.1.4 through the HRIR set you give; it is not a copy of Dolby's headphone sound. |
 
 ## How it is verified
 
@@ -207,7 +207,11 @@ TrueHD films and failed on the one measured from end to end, in 10 of its 1608
 windows. The default is now the timing measured on Dolby Reference Player. It
 met the criteria on all eight films, but was measured there for information
 only. See [the sealed films of round
-19](docs/render.md#the-sealed-films-of-round-19).
+19](docs/render.md#the-sealed-films-of-round-19). A measurement of its own on
+whole films did not pass in round 20: it was nearer to Dolby's render than the
+old timing wherever the two differ, with errors of at most -99.7 dBFS, but not
+everywhere by the margin that had been asked for
+([the result](docs/render.md#the-player-timing-on-whole-films-round-20)).
 
 See the [full status table](docs/status.md#status), the [verification
 suite](docs/status.md#how-it-is-verified) and the [rendering
