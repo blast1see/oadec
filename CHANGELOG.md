@@ -6,6 +6,12 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Added
+
+- `oadec-mp4`, a reader for one TrueHD, AC-3 or E-AC-3 track of an MP4 file,
+  plain or fragmented, from a file or a pipe. It is a library so far: no
+  command uses it. `docs/mp4.md` says what it reads and what it refuses.
+
 ### Changed
 
 - `oadec_engine::api::Pcm::findings` and `Objects::findings` have what is wrong

@@ -149,6 +149,7 @@ dependencies = [
  "oadec-engine",
  "oadec-joc",
  "oadec-mkv",
+ "oadec-mp4",
  "oadec-spatial",
  "oadec-synth",
  "oadec-truehd",
@@ -173,6 +174,10 @@ dependencies = [
 
 [[package]]
 name = "oadec-mkv"
+version = "0.23.0"
+
+[[package]]
+name = "oadec-mp4"
 version = "0.23.0"
 
 [[package]]
