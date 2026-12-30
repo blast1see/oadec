@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Error, Result};
 use oadec_eac3::program::ProgramLayout;
-use oadec_eac3::{ChannelLoc, OnCrcError, ProgramDecoder, ProgramFrame, SilenceAllowance};
+use oadec_eac3::{ChannelLoc, OnCrcError, ProgramDecoder, ProgramFrame};
 use oadec_emdf::joc::{Joc, JocHeader, SparseReading};
 use oadec_emdf::oamd::Oamd;
 use oadec_spatial::Program;
@@ -313,9 +313,7 @@ fn begins(
 ) -> Result<Begins> {
     let mut core = opts.core;
     core.samples = false;
-    let mut decoder = ProgramDecoder::with_config(core, core_config(opts))
-        .with_crc_policy(policy)
-        .with_silence_allowance(Some(SilenceAllowance::new(false)));
+    let mut decoder = ProgramDecoder::with_config(core, core_config(opts)).with_crc_policy(policy);
     let mut rate = Rate::default();
     let mut look = Look::new(sparse, opts.split);
     let mut groups = |decoder: &mut ProgramDecoder| -> Result<()> {

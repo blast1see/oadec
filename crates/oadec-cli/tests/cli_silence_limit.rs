@@ -128,6 +128,10 @@ fn r21_p1_a_decode_leaves_silence_out_and_says_how_much() {
         assert!(told[0].starts_with(&left_out(gone)), "{told:?}");
         assert_eq!(report["crc_concealed_syncframes"], damaged);
         assert_eq!(report["delivery"]["length"]["exact"], false);
+        // the report for a reader comes by a call of its own
+        let text = run(&[&["decode", from, "-o", to], &tail[..]].concat(), None, 7);
+        assert!(std::fs::read(&output).unwrap() == file, "{extra:?}");
+        assert!(said(&text).contains(&left_out(gone)), "{}", said(&text));
         if extra.contains(&"split") {
             continue; // which is files
         }
@@ -135,6 +139,15 @@ fn r21_p1_a_decode_leaves_silence_out_and_says_how_much() {
         let pipe = run(&args, Some(&bytes), 7);
         assert!(pipe.stdout == file, "{extra:?}: a pipe decodes as its file");
         assert!(said(&pipe).contains(&left_out(gone)), "{}", said(&pipe));
+    }
+
+    // a frame that is decoded all the same, and does not, counts its checksum
+    // against the independent substream, in a group left out too
+    let args = ["decode", from, "-o", to, "--format", "pcm", "--json"];
+    let args = [&args[..], &["--on-crc-error", "decode"]].concat();
+    let findings = json(&run(&args, None, 7))["findings"].to_string();
+    for said in ["\"1000 CRC failures\"", &left_out(gone)] {
+        assert!(findings.contains(said), "{findings}");
     }
 
     // 62 frames are 2 seconds, and nothing is left out

@@ -14870,10 +14870,6 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3_objects.rs',
      '        .with_crc_policy(policy)\n        .with_silence_allowance(Some(SilenceAllowance::new(false)));',
      '        .with_crc_policy(policy);'),
-    ('r21-p1-the-look-ahead-has-no-limit',
-     'crates/oadec-engine/src/eac3_objects/ahead.rs',
-     '        .with_crc_policy(policy)\n        .with_silence_allowance(Some(SilenceAllowance::new(false)));',
-     '        .with_crc_policy(policy);'),
 ]
 
 
