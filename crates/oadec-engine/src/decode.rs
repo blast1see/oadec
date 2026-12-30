@@ -1680,6 +1680,8 @@ pub struct Decoded {
     elapsed: f64,
     pass: input::PassSummary,
     check: crate::verify::StreamChecking,
+    /// The track of a Matroska file the stream was read from.
+    pub(crate) track: Option<crate::source::MkvTrack>,
 }
 
 impl Decoded {
@@ -1983,6 +1985,7 @@ pub fn decode(
         elapsed: started.elapsed().as_secs_f64(),
         pass,
         check,
+        track: source.track().cloned(),
     })
 }
 

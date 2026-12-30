@@ -1722,6 +1722,8 @@ pub struct Written {
     /// ended.
     earlier: Vec<SetDone>,
     splits: Vec<Split>,
+    /// The track of a Matroska file the stream was read from.
+    pub(crate) track: Option<crate::source::MkvTrack>,
 }
 
 /// The checks of `verify` beside an object decode of a TrueHD stream: on a
@@ -3247,6 +3249,7 @@ pub fn write(
         check: check.verdict(),
         segment_checksum_faults: metadata_clock.checksum_faults,
         invalid_branches,
+        track: source.track().cloned(),
         earlier,
         splits: sets.splits,
     })

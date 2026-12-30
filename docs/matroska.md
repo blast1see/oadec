@@ -122,9 +122,10 @@ measured in the bytes of the file.
 `Source::named` of `oadec-engine` gives the track as the source of any call,
 and `Source::track` what was found of it and of the file. `verify` and
 `metadata` say `clean` of the file too, and `info` of a `VerifyReport` has the
-`track` of the command. The reports of a family (`api::emdf`, `api::oamd`,
-`api::verify`) and the findings of a decode (`Pcm`, `Objects`) are of the
-stream; `MkvTrack::note` adds to findings what is wrong with the file.
+`track` of the command. The findings of a decode (`Pcm`, `Objects`) are of the
+stream and of the file. The reports of a family (`api::emdf`, `api::oamd`,
+`api::verify`) are of the stream; `MkvTrack::note` adds to findings what is
+wrong with the file, and is not called on those of a decode, which have it.
 
 ## What is read
 
