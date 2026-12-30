@@ -976,6 +976,21 @@ fn r21_p6_a_shift_that_leaves_the_difference_is_none() {
         object(&report, 10)["position"]["mean"].as_f64().unwrap()
     };
     assert!(mean(&["--offset", "1536"]) > mean(&[]));
+
+    // one that is there, and small beside what it leaves
+    let a = dir.set("a", &to_and_fro(&[(0, 1.0)], 0, 0.0));
+    let b = dir.set("b", &to_and_fro(&[(100, 1.0)], 0, -0.4));
+    let shift = &dir.compare(&a, &b, &[])["shift"];
+    assert_eq!(
+        (&shift["reason"], &shift["samples"]),
+        (&json!("none_fits"), &json!(100))
+    );
+    let b = dir.set("b", &to_and_fro(&[(100, 1.0)], 0, 0.0));
+    let shift = &dir.compare(&a, &b, &[])["shift"];
+    assert_eq!(
+        (&shift["found"], &shift["samples"]),
+        (&json!(true), &json!(100))
+    );
 }
 
 /// Gains that are alike in dB are alike, though their factors are not.
