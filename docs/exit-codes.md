@@ -86,6 +86,10 @@ Anything that makes the delivered output untrustworthy:
 - a dependent substream that was seen and whose channels did not reach the
   output, an unreadable custom channel map, a dependent substream misaligned
   with its independent one, or a channel layout that changed mid-stream;
+- silence for damaged E-AC-3 frames that a decode left out, being more than
+  4.002 seconds and 16 samples for each of their bytes
+  ([`eac3.md`](eac3.md#a-frame-with-a-failed-crc)); `verify` counts every frame,
+  and has the damage itself to say;
 - a substream frame repeated inside one frame group, or a substream that
   stopped supplying frames and was flushed so that the groups after it could
   be delivered, leaving a group without its frame. To the object outputs and
@@ -210,8 +214,8 @@ follow from it.
   the repeated access units that `--keep-duplicates` keeps. **It is false
   wherever that is in doubt**: for a partial output, an invalid seamless
   branch, bytes that are no access unit or frame at the start or the end of the
-  stream or between units, a frame that was dropped, a gap or a missing part
-  that was left unfilled, a TrueHD gap that was filled (the timing of the
+  stream or between units, a frame that was dropped, silence for damaged frames
+  that was left out, a gap or a missing part that was left unfilled, a TrueHD gap that was filled (the timing of the
   stream gives its length only modulo 65,536 samples), a failed lossless check
   (it can come of a unit that is not there) and a concealed TrueHD access unit
   at the end (it can be shorter than the silence for it). Units concealed before

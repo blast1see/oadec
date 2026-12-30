@@ -1,0 +1,302 @@
+//! The silence a decode writes for damaged E-AC-3 frames has a limit: 4.002
+//! seconds and 16 samples for each byte of them. What is left out is said,
+//! and `info` and `verify` count every frame.
+//!
+//! The damaged frames are eight bytes, the header of a sound one that says
+//! that this is all of it: 1536 samples that give 128.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+use oadec_eac3::{FrameHeader, frame::crc_ok};
+use serde_json::Value;
+
+const SCENE: &str = "tests/fixtures/authored-scene.ec3";
+const FRAME: u64 = 1536;
+
+fn frames(name: &str) -> Vec<Vec<u8>> {
+    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(name)).unwrap();
+    let mut rest = bytes.as_slice();
+    let mut frames = Vec::new();
+    while !rest.is_empty() {
+        let (frame, after) = rest.split_at(FrameHeader::parse(rest).unwrap().frame_bytes);
+        frames.push(frame.to_vec());
+        rest = after;
+    }
+    frames
+}
+
+fn eight_bytes_of(frame: &[u8]) -> Vec<u8> {
+    let mut short = frame[..6].to_vec();
+    short[2] &= !7;
+    short[3] = 3;
+    short.extend([0, 0]);
+    assert!(!crc_ok(&short, &FrameHeader::parse(&short).unwrap()));
+    short
+}
+
+/// `before` sound frames, `damaged` of eight bytes and six sound ones.
+fn stream(sound: &[Vec<u8>], before: usize, damaged: usize) -> Vec<u8> {
+    let short = eight_bytes_of(&sound[0]).repeat(damaged);
+    [
+        sound[..before].concat(),
+        short,
+        sound[before..before + 6].concat(),
+    ]
+    .concat()
+}
+
+/// The damaged frames of `n` in a row at 48 kHz that are silence.
+fn kept(n: u64) -> u64 {
+    (192_096 + n * 8 * 16) / FRAME
+}
+
+fn temp(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("oadec-silence-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn run(args: &[&str], pipe: Option<&[u8]>, code: i32) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oadec"))
+        .args(args)
+        .stdin(if pipe.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = std::thread::scope(|scope| {
+        if let Some(bytes) = pipe {
+            let mut input = child.stdin.take().unwrap();
+            scope.spawn(move || input.write_all(bytes));
+        }
+        child.wait_with_output().unwrap()
+    });
+    assert_eq!(out.status.code(), Some(code), "{args:?}: {}", said(&out));
+    out
+}
+
+fn said(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn json(out: &Output) -> Value {
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn left_out(samples: u64) -> String {
+    format!("{samples} samples of silence left out")
+}
+
+/// The findings of a report that say something was left out.
+fn told(report: &Value) -> Vec<&str> {
+    let findings = report["findings"].as_array().unwrap().iter();
+    let texts = findings.map(|f| f.as_str().unwrap());
+    texts.filter(|f| f.contains("left out")).collect()
+}
+
+/// A decode to samples, from a file, a pipe and one programme of all, leaves
+/// the same out and says so; the ones that only read the stream do not.
+#[test]
+fn r21_p1_a_decode_leaves_silence_out_and_says_how_much() {
+    let dir = temp("samples");
+    let input = dir.join("in.ec3");
+    let output = dir.join("out.pcm");
+    let (from, to) = (input.to_str().unwrap(), output.to_str().unwrap());
+    let sound = frames(SCENE);
+    let damaged = 1000;
+    let bytes = stream(&sound, 2, damaged);
+    std::fs::write(&input, &bytes).unwrap();
+    let gone = (damaged as u64 - kept(1000)) * FRAME;
+    let groups = 8 + kept(1000);
+    for extra in [&[][..], &["--core-only"], &["--on-layout-change", "split"]] {
+        let tail = [&["--format", "pcm"], extra].concat();
+        let args = [&["decode", from, "-o", to, "--json"], &tail[..]].concat();
+        let report = json(&run(&args, None, 7));
+        let file = std::fs::read(&output).unwrap();
+        assert_eq!(file.len() as u64, groups * FRAME * 6 * 4, "{extra:?}");
+        assert_eq!(report["samples"], groups * FRAME);
+        assert_eq!(report["units"], groups);
+        let told = told(&report);
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].starts_with(&left_out(gone)), "{told:?}");
+        assert_eq!(report["crc_concealed_syncframes"], damaged);
+        assert_eq!(report["delivery"]["length"]["exact"], false);
+        if extra.contains(&"split") {
+            continue; // which is files
+        }
+        let args = [&["decode", "-", "-o", "-"], &tail[..]].concat();
+        let pipe = run(&args, Some(&bytes), 7);
+        assert!(pipe.stdout == file, "{extra:?}: a pipe decodes as its file");
+        assert!(said(&pipe).contains(&left_out(gone)), "{}", said(&pipe));
+    }
+
+    // 62 frames are 2 seconds, and nothing is left out
+    let few = stream(&sound, 2, 62);
+    let pipe = run(
+        &["decode", "-", "-o", "-", "--format", "pcm"],
+        Some(&few),
+        7,
+    );
+    assert_eq!(pipe.stdout.len() as u64, 70 * FRAME * 6 * 4);
+    assert!(!said(&pipe).contains("left out"), "{}", said(&pipe));
+
+    for (command, code) in [("info", 0), ("verify", 7)] {
+        let out = run(&[command, from, "--json"], None, code);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("left out"), "{command}");
+        let samples = json(&out)["samples"].as_u64();
+        assert_eq!(samples, Some(1008 * FRAME), "{command}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The core alone is what `--core-only` writes: a sound dependent substream
+/// keeps no group of it, and keeps every one of the whole programme.
+#[test]
+fn r21_p1_the_core_alone_is_limited_by_itself() {
+    let dir = temp("core");
+    let sound = frames("../oadec-eac3/tests/fixtures/eac3-71-tones.ec3");
+    let mut bytes = sound[..6].concat();
+    for _ in 0..200 {
+        bytes.extend(eight_bytes_of(&sound[0]));
+        bytes.extend(&sound[7]);
+    }
+    bytes.extend(sound[8..12].concat());
+    let args = ["decode", "-", "-o", "-", "--format", "pcm"];
+    let whole = run(&args, Some(&bytes), 7);
+    assert_eq!(whole.stdout.len() as u64, 205 * FRAME * 8 * 4);
+    assert!(!said(&whole).contains("left out"), "{}", said(&whole));
+    let core = run(&[&args[..], &["--core-only"]].concat(), Some(&bytes), 7);
+    let groups = 5 + kept(200);
+    assert_eq!(core.stdout.len() as u64, groups * FRAME * 6 * 4);
+    assert!(said(&core).contains(&left_out((205 - groups) * FRAME)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What is left of the 4.002 seconds goes on where the sampling frequency
+/// changes: a stream does not get them again.
+#[test]
+fn r21_p1_a_change_of_rate_gives_no_second_allowance() {
+    let dir = temp("rate");
+    let fixture = |rate| frames(&format!("../oadec-eac3/tests/fixtures/eac3-20-{rate}.ec3"));
+    let (slow, fast) = (fixture("32000"), fixture("48000"));
+    let bytes = [stream(&slow, 2, 200), stream(&fast, 2, 200)].concat();
+    let input = dir.join("in.ec3");
+    std::fs::write(&input, &bytes).unwrap();
+    let output = dir.join("out.pcm");
+    let (from, to) = (input.to_str().unwrap(), output.to_str().unwrap());
+    let args = ["decode", from, "-o", to, "--format", "pcm", "--json"];
+    let report = json(&run(
+        &[&args[..], &["--on-layout-change", "split"]].concat(),
+        None,
+        7,
+    ));
+    // 4.002 seconds are 128064 samples at 32 kHz; what is left of them there
+    // is less than a frame, and the bytes pay for the rest, but for the first
+    // of the frames at 48 kHz: it has the end of the sound before it
+    let first = (128_064 + 200 * 128) / FRAME;
+    let left = (128_064 + 200 * 128) % FRAME;
+    let second = (left * 48 / 32 + 200 * 128) / FRAME + 1;
+    assert_eq!(
+        report["samples"],
+        (16 + first + second) * FRAME,
+        "{report:#}"
+    );
+    assert!(told(&report)[0].starts_with(&left_out((400 - first - second) * FRAME)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Each programme has an allowance of its own, the one it has where it is
+/// decoded alone.
+#[test]
+fn r21_p1_each_programme_has_its_own_allowance() {
+    let dir = temp("all");
+    let sound = frames(SCENE);
+    let other: Vec<Vec<u8>> = frames("../oadec-eac3/tests/fixtures/eac3-20-48000.ec3")
+        .into_iter()
+        .map(|mut frame| {
+            frame[2] = frame[2] & !0x38 | 1 << 3;
+            oadec_eac3::repair::fix_crcs(&mut frame).unwrap();
+            frame
+        })
+        .collect();
+    let (short, second) = (eight_bytes_of(&sound[0]), eight_bytes_of(&other[0]));
+    let mut bytes = Vec::new();
+    for n in 0..306 {
+        if (3..303).contains(&n) {
+            bytes.extend(short.iter().chain(&second));
+        } else {
+            let n = if n < 3 { n } else { n - 300 };
+            bytes.extend(sound[n].iter().chain(&other[n]));
+        }
+    }
+    let input = dir.join("in.ec3");
+    std::fs::write(&input, &bytes).unwrap();
+    let output = dir.join("out.pcm");
+    let (from, to) = (input.to_str().unwrap(), output.to_str().unwrap());
+    let args = ["decode", from, "--format", "pcm", "--json", "-o", to];
+    let every = json(&run(
+        &[&args[..], &["--programme", "all"]].concat(),
+        None,
+        7,
+    ));
+    for (id, channels) in [(0, 6), (1, 2)] {
+        let report = &every["programmes"][id];
+        assert!(told(report)[0].starts_with(&left_out((300 - kept(300)) * FRAME)));
+        let all = std::fs::read(report["parts"][0].as_str().unwrap()).unwrap();
+        assert_eq!(all.len() as u64, (6 + kept(300)) * FRAME * channels * 4);
+        run(
+            &[&args[..], &["--programme", &id.to_string()]].concat(),
+            None,
+            7,
+        );
+        assert!(std::fs::read(&output).unwrap() == all, "programme {id}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The objects are as long as the samples. 1023 frames are one turn of the
+/// JOC sequence counter, so it follows on behind them if every one is
+/// counted: what is left out is no gap, and nothing for `--fill-missing`.
+#[test]
+fn r21_p1_the_objects_leave_the_same_out_and_see_no_gap() {
+    let dir = temp("objects");
+    let sound = frames(SCENE);
+    let base = dir.join("out");
+    for before in [2, 0] {
+        let bytes = stream(&sound, before, 1023);
+        // at the beginning it is samples that are counted, not frames
+        let silent = match before {
+            0 => 192_096 + 1023 * 128,
+            _ => kept(1023) * FRAME,
+        };
+        let samples = (before as u64 + 6) * FRAME + silent;
+        let gone = 1023 * FRAME - silent;
+        let mut metadata = Vec::new();
+        for extra in [&[][..], &["--fill-missing"], &["--metadata-only"]] {
+            let args = ["decode", "-", "--format", "damf", "--json", "-o"];
+            let args = [&args[..], &[base.to_str().unwrap()], extra].concat();
+            let out = run(&args, Some(&bytes), 7);
+            let report = json(&out);
+            let what = format!("{before} {extra:?}: {}", said(&out));
+            assert_eq!(report["samples"], samples - 256, "{what}");
+            assert!(told(&report)[0].starts_with(&left_out(gone)), "{what}");
+            assert_eq!(report["delivery"]["length"]["missing_count"], 0, "{what}");
+            assert_eq!(report["crc_concealed_syncframes"], 1023, "{what}");
+            assert!(
+                !said(&out).contains("did not follow the previous one"),
+                "{what}"
+            );
+            metadata.push(std::fs::read(base.with_extension("atmos.metadata")).unwrap());
+        }
+        assert!(metadata[0] == metadata[1] && metadata[0] == metadata[2]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

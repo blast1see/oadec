@@ -2068,3 +2068,60 @@ fn an_output_whose_last_remark_cannot_be_said_is_partial() {
         assert_eq!(lengths[0], lengths[1], "cut {cut}");
     }
 }
+
+/// Silence the limit leaves out is told where it is missing, also behind the
+/// last group, and is no gap: the sequence counter follows on over 1023
+/// frames, one turn of it. The objects are those of the files.
+#[test]
+fn r21_p1_silence_left_out_is_told_and_is_no_gap() {
+    let clean = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let groups = carrier::groups(&clean).unwrap();
+    let at = |n: usize| groups[n][0].0;
+    let mut short = clean[..8].to_vec();
+    short[2] &= !7;
+    short[3] = 3;
+    short[6..].fill(0);
+    let damaged = short.repeat(1023);
+    // 4.002 seconds and 128 samples for each of the frames of 1536
+    let kept = |frames: u64| (192_096 + frames * 128) / 1536;
+    for (name, bytes, sound, unit) in [
+        (
+            "middle",
+            [&clean[..at(2)], &damaged, &clean[at(2)..at(8)]],
+            8,
+            2,
+        ),
+        ("end", [&clean[..at(2)], &damaged, &[]], 2, 2 + kept(1023)),
+    ] {
+        let bytes = bytes.concat();
+        let (ObjectEnd::Complete(stats), out) = read(&bytes, &[343, 8192, 7]) else {
+            panic!("{name}: the damage stopped the reader");
+        };
+        assert_eq!(stats.samples, (sound + kept(1023)) * 1536 - 256, "{name}");
+        assert!(out.gaps.is_empty(), "{name}: {:?}", out.gaps);
+        let of_event = |e: &String| -> u64 {
+            let count = e.split("count: ").nth(1).unwrap();
+            count.split(',').next().unwrap().parse().unwrap()
+        };
+        let told: Vec<_> = (out.events.iter())
+            .filter(|e| e.contains("samples of silence left out"))
+            .collect();
+        let samples: u64 = told.iter().map(|e| of_event(e)).sum();
+        assert_eq!(samples, (1023 - kept(1023)) * 1536, "{name}");
+        let last = told.last().unwrap();
+        assert!(
+            last.contains(&format!("unit: {}", unit.max(2 + kept(1023)))),
+            "{name}: {last}"
+        );
+
+        if name == "end" {
+            continue; // the files are made alike
+        }
+        assert!(out.pcm == damf_pcm(&bytes, "silence"));
+        let opts = oadec_engine::damf::Options::default();
+        let source = Source::memory(name, bytes);
+        let pcm = oadec_engine::eac3_objects::joc_pcm(&source, &opts).unwrap();
+        assert_eq!(pcm.seq_gaps, 0, "{name}");
+        assert_eq!(pcm.objects[0].len() as u64, stats.samples, "{name}");
+    }
+}

@@ -214,10 +214,14 @@ fn run(frames: &[Vec<u8>], config: Option<ProgramConfig>) -> Run {
 }
 
 fn run_with(opts: Options, frames: &[Vec<u8>], config: Option<ProgramConfig>) -> Run {
-    let mut dec = match config {
+    let dec = match config {
         None => ProgramDecoder::new(opts),
         Some(c) => ProgramDecoder::with_config(opts, c),
     };
+    drive(dec, frames)
+}
+
+fn drive(mut dec: ProgramDecoder, frames: &[Vec<u8>]) -> Run {
     let mut out = Vec::new();
     for frame in frames {
         dec.push(frame, &header(frame)).expect("a push");
@@ -314,14 +318,15 @@ fn digest(groups: &[ProgramFrame]) -> u64 {
     h.0
 }
 
-/// The stats' `Debug` text as it read before `layout_follows` and
-/// `undecoded_crc_failures` existed: the pinned digests were recorded then.
+/// The stats' `Debug` text as it read before `layout_follows`,
+/// `undecoded_crc_failures` and `silence_left_out` existed: the pinned digests were recorded then.
 /// Each field is taken out only when it counted nothing, as it must have for
 /// every pinned decode, so a pass that counted there would not match.
 fn pinned_stats_text(stats: &ProgramStats) -> String {
     format!("{stats:?}")
         .replacen(", layout_follows: 0,", ",", 1)
         .replacen(", undecoded_crc_failures: {},", ",", 1)
+        .replacen(", silence_left_out: 0,", ",", 1)
 }
 
 fn text_digest(text: &str) -> u64 {
@@ -1187,4 +1192,121 @@ fn r20_p8_channels_in_another_order_are_the_same_programme() {
             }
         }
     }
+}
+
+/// Eight bytes that begin as `frame` does and say that this is all of them,
+/// with a checksum that fails.
+fn eight_bytes_of(frame: &[u8]) -> Vec<u8> {
+    let mut short = frame[..6].to_vec();
+    short[2] &= !7;
+    short[3] = 3;
+    short.extend([0, 0]);
+    let h = header(&short);
+    assert!(!oadec_eac3::frame::crc_ok(&short, &h));
+    short
+}
+
+fn limited(frames: &[Vec<u8>], config: ProgramConfig, core_only: bool) -> Run {
+    let allowance = oadec_eac3::SilenceAllowance::new(core_only);
+    let dec = ProgramDecoder::with_config(Options::default(), config);
+    drive(dec.with_silence_allowance(Some(allowance)), frames)
+}
+
+/// Every group the limit of the silence keeps is, in its place among the
+/// ones left out, what it is without it; the last ones, sound, are all there.
+#[test]
+fn r21_p1_the_groups_kept_are_what_they_are_without_a_limit() {
+    let sound = tones();
+    let short = vec![eight_bytes_of(&sound[0][0])];
+    // the core alone damaged, both frames, and both again behind sound ones
+    let mut all = sound[..3].to_vec();
+    all.extend(std::iter::repeat_n(short.clone(), 400));
+    all.extend(sound[3..5].iter().cloned());
+    all.push(vec![short[0].clone(), sound[5][1].clone()]);
+    all.push(vec![short[0].clone(), failing_its_crc(&sound[6][1])]);
+    all.push(vec![short[0].clone(), failing_its_crc(&sound[7][1])]);
+    all.extend(sound[8..12].iter().cloned());
+    let frames = flatten(&all);
+    for layout in [LayoutPolicy::Fixed, LayoutPolicy::Follow] {
+        let config = ProgramConfig {
+            layout,
+            ..ProgramConfig::default()
+        };
+        let whole = run(&frames, Some(config));
+        let r = limited(&frames, config, false);
+        assert_eq!(whole.groups.len(), all.len());
+        let mut left_out = 0;
+        let mut kept = Vec::new();
+        for (n, got) in r.groups.iter().enumerate() {
+            assert_eq!(got.index, n as u64);
+            left_out += got.groups_left_out;
+            let want = &whole.groups[n + left_out as usize];
+            assert_eq!(got.silence_left_out, got.groups_left_out * 1536);
+            assert_eq!(got.layout.channels, want.layout.channels, "group {n}");
+            for ch in 0..want.channels() {
+                assert!(got.channel(ch) == want.channel(ch), "group {n}, {ch}");
+            }
+            kept.push(n + left_out as usize);
+        }
+        assert_eq!(r.stats.silence_left_out, left_out * 1536);
+        // 4.002 seconds and 128 samples for each frame of eight bytes
+        let silent = kept.iter().filter(|n| (3..403).contains(*n)).count();
+        assert_eq!(silent as u64, (192_096 + 400 * 128) / 1536, "{layout:?}");
+        // the last of the three has nothing in it, the second has the end of
+        // the dependent substream's sound
+        assert_eq!(
+            kept[kept.len() - 8..],
+            [403, 404, 405, 406, 408, 409, 410, 411]
+        );
+        let end = &whole.groups[406];
+        let peak = |g: &ProgramFrame| {
+            let samples = (0..g.channels()).flat_map(|ch| g.channel(ch));
+            samples.fold(0f32, |peak, s| peak.max(s.abs()))
+        };
+        assert!(peak(end) > 0.01, "{}", peak(end));
+        assert!(peak(&whole.groups[407]) == 0.0);
+    }
+}
+
+/// A damaged frame at the beginning gives samples for its bytes once, also
+/// where the frames behind the first four seconds could be those of two
+/// programmes: the cores there only count samples.
+#[test]
+fn r21_p1_a_damaged_beginning_gives_its_bytes_to_one_programme() {
+    let sound = tones();
+    let core = &sound[0][0];
+    let (one, two) = (renumbered(core, 1), renumbered(core, 2));
+    let short = eight_bytes_of(core);
+    let mut third = eight_bytes_of(core);
+    third[2] |= 3 << 3;
+    let mut frames = vec![one.clone()];
+    for n in 0..4 {
+        frames.extend(std::iter::repeat_n(short.clone(), 50));
+        frames.extend([third.clone(), two.clone(), two.clone()]);
+        if n < 3 {
+            frames.push(one.clone());
+        }
+    }
+    frames.extend([core.clone(), sound[1][0].clone()]);
+    let mut silent = 0;
+    for programme in 0..3 {
+        let config = choose(Some(programme)).unwrap();
+        let r = limited(&frames, config, false);
+        let of_groups: u64 = r.groups.iter().map(|g| g.leading_silence).sum();
+        let concealed = r.groups.iter().filter(|g| g.core().concealed).count();
+        let samples = of_groups + concealed as u64 * 1536;
+        silent += samples.saturating_sub(192_096);
+    }
+    let damaged = 4 * 50 * 8 + 4 * 8;
+    assert!(
+        silent <= damaged * 16,
+        "{silent} samples for {damaged} bytes"
+    );
+    let r = limited(&frames, choose(Some(0)).unwrap(), false);
+    let silence: u64 = r
+        .groups
+        .iter()
+        .map(|g| g.leading_silence + g.samples() as u64)
+        .sum();
+    assert_eq!((silence, r.stats.silence_left_out), (220_768, 89_504));
 }

@@ -3200,6 +3200,7 @@ fn add_stats(all: &mut oadec_eac3::ProgramStats, more: &oadec_eac3::ProgramStats
     for (key, n) in &more.undecoded_crc_failures {
         *all.undecoded_crc_failures.entry(*key).or_default() += n;
     }
+    all.silence_left_out += more.silence_left_out;
     if all.first_error.is_none() {
         all.first_error.clone_from(&more.first_error);
     }
@@ -3348,6 +3349,14 @@ impl Walk {
         self
     }
 
+    /// This walk, for a decode that writes what it hands on, the core alone
+    /// if `core_only`: the silence for damaged frames has a limit.
+    pub(crate) fn limiting_silence(mut self, core_only: bool) -> Self {
+        let allowance = oadec_eac3::SilenceAllowance::new(core_only);
+        self.dec = self.dec.with_silence_allowance(Some(allowance));
+        self
+    }
+
     /// This walk, for a decode that fills what is missing if `on`.
     pub(crate) fn fill_missing(mut self, on: bool) -> Self {
         self.filler = on.then(Filler::default);
@@ -3443,6 +3452,7 @@ impl Walk {
         self.close(Location::byte(offset), on_pcm)?;
         self.dec = ProgramDecoder::with_config(self.opts, self.dec.config())
             .with_crc_policy(self.on_crc_error)
+            .with_silence_allowance(self.dec.silence_allowance())
             .keeping_seams(self.filler.is_some());
         self.seen = ProgramSeen::default();
         self.groups_before = self.next_group;
@@ -3662,7 +3672,11 @@ impl Walk {
             }
         }
         for (key, n) in &p.program.undecoded_crc_failures {
-            p.subs.entry(*key).or_default().crc_failures += n;
+            if key.0 == 1 {
+                p.subs.entry(*key).or_default().crc_failures += n;
+            } else {
+                p.crc_failures += n;
+            }
         }
         if p.first_error.is_none() {
             p.first_error = p.program.first_error.clone();
@@ -3778,6 +3792,7 @@ struct ProgramSeen {
     counts: [u64; 9],
     decode_errors: BTreeMap<(u8, u8), u64>,
     undecoded_crc_failures: BTreeMap<(u8, u8), u64>,
+    silence_left_out: u64,
 }
 
 impl ProgramSeen {
@@ -3862,17 +3877,29 @@ impl ProgramSeen {
         for (key, &after) in &stats.undecoded_crc_failures {
             let before = self.undecoded_crc_failures.entry(*key).or_default();
             let place = at.in_substream(usize::from(key.1));
+            let (rule, place) = if key.0 == 1 {
+                (RuleId::SubstreamCrc, place)
+            } else {
+                (RuleId::FrameCrc, at)
+            };
             for _ in *before..after {
-                diag.add(RuleId::SubstreamCrc, place, 1, || "CRC failure".to_string());
+                diag.add(rule, place, 1, || "CRC failure".to_string());
             }
             *before = after;
+        }
+        let before = std::mem::replace(&mut self.silence_left_out, stats.silence_left_out);
+        let samples = stats.silence_left_out - before;
+        if samples > 0 {
+            diag.add(RuleId::ProgramSilenceLeftOut, at, samples, || {
+                format!("{samples} {SILENCE_LEFT_OUT}")
+            });
         }
     }
 }
 
 /// Each rule of the catalog with the counter it is counted under, as the
 /// pass counted it.
-fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 64] {
+fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 65] {
     let e = &p.emdf;
     let subs = |of: fn(&SubStats) -> u64| p.subs.values().map(of).sum::<u64>();
     // a breach of the independent substream and of the dependent ones
@@ -3908,6 +3935,7 @@ fn counters(p: &Pass, sync_errors: u64, skipped: u64) -> [(RuleId, u64); 64] {
             RuleId::ProgramMissingFrame,
             p.program.missing_substream_frames,
         ),
+        (RuleId::ProgramSilenceLeftOut, p.program.silence_left_out),
         (RuleId::EmdfMissingContainer, e.missing_containers()),
         (RuleId::EmdfPayloadConfig, e.payload_config_violations),
         (RuleId::BsiComplexityIndex, p.complexity_mismatches),
@@ -4442,6 +4470,7 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
         "E-AC-3 syncframes concealed after CRC failure",
     );
     f.note(p.headers_lost, HEADERS_LOST);
+    f.note(p.program.silence_left_out, SILENCE_LEFT_OUT);
     f.first_problem(p.first_fault.as_deref());
     f.note(p.missing.filled(), "gaps filled with silence");
     p.missing.tell(&mut f);
@@ -4668,6 +4697,11 @@ fn decorrelation_said(done: &[(oadec_eac3::DecorrelationStatus, u64)]) -> String
 /// What is said of the syncframes concealed because their own header does
 /// not read.
 pub(crate) const HEADERS_LOST: &str = "E-AC-3 syncframes concealed whose header does not read";
+
+/// What is said of the samples [`oadec_eac3::SilenceAllowance`] had no room
+/// for.
+pub(crate) const SILENCE_LEFT_OUT: &str =
+    "samples of silence left out, more than the damaged E-AC-3 syncframes have room for";
 
 /// Reports failed checksums when programme discovery cannot deliver audio.
 pub(crate) fn unidentified_crc(error: anyhow::Error, count: u64) -> anyhow::Error {
@@ -5966,6 +6000,7 @@ pub fn decode_into(
         Diag::DEFAULT_MAX_PER_RULE,
     )
     .core_only(opts.core_only)
+    .limiting_silence(opts.core_only)
     .fill_missing(opts.fill_missing);
     let (p, sync_errors, skipped) = walk_over(source, walk, &|_| true, |frame| {
         // a file has one sampling frequency

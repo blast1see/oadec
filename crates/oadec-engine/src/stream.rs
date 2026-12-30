@@ -1945,6 +1945,7 @@ impl Ac3Lane {
                 Tally::<oadec_eac3::RuleId>::DEFAULT_MAX_PER_RULE,
             )
             .core_only(pcm.core_only)
+            .limiting_silence(pcm.core_only)
             .fill_missing(pcm.fill_missing),
             groups: Groups {
                 core_only: pcm.core_only,

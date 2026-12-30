@@ -223,6 +223,8 @@ impl JocCounter {
             bytes: bytes.sum(),
             samples: frame.samples() as u64,
         };
+        // they are in the stream, and each had its number
+        self.since += frame.groups_left_out;
         let sound = frame.undecoded_carrier_crc.is_none() && frame.metadata_part().decoded.crc_ok;
         self.group(extent, if sound { seq } else { JocSeq::default() })
     }

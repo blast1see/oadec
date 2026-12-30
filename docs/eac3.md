@@ -1112,6 +1112,39 @@ usable JOC and OAMD describe the programme, object audio begins with silence
 for that interval and fades in over its first block. Without a usable
 programme, object output ends with an error.
 
+**The silence has a limit.** A syncframe can be eight bytes long and stand for
+1 536 samples, so a small damaged file used to become an output of any length:
+1 000 such frames between four sound ones, 15 168 bytes, gave 32 seconds of
+silence and 115 MB of DAMF. A decode now writes 4.002 seconds of silence for
+damaged frames, once in a stream, and 16 samples more for each byte of the
+independent syncframes it conceals. A syncframe of six blocks and 96 bytes,
+24 kbit/s at 48 kHz, pays for itself, so the limit is met by frames below any
+bit rate a programme has. A frame group past it is left out:
+
+- Only a group that is silence can be. A group stays where a sound dependent
+  substream gives the output a channel; with `--core-only` the core alone
+  counts.
+- The first concealed syncframe of a substream after a sound one has the end
+  of the sound in it. Its group stays where the limit is used up too, as long
+  as the run of sound independent syncframes before it had 16 samples for each
+  of its own bytes, which 96 bytes are enough for.
+- The groups after it are what they were without the limit, to the bit. The
+  silence before the first layout is cut to the sample.
+- What is left of the 4.002 seconds goes on where the sampling frequency
+  changes. Under `--programme all` each programme has its own.
+- The JOC sequence counter is taken over the groups left out, so they are no
+  missing part, and `--fill-missing` puts nothing in their place.
+
+The output is then shorter than the stream says. The decode counts the samples
+(`program.silence_left_out`), `delivery.length.exact` is false, and it exits 7:
+
+```text
+integrity: 1000 CRC failures, 1000 E-AC-3 syncframes concealed after CRC failure, 1216512 samples of silence left out, more than the damaged E-AC-3 syncframes have room for
+```
+
+`info`, `verify` and `compare` count every frame, and so does a
+`ProgramDecoder` that was given no `SilenceAllowance`.
+
 `decode --on-crc-error decode` reads the body even when the checksum fails,
 as in 0.19.0. A decode that delivers output with CRC failures reports them and
 exits 7 under either policy. The option applies to E-AC-3 syncframes and
@@ -1281,7 +1314,8 @@ exited 0. The tests are `crates/oadec-cli/tests/cli_rate_change.rs`.
 ## A frame that will not decode
 
 A frame of the independent substream that will not decode keeps its place. A
-frame of silence is written for it, so a decode is as long as its stream and
+frame of silence is written for it, within
+[the limit silence has](#a-frame-with-a-failed-crc), so a decode is as long as its stream and
 what follows the frame is where it belongs in time. The silence is a frame of
 coefficients that are all zero, taken through the transform like any other:
 the frame before it fades out over the block the two share, and the frame

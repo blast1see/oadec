@@ -20,7 +20,7 @@ use std::thread::{Builder, JoinHandle};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use oadec_eac3::{ChannelLoc, OnCrcError, ProgramDecoder, ProgramFrame};
+use oadec_eac3::{ChannelLoc, OnCrcError, ProgramDecoder, ProgramFrame, SilenceAllowance};
 use oadec_emdf::container::{self, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_emdf::joc::{Joc, JocError, JocHeader, SparseReading};
 use oadec_emdf::oamd::{BedChannel, Oamd};
@@ -1448,7 +1448,15 @@ impl Pipeline {
         frame.layout.channels == self.chans
     }
 
+    /// Counts frame groups the decoder left out: each had its number.
+    fn left_out(&mut self, groups: u64) {
+        for _ in 0..groups {
+            self.next_seq = self.next_seq.map(Joc::seq_count_after);
+        }
+    }
+
     fn feed_group(&mut self, frame: &ProgramFrame, joc: Option<&Joc>) {
+        self.left_out(frame.groups_left_out);
         let same = self.is_laid_out(frame);
         if same && !(self.flat && frame.layout_changed) {
             let channels: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
@@ -1761,6 +1769,7 @@ impl Tally {
             "E-AC-3 syncframes concealed after CRC failure",
         );
         f.note(self.headers_lost, crate::eac3::HEADERS_LOST);
+        f.note(stats.silence_left_out, crate::eac3::SILENCE_LEFT_OUT);
         f.note(self.sync_errors, "sync errors");
         f.note(self.skipped, "bytes skipped");
         f.note(self.payload_errors, "metadata payload errors");
@@ -1957,6 +1966,8 @@ pub(crate) struct JocStream {
     /// that comes next is the first after the change.
     groups_before: u64,
     counted_before: (u64, u64),
+    /// Of the silence the decoder has left out, the samples told.
+    silence_told: u64,
     rate_changed: bool,
     fade_start: Option<u64>,
     rows: Vec<i32>,
@@ -1980,7 +1991,7 @@ impl JocStream {
     pub(crate) fn new(options: &ObjectStreamOptions) -> Self {
         let policy = options.on_crc_error.unwrap_or_default();
         Self {
-            decoder: Self::new_decoder(policy),
+            decoder: Self::new_decoder(policy, Some(SilenceAllowance::new(false))),
             compat: options.joc_compat,
             programme: None,
             core_samples: 0,
@@ -1991,6 +2002,7 @@ impl JocStream {
             policy,
             groups_before: 0,
             counted_before: (0, 0),
+            silence_told: 0,
             rate_changed: false,
             fade_start: None,
             rows: Vec::new(),
@@ -1999,9 +2011,11 @@ impl JocStream {
         }
     }
 
-    fn new_decoder(policy: OnCrcError) -> ProgramDecoder {
+    fn new_decoder(policy: OnCrcError, silence: Option<SilenceAllowance>) -> ProgramDecoder {
         let defaults = Options::default();
-        ProgramDecoder::with_config(defaults.core, core_config(&defaults)).with_crc_policy(policy)
+        ProgramDecoder::with_config(defaults.core, core_config(&defaults))
+            .with_crc_policy(policy)
+            .with_silence_allowance(silence)
     }
 
     pub(crate) fn take(
@@ -2018,8 +2032,9 @@ impl JocStream {
             self.decoder.finish()?;
             self.groups(out)?;
             self.counted_before = self.counted();
+            self.tell_silence(out)?;
             self.groups_before = self.last_group.map_or(0, |unit| unit + 1);
-            self.decoder = Self::new_decoder(self.policy);
+            self.decoder = Self::new_decoder(self.policy, self.decoder.silence_allowance());
             self.rate_changed = true;
             self.joc_counter = JocCounter::default();
         }
@@ -2044,6 +2059,15 @@ impl JocStream {
             self.last_group = Some(frame.index);
         }
         Ok(())
+    }
+
+    /// Tells the silence the decoder, which has ended, left out after its
+    /// last group.
+    fn tell_silence(&mut self, out: &mut Delivery<'_>) -> Result<()> {
+        let told = std::mem::take(&mut self.silence_told);
+        let untold = self.decoder.stats().silence_left_out - told;
+        let unit = self.last_group.map_or(0, |unit| unit + 1);
+        out.damaged(unit, untold, crate::eac3::SILENCE_LEFT_OUT)
     }
 
     pub(crate) fn gap(&mut self, gap: Ac3Gap) {
@@ -2131,6 +2155,8 @@ impl JocStream {
             .map(|samples| samples.map(|n| n as u32));
         let header = payloads.joc_header();
         let metadata = payloads.oamd.first().map(|p| Program::from_oamd(&p.oamd));
+        self.silence_told += frame.silence_left_out;
+        out.damaged(unit, frame.silence_left_out, crate::eac3::SILENCE_LEFT_OUT)?;
         let base = self.core_samples + frame.leading_silence;
         let rate_changed = std::mem::take(&mut self.rate_changed);
         if self.programme.is_some() {
@@ -2274,6 +2300,7 @@ impl JocStream {
         self.decoder.finish()?;
         self.groups(out)?;
         self.flush(out)?;
+        self.tell_silence(out)?;
         let unit = self.last_group.map_or(0, |unit| unit + 1);
         self.tell_gaps(unit, u64::MAX, None, out)?;
         self.report_decoder(out);
@@ -2303,8 +2330,9 @@ fn joc_pcm_with(
     mut tap: Option<&mut dyn JocTap>,
 ) -> Result<JocPcm> {
     let policy = opts.joc.on_crc_error.unwrap_or_default();
-    let mut decoder =
-        ProgramDecoder::with_config(opts.core, core_config(opts)).with_crc_policy(policy);
+    let mut decoder = ProgramDecoder::with_config(opts.core, core_config(opts))
+        .with_crc_policy(policy)
+        .with_silence_allowance(Some(SilenceAllowance::new(false)));
     let mut pipeline: Option<Pipeline> = None;
     let mut channels: Vec<ChannelLoc> = Vec::new();
     let mut core: Vec<Vec<f64>> = Vec::new();
@@ -2407,6 +2435,7 @@ fn joc_pcm_with(
             }
         }
         let pl = pipeline.as_mut().expect("created above");
+        pl.left_out(frame.groups_left_out);
         let pcm: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
         for (to, from) in core.iter_mut().zip(&pcm) {
             to.extend(from.iter().map(|&v| f64::from(v)));
@@ -2965,6 +2994,7 @@ pub fn write_as(
     let beginning: Mutex<Option<Result<Begins>>> = Mutex::new(None);
     let mut decoder = ProgramDecoder::with_config(core, core_config(opts))
         .with_crc_policy(policy)
+        .with_silence_allowance(Some(SilenceAllowance::new(false)))
         .keeping_seams(opts.fill_missing);
     let mut timeline = Timeline::new(opts.all_events);
     let mut sink: Option<Behind> = None;
