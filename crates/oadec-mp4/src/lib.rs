@@ -11,8 +11,9 @@
 //! sample table in memory. The input is not trusted: every size is checked
 //! against the box around it before it is used, no buffer is sized by a
 //! number the file states, nothing here recurses, and [`limits`] bounds the
-//! rest. It is written from ISO/IEC 14496-12 and annex F of ETSI TS 102 366,
-//! and `docs/mp4.md` says what it does where a file breaks them.
+//! rest. The boxes are those of ISO/IEC 14496-12, the samples those of
+//! annex F of ETSI TS 102 366, and `docs/mp4.md` says what is done where a
+//! file breaks them.
 //!
 //! ```no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {

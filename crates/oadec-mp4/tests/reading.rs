@@ -7,7 +7,7 @@ use std::io::{Cursor, Read};
 
 use common::*;
 use harness::{open, read};
-use oadec_mp4::{Codec, Demux, Error, Mark, TrackKind, Unsupported, limits};
+use oadec_mp4::{Codec, Demux, Error, Fault, Mark, TrackKind, Unsupported, limits};
 
 const MLP: &[u8] = include_bytes!("../../oadec-cli/tests/fixtures/authored-scene.mlp");
 const EC3: &[u8] = include_bytes!("../../oadec-cli/tests/fixtures/authored-scene.ec3");
@@ -338,7 +338,13 @@ fn a_long_edit_list_is_counted() {
     .concat();
     let list = [words(&[100]), entry, entry_2.repeat(99)].concat();
     trak.edts = bx(b"edts", &full(b"elst", 1, 0, &list));
-    let file = first(&[trak], &[], &samples.concat());
+    let file = first(&[trak.clone()], &[], &samples.concat());
+    for count in [99, 101] {
+        let list = [&words(&[count]), &list[4..]].concat();
+        trak.edts = bx(b"edts", &full(b"elst", 1, 0, &list));
+        let file = first(&[trak.clone()], &[], &samples.concat());
+        assert_eq!(harness::fault(&harness::refused(&file)), Fault::Count);
+    }
     let demux = Demux::probe(&file[..]).unwrap();
     let edits = demux.tracks()[0].edits.clone().unwrap();
     assert_eq!((edits.count, edits.entries.len()), (100, limits::EDITS));
@@ -448,6 +454,17 @@ fn fragments_are_read_whatever_their_offsets_count_from() {
         assert_eq!((told.timing.first, told.timing.end), (Some(80), Some(360)));
     }
     assert_eq!((told[0].marks.len(), told[1].marks.len()), (2, 1));
+    // each run by an offset of its own, which counts from the same place
+    let apart = |base: i64| {
+        let behind = 500 + i64::from(of[..3].iter().sum::<u32>());
+        let runs = [
+            trun(&of[..3], Some(500), base),
+            trun(&of[3..], Some(behind), base),
+        ];
+        vec![[tfhd(2, FROM_MOOF, &[]), runs.concat()].concat()]
+    };
+    let told = read(&[init(&both), fragment(apart, &shared)].concat(), 2);
+    assert!(told.clean && told.bytes == media);
     // from the beginning of the file
     let head = init(&both);
     let stated = |base: i64| {

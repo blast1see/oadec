@@ -5,7 +5,8 @@
 mod common;
 mod harness;
 
-use std::io::{self, Cursor, Read};
+use std::cell::Cell;
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use common::*;
 use harness::{Told, fault, open, read, refused};
@@ -249,6 +250,8 @@ fn tables_that_contradict_each_other_are_refused() {
         of_chunks(&[2, 2, 1, 4, 1, 1]),
         of_chunks(&[1, 2, 1, 4, 1, 1, 3, 1, 1]),
         of_chunks(&[1, 2, 1, 1, 2, 1]),
+        // as many samples as there are sizes, but one chunk begins twice
+        of_chunks(&[1, 2, 1, 4, 1, 1, 4, 1, 1]),
         of_chunks(&[1, 2, 1, 5, 1, 1]),
         of_chunks(&[1, 0, 1, 4, 7, 1]),
         of_chunks(&[1, 2, 0, 4, 1, 1]),
@@ -426,11 +429,13 @@ fn a_sample_is_inside_the_media_data() {
         stops(&file, 1),
         (Fault::OutsideMedia, units()[..6].concat())
     );
-    let file = [with(|t| t.offsets[3] += 2), bx(b"free", &[0; 80])].concat();
-    assert_eq!(
-        stops(&file, 1),
-        (Fault::OutsideMedia, units()[..6].concat())
-    );
+    for over in [1, 2] {
+        let file = [with(|t| t.offsets[3] += over), bx(b"free", &[0; 80])].concat();
+        assert_eq!(
+            stops(&file, 1),
+            (Fault::OutsideMedia, units()[..6].concat())
+        );
+    }
 }
 
 // 6: fragments
@@ -573,6 +578,8 @@ fn what_is_encrypted_or_elsewhere_is_refused_by_name() {
     for entries in [
         vec![open_.clone()],
         vec![hidden.clone()],
+        // the type says it, whatever is in it
+        vec![bx(b"enca", &sound(0, 1, &[]))],
         // the track begins in the clear and goes over to the other
         vec![clean.clone(), open_.clone()],
         vec![clean.clone(), hidden],
@@ -874,6 +881,37 @@ fn an_input_that_fails_says_what_it_said() {
     let error = told.errors.last().unwrap();
     assert!(matches!(error, Error::Io { .. }));
     assert!(error.to_string().ends_with("the disk is gone"));
+}
+
+/// The tables of a file are read while its track is, and it may have become
+/// shorter since it was opened.
+#[test]
+fn a_file_that_shrinks_says_so() {
+    #[derive(Debug)]
+    struct Shrinking<'a>(Cursor<Vec<u8>>, &'a Cell<u64>);
+    impl Read for Shrinking<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            let left = self.1.get().saturating_sub(self.0.position());
+            let most = left.min(out.len() as u64) as usize;
+            self.0.read(&mut out[..most])
+        }
+    }
+    impl Seek for Shrinking<'_> {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+    let file = with(|_| ());
+    let table = file.windows(4).position(|kind| kind == b"stco").unwrap() as u64;
+    let len = Cell::new(u64::MAX);
+    let demux = Demux::probe_seekable(Shrinking(Cursor::new(file), &len)).unwrap();
+    let key = demux.tracks()[0].key();
+    let mut reader = demux.select(key).unwrap();
+    // the type, the version, the count, and the first of the offsets
+    len.set(table + 4 + 8 + 4);
+    let told = harness::drain(&mut reader, 1 << 16);
+    assert!(told.bytes.is_empty() && !told.clean);
+    assert_eq!(told.cut_at(), len.get());
 }
 
 // 11: memory
