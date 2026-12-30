@@ -59,9 +59,23 @@ Semantic Versioning.
 - A path that is no regular file, a named pipe for example, is read once:
   `decode` to samples reads it as it arrives, and the other commands that read
   Matroska hold what they read of it in memory.
+- The `duration` of an ADM block is the difference of the written times, so the
+  blocks of an object no longer overlap or leave a gap of 10 µs. Start times are
+  unchanged.
+- An E-AC-3 programme whose dependent substreams change places, so that the
+  same channels come in another order, is no change of layout any more: the
+  output is neither cut nor split, and `verify` finds nothing.
+- The programmes of `--programme all` have one limit between them on the
+  silence `--fill-missing` puts in, instead of one each.
 
 ### Fixed
 
+- A DAMF set holds no more than 1 048 576 events that wait for the audio, of
+  at most 64 bytes each. A stream that places more ahead of it ends the run
+  with exit 2, and no set is left.
+- An ADM file whose `axml` chunk would pass the 32 bits of its size field is
+  refused by name (exit 2) before the text is too long. It was written with a
+  wrong size.
 - `tools/object_audit.py` reads a CAF file of open size, checks the byte order
   of its samples, and checks that the blocks of an ADM object join.
 
