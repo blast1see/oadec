@@ -363,7 +363,7 @@ fn the_example_renders_the_truehd_scene_as_the_engine_does() {
 #[test]
 fn the_example_renders_joc_as_the_engine_does() {
     let render = examine("joc", &moving_joc());
-    assert!(silent(&render).iter().all(|&speaker| speaker == 3));
+    assert_eq!(silent(&render), [3]);
 }
 
 #[test]
@@ -391,6 +391,50 @@ fn the_example_passes_over_what_has_no_column_and_no_update() {
     };
     assert_eq!((stats.payloads, stats.errors), (32, 16));
     assert_eq!(judge(&reference("passed-over", &bytes), &render), Ok(()));
+}
+
+/// A payload that is not whole is delivered, whatever it says of the columns.
+/// First of a stream, one of other columns is left out and shuts out none of
+/// those after it; one of the columns there are is rendered as the engine does.
+#[test]
+fn the_example_leaves_out_a_first_payload_of_other_columns() {
+    let not_whole = |mut payload: Payload| {
+        let whole = payload.write().unwrap().len();
+        let last = payload.elements.last_mut().unwrap();
+        last.size = ElementSize::Bytes(16);
+        let mut bytes = payload.write().unwrap();
+        bytes.truncate(whole);
+        let parsed = oadec_emdf::oamd::Oamd::parse(&bytes).unwrap();
+        assert!(!parsed.elements.last().unwrap().size_ok);
+        bytes
+    };
+    let with_first = |first: Option<Vec<u8>>| {
+        truehd_with(48_000, |unit| match unit {
+            0 => first.clone().into_iter().collect(),
+            _ if unit % 4 == 0 => vec![update(unit / 4, 4)],
+            _ => Vec::new(),
+        })
+    };
+    let render = |bytes: &[u8]| {
+        let (end, render) = rendered(bytes, 257, Wrong::Nothing);
+        let ObjectEnd::Complete(stats) = end else {
+            panic!("{end:?}")
+        };
+        assert_eq!(stats.errors, 0);
+        render
+    };
+    let without = render(&with_first(None));
+    assert_eq!(silent(&without), [3]);
+    let other = with_first(Some(not_whole(payload_spec(10))));
+    assert!(render(&other) == without);
+
+    let fitting = with_first(Some(not_whole(update_spec(0, 4))));
+    let fitting_render = render(&fitting);
+    assert!(fitting_render != without);
+    assert_eq!(
+        judge(&reference("not-whole", &fitting), &fitting_render),
+        Ok(())
+    );
 }
 
 /// Damage and a change are told, and what was delivered is rendered to the

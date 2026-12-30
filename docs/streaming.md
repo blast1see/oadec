@@ -887,11 +887,17 @@ cargo run --release -p oadec-engine --example object_render -- input.thd output.
 
 It does what any renderer has to do with the three events:
 
-- `Opened`: an element of the panner for each column, in their order.
-- `Metadata`: the payload goes on an `oadec_spatial::Timeline`, which gives each
+- `Opened`: an element of the panner for each column, in their order. For
+  TrueHD the timeline below is told the rate (`set_truehd_rate`), which sets
+  its clock at 88.2 and 96 kHz.
+- `Metadata`: the payload goes on an `oadec_spatial::Timeline`, with its
+  `base_sample` and `container_offset` and not its `first_sample`, which has the
+  offsets in it already. The timeline gives each
   element's new state, the sample it begins at and the length of its ramp. An
   update that repeats the state of an element is no event: taken as one, it
-  would begin a ramp under way again. The trims and the bed distribution of
+  would begin a ramp under way again. A payload whose `matched_columns` says that
+  it is of other columns than the PCM stays off the timeline, which takes the
+  programme of the first it is given and refuses every other. The trims and the bed distribution of
   the payload apply from its `first_sample`.
 - `Pcm`: the block is rendered as it comes. Its metadata was there before it.
 
@@ -905,6 +911,11 @@ TrueHD stream needs the option named, because `--render` has
 and does not mute it. It renders what the reader delivers, the object
 programme: an E-AC-3 stream that begins with a part of channels alone, which
 `--render` plays, is refused, and one whose objects end stops there.
+
+The example exits with 0 for a stream rendered whole and without errors, and
+else with 1: also where the output is whole and the stream has damage, which
+the message says. An input that is refused leaves no file, and a file that is
+there is not written over.
 
 #### What is kept and what can change
 

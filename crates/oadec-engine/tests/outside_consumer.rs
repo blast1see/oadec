@@ -5,7 +5,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 
 /// What it depends on: the engine, the crate of the metadata in a payload,
@@ -99,14 +99,22 @@ fn quoted(path: &Path) -> String {
     serde_json::to_string(path.to_str().unwrap()).unwrap()
 }
 
+/// What is built is kept from run to run and shared: cargo locks it.
+fn target() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("outside-consumer-target")
+}
+
 /// Checks one program of the crate in `dir`: whether it compiles, and what the
-/// compiler said. What is built is kept from run to run and shared: cargo
-/// locks it.
+/// compiler said.
 fn check(dir: &Path, bin: &str) -> (bool, String) {
+    cargo("check", dir, bin)
+}
+
+fn cargo(command: &str, dir: &Path, bin: &str) -> (bool, String) {
     let out = Command::new(env!("CARGO"))
-        .args(["check", "--offline", "--color", "never", "--bin", bin])
+        .args([command, "--offline", "--color", "never", "--bin", bin])
         .arg("--target-dir")
-        .arg(Path::new(env!("CARGO_TARGET_TMPDIR")).join("outside-consumer-target"))
+        .arg(target())
         .current_dir(dir)
         .output()
         .unwrap();
@@ -116,7 +124,53 @@ fn check(dir: &Path, bin: &str) -> (bool, String) {
     )
 }
 
-/// The examples compile there as they stand. A match on a finding or on a stop
+/// The renderer as a program: what it leaves on the disk and how it exits for
+/// an input it refuses, one with damage, and one without from standard input.
+fn runs(dir: &Path, program: &Path) {
+    let scene = "../oadec-cli/tests/fixtures/authored-scene.ec3";
+    let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join(scene);
+    let mut damaged = fs::read(&scene).unwrap();
+    // the checksum of a frame in the middle
+    let frame = damaged.len() / 63;
+    damaged[31 * frame - 1] ^= 1;
+    let (input, output) = (dir.join("input"), dir.join("output.f32le"));
+    let run = |input: &Path, stdin: Stdio| {
+        let out = Command::new(program)
+            .args([input, &output])
+            .stdin(stdin)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.code(), said)
+    };
+
+    fs::write(&input, b"").unwrap();
+    let (code, said) = run(&input, Stdio::null());
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("no decodable object programme"), "{said}");
+    assert!(!output.exists());
+
+    fs::write(&input, damaged).unwrap();
+    let (code, said) = run(&input, Stdio::null());
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("all 96512 samples are written, but the stream has 1 errors"),
+        "{said}"
+    );
+    let whole = 96512 * 12 * 4;
+    assert_eq!(fs::metadata(&output).unwrap().len(), whole);
+    // what is there is not written over
+    let stdin = || Stdio::from(fs::File::open(&scene).unwrap());
+    assert_eq!(run(Path::new("-"), stdin()).0, Some(1));
+    assert_eq!(fs::metadata(&output).unwrap().len(), whole);
+
+    fs::remove_file(&output).unwrap();
+    let (code, said) = run(Path::new("-"), stdin());
+    assert_eq!(code, Some(0), "{said}");
+    assert_eq!(fs::metadata(&output).unwrap().len(), whole);
+}
+
+/// The examples compile there as they stand, and the renderer runs. A match on a finding or on a stop
 /// that leaves no room for more fields does not, and neither does a sink that
 /// keeps what it is lent.
 #[test]
@@ -141,10 +195,18 @@ fn a_crate_outside_the_workspace_compiles_the_examples() {
     fs::write(bin.join("closed.rs"), CLOSED).unwrap();
     fs::write(bin.join("keeps.rs"), KEEPS).unwrap();
 
-    for example in ["object_dump", "object_render"] {
-        let (compiles, said) = check(dir, example);
-        assert!(compiles, "{said}");
-    }
+    let (compiles, said) = check(dir, "object_dump");
+    assert!(compiles, "{said}");
+    let (compiles, said) = cargo("build", dir, "object_render");
+    assert!(compiles, "{said}");
+    // a copy of its own: another process can build the shared one anew
+    let program = dir.join(format!("object_render{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(
+        target().join("debug").join(program.file_name().unwrap()),
+        &program,
+    )
+    .unwrap();
+    runs(dir, &program);
 
     let (compiles, said) = check(dir, "closed");
     assert!(!compiles);

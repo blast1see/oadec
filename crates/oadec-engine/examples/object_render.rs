@@ -12,7 +12,7 @@
 
 use std::{
     env,
-    fs::File,
+    fs::{self, File},
     io::{self, BufWriter, Read, Write},
 };
 
@@ -23,7 +23,7 @@ use oadec_engine::object_stream::{
 };
 use oadec_render::{Element, ElementSpec, RenderError, Renderer, Trims, layout};
 use oadec_spatial::{
-    Timeline,
+    Program, Timeline,
     program::{FIRST_OBJECT_ID, bed_channel_id},
 };
 
@@ -74,7 +74,7 @@ impl<W: Write> Speakers<W> {
                 },
             })
             .collect();
-        // block offsets and ramps of a 96 kHz stream count samples of 48 kHz
+        // block offsets and ramps of a stream at 88.2 or 96 kHz count samples of half its rate
         if config.codec == ObjectCodec::TrueHd {
             self.timeline.set_truehd_rate(config.sample_rate);
         }
@@ -94,6 +94,13 @@ impl<W: Write> Speakers<W> {
     /// everything in it is still ahead.
     fn update(&mut self, update: &OamdRef<'_>) -> Result<()> {
         let renderer = self.renderer.as_mut().expect("opened");
+        // the first payload the timeline takes says what the programme is: one of
+        // other columns than the PCM has would shut out all that are right
+        let described = Program::from_oamd(update.payload).elements();
+        if update.matched_columns < described.min(renderer.elements()) {
+            eprintln!("unit {}: metadata of other columns, left out", update.unit);
+            return Ok(());
+        }
         let mut pushed = Ok(());
         let taken = self.timeline.push(
             update.payload,
@@ -175,11 +182,22 @@ fn main() -> Result<()> {
     } else {
         Box::new(File::open(input)?)
     };
-    match render(reader, BufWriter::new(File::create_new(output)?))? {
-        ObjectEnd::Complete(stats) => {
-            eprintln!("{} samples, {} errors", stats.samples, stats.errors);
+    let end = render(reader, BufWriter::new(File::create_new(output)?));
+    // an input that is refused leaves no empty file in the way of the next try
+    if fs::metadata(output).is_ok_and(|file| file.len() == 0) {
+        fs::remove_file(output)?;
+    }
+    match end? {
+        ObjectEnd::Complete(stats) if stats.errors == 0 => {
+            eprintln!("{} samples", stats.samples);
             Ok(())
         }
+        // the output is whole, and what was damaged is in it as it was decoded
+        ObjectEnd::Complete(stats) => bail!(
+            "all {} samples are written, but the stream has {} errors",
+            stats.samples,
+            stats.errors
+        ),
         // what came before the change is rendered whole
         ObjectEnd::Stopped { stats, change, .. } => bail!(
             "stopped after {} samples: {:?} at byte {}",
