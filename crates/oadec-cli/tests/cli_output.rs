@@ -971,7 +971,7 @@ fn the_help_names_every_sample_output() {
     for words in [
         "PCM/WAV/CAF/W64: channel order of the samples",
         "PCM/WAV/CAF/W64: what to do when the channels",
-        "DAMF/ADM: the object output of a TrueHD stream takes split alone",
+        "DAMF/ADM: an object output takes split alone",
         "A sample output (PCM, WAVE, CAF, Wave64) needs no policy",
         "AC-3/E-AC-3 to samples, EXPERIMENTAL",
     ] {

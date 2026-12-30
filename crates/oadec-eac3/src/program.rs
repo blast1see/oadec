@@ -684,6 +684,11 @@ pub struct ProgramStats {
     /// delivery could go on. A healthy substream releases its frame long
     /// before that; this one had stopped supplying frames.
     pub stalled_substreams: u64,
+    /// Of those, the substreams that had left the programme and owed it
+    /// nothing: every frame they were given came out, and the newest group
+    /// waiting had none of theirs. Whether that is where the programme
+    /// changed is not known here, and the verdict does not ask this count.
+    pub departed_substreams: u64,
     /// Substream frames a group was delivered without because they never came
     /// out of their decoder, not even flushed. A dependent one is counted in
     /// `dependent_dropped` as well; a group left without its independent
@@ -1998,12 +2003,15 @@ impl ProgramDecoder {
                 continue;
             }
             self.drain(s, index)?;
+            let gone = self.pending.back().is_some_and(|g| !g.members.contains(&s));
             let sub = &mut self.subs[s];
+            let owes = !sub.inflight.is_empty();
             sub.dec.reset();
             // the decoder holds nothing now: a group still listed lost its
             // frame inside it
             sub.inflight.clear();
             self.stats.stalled_substreams += 1;
+            self.stats.departed_substreams += u64::from(gone && !owes);
             let (t, id) = sub.key;
             let kind = if t == 1 { "dependent" } else { "independent" };
             self.stats.note(format!(
@@ -2864,8 +2872,50 @@ mod tests {
             (1, 1, 1),
             "{stats:?}"
         );
+        assert_eq!(stats.departed_substreams, 0, "it owed a frame");
         assert!(!stats.is_clean());
         assert!(dec.subs[dep].inflight.is_empty(), "the substream was reset");
+    }
+
+    /// A substream whose every frame came out had left the programme where the
+    /// newest group has none of its frames, and is counted as one that stalled
+    /// all the same.
+    #[test]
+    fn r20_p7_a_substream_that_left_is_told_from_one_that_stalls() {
+        let bytes = include_bytes!("../tests/fixtures/joc-512-tones.ec3");
+        let core = FrameHeader::parse(bytes).unwrap().frame_bytes;
+        for (again, departed) in [(None, 1), (Some(MAX_PENDING_GROUPS as u64 - 1), 0)] {
+            let mut dec = ProgramDecoder::new(Options::default());
+            let independent = dec.slot_for((0, 0));
+            let dep = dec.slot_for((1, 0));
+            assert!(dec.subs[dep].dec.decode(&bytes[core..]).unwrap().is_none());
+            dec.subs[dep].inflight.push_back(0);
+            for index in 0..MAX_PENDING_GROUPS as u64 {
+                let mut members = vec![independent];
+                if index == 0 || again == Some(index) {
+                    members.push(dep);
+                }
+                dec.open = Some(GroupSlot {
+                    index,
+                    offset: 0,
+                    unresolved_crc: false,
+                    undecoded_dependents: 0,
+                    undecoded_carrier_crc: None,
+                    leading_silence: 0,
+                    leading_crc_frames: 0,
+                    members,
+                    core: Some(independent),
+                });
+                let frame = (index, silence(StreamType::Independent));
+                dec.subs[independent].ready.push_back(frame);
+                dec.close_open_group().unwrap();
+            }
+            let stats = dec.stats();
+            assert_eq!(stats.stalled_substreams, 1, "{stats:?}");
+            assert_eq!(stats.missing_substream_frames, 0, "{stats:?}");
+            assert_eq!(stats.departed_substreams, departed, "{stats:?}");
+            assert!(!stats.is_clean());
+        }
     }
 
     /// At the end of the stream nothing is left waiting: a group whose

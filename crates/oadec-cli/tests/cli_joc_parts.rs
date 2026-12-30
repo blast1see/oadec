@@ -426,6 +426,11 @@ fn r20_p7_channels_beside_objects_are_the_same_in_a_track() {
             [plain(FIVE, 4), height.clone()].concat(),
             0,
         ),
+        (
+            "behind 5.1.2",
+            [height.clone(), plain(FIVE, 9), height.clone()].concat(),
+            57,
+        ),
     ] {
         let render = ["--render", "5.1.2", "--format", "pcm"];
         let (ran, made) = every_way(&dir, &stream, &render, "o.pcm");

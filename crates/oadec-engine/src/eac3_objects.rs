@@ -1783,8 +1783,12 @@ impl Tally {
             stats.duplicate_substream_frames,
             "substream frames repeated within one group",
         );
+        // A programme of other substreams can follow: one that leaves with
+        // all its frames given takes nothing from an output. Where it was
+        // lost instead, the payload it carried is missing, or the channels
+        // are others inside a part, and both are told above.
         f.note(
-            stats.stalled_substreams,
+            stats.stalled_substreams - stats.departed_substreams,
             "substreams flushed after they stopped supplying frames",
         );
         f.note(
@@ -4485,6 +4489,23 @@ mod tests {
         ] {
             pipeline.taken = taken;
             assert_eq!(pipeline.flushed_tail(), tail);
+        }
+    }
+
+    /// Of the substreams that stalled, those that had left the programme with
+    /// all their frames given are no fault of an output of objects.
+    #[test]
+    fn r20_p7_a_substream_that_stalls_is_a_fault_and_one_that_left_is_not() {
+        for (departed, told) in [(3, None), (1, Some("2 substreams flushed"))] {
+            let stats = oadec_eac3::ProgramStats {
+                stalled_substreams: 3,
+                departed_substreams: departed,
+                ..oadec_eac3::ProgramStats::default()
+            };
+            let found = Tally::default().findings(&stats, &LossLedger::default());
+            let entries = found.entries();
+            assert_eq!(entries.len(), usize::from(told.is_some()), "{entries:?}");
+            assert!(told.is_none_or(|told| entries[0].starts_with(told)));
         }
     }
 

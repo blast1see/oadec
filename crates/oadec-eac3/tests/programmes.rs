@@ -314,14 +314,16 @@ fn digest(groups: &[ProgramFrame]) -> u64 {
     h.0
 }
 
-/// The stats' `Debug` text as it read before `layout_follows` and
-/// `undecoded_crc_failures` existed: the pinned digests were recorded then.
+/// The stats' `Debug` text as it read before `layout_follows`,
+/// `undecoded_crc_failures` and `departed_substreams` existed: the pinned
+/// digests were recorded then.
 /// Each field is taken out only when it counted nothing, as it must have for
 /// every pinned decode, so a pass that counted there would not match.
 fn pinned_stats_text(stats: &ProgramStats) -> String {
     format!("{stats:?}")
         .replacen(", layout_follows: 0,", ",", 1)
         .replacen(", undecoded_crc_failures: {},", ",", 1)
+        .replacen(", departed_substreams: 0,", ",", 1)
 }
 
 fn text_digest(text: &str) -> u64 {
@@ -535,12 +537,20 @@ fn new_and_the_default_configuration_decode_as_before() {
         assert_eq!(b.end, Ok(()), "{name}");
         assert_same(&b.groups, &a.groups, name);
         assert_eq!(format!("{:?}", b.stats), format!("{:?}", a.stats), "{name}");
+        let departed = a.stats.departed_substreams;
         got.push((
             name,
             a.groups.len(),
             digest(&a.groups),
-            text_digest(&pinned_stats_text(&a.stats)),
+            text_digest(&pinned_stats_text(&ProgramStats {
+                departed_substreams: 0,
+                ..a.stats
+            })),
         ));
+        // the one that gives its last frame and goes, which its text is
+        // older than
+        let left = u64::from(name == "5.1 then 7.1 then 5.1");
+        assert_eq!(departed, left, "{name}");
     }
     assert_eq!(
         got,

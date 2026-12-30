@@ -88,7 +88,10 @@ Anything that makes the delivered output untrustworthy:
   with its independent one, or a channel layout that changed mid-stream;
 - a substream frame repeated inside one frame group, or a substream that
   stopped supplying frames and was flushed so that the groups after it could
-  be delivered, leaving a group without its frame.
+  be delivered, leaving a group without its frame. To the object outputs and
+  `--render` one that stops with all its frames given is none by itself, since
+  another programme can follow there; what an output misses where it was lost
+  instead is told as such (from round 20).
 
 Three things are deliberately **not** faults. A second programme in the bit
 stream is legal (clause E.2.8.3) and skipping it is what a decoder should do,

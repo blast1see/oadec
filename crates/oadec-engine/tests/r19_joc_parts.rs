@@ -1150,10 +1150,12 @@ fn objects_of_a_dependent_substream_end_where_another_programme_follows() {
     // a render plays the channels of the other, all of them
     let set = render("dependent-render", &bytes);
     assert!(!set.partial);
-    // which are others than those of the objects, and none of them is lost;
-    // only the substream that ends is still counted as one that stalls
-    set.is_silent_about("mid-stream channel layout changes");
-    set.says("1 substreams flushed after they stopped supplying frames");
+    // which are others than those of the objects, and none of them is lost,
+    // nor is a frame of the substream that ends; the programme as a whole is
+    // still told of both
+    assert_eq!(set.verdict, Verdict::Clean, "{}", set.said);
+    assert_eq!(of("program.stalled_substream"), Some(1), "{found:?}");
+    assert_eq!(of("program.layout_change"), Some(12), "{found:?}");
     set.says("frame group 24: the JOC objects end, and the channels go on alone");
     set.says("frame group 36: JOC objects begin after channels alone");
     set.is_silent_about("without the JOC payload");
@@ -1165,6 +1167,77 @@ fn objects_of_a_dependent_substream_end_where_another_programme_follows() {
     let bytes = [&objects[..], &frames(&five, 0, 4), &objects].concat();
     let set = render("dependent-short", &bytes);
     assert_eq!(set.verdict, Verdict::Clean, "{}", set.said);
+}
+
+/// Channels alone take nothing from objects whose core a dependent substream
+/// carries, 5.1.2 or 7.1, however many of them there are and on whichever
+/// side.
+#[test]
+fn r20_p7_a_substream_that_ends_with_its_programme_is_no_fault() {
+    let high = carrier::fixture(DEPENDENT);
+    let wide = seven_objects(10);
+    for (what, objects) in [("5.1.2", &high), ("7.1", &wide)] {
+        for n in [1, 5, 6, 7, 20] {
+            let five = plain("5.1", 12);
+            let five = frames(&five.repeat(2), 0, n);
+            // a group closes where the next begins
+            for (bytes, most) in [
+                ([&objects[..], &five].concat(), 5),
+                ([&objects[..], &five, objects].concat(), 4),
+            ] {
+                let set = render("ends-with-it", &bytes);
+                let at = format!("{what}, {n}: {}", set.said);
+                assert_eq!((set.verdict, set.partial), (Verdict::Clean, false), "{at}");
+                let found = damf("ends-with-it-damf", &bytes);
+                found.is_silent_about("stopped supplying frames");
+                let (parts, _) = sets("ends-with-it-split", &bytes, &split());
+                assert_eq!(parts[0].verdict, Verdict::Clean, "{at}");
+                let (rules, clean) = told(&bytes);
+                let stalls = rules.iter().any(|(r, _)| r == "program.stalled_substream");
+                assert_eq!((stalls, clean), (n > most, false), "{what}, {n}: {rules:?}");
+            }
+        }
+    }
+}
+
+/// One that is lost out of a programme that goes on is a fault for as long as
+/// it is away: its payloads are missing, or its channels.
+#[test]
+fn r20_p7_a_substream_that_is_lost_for_long_is_a_fault() {
+    let high = carrier::fixture(DEPENDENT);
+    let groups = dependent_groups(&high);
+    let without = |at: std::ops::Range<usize>| -> Vec<u8> {
+        let whole = groups.iter().enumerate().map(|(g, (core, high))| {
+            let high: &[u8] = if at.contains(&g) { &[] } else { high };
+            [core, high].concat()
+        });
+        whole.collect::<Vec<_>>().concat()
+    };
+    for lost in [6..18, 6..24] {
+        for options in [rendered(), options()] {
+            let set = written("lost-for-long", &without(lost.clone()), &options);
+            assert_eq!(set.verdict, Verdict::Faulty, "{lost:?}: {}", set.said);
+        }
+    }
+    // among channels alone, 7.1 and then the 5.1 of its independent substream
+    let seven = plain("7.1", 4);
+    let core: Vec<u8> = independent(&seven).concat();
+    let bytes = [&high[..], &seven, &core, &core, &high].concat();
+    let set = render("lost-among-channels", &bytes);
+    assert_eq!(set.verdict, Verdict::Faulty, "{}", set.said);
+}
+
+/// The first `n` groups of [`TONES`], 7.1 in two substreams, with objects made
+/// of them.
+fn seven_objects(n: usize) -> Vec<u8> {
+    let (oamd, gains) = (placed(0, 62, 0), vec![vec![0.25; 7]; 15]);
+    let container = |g: usize| {
+        let spec = PayloadSpec::dense_static(1, &gains, Quant::Coarse, 2, g as u16);
+        let joc = write_joc(&spec);
+        let payloads = [(PAYLOAD_ID_OAMD, &oamd[..]), (PAYLOAD_ID_JOC, &joc)];
+        Some(carrier::emdf_container(&payloads))
+    };
+    carrier::with_containers(&plain("7.1", n), container).unwrap()
 }
 
 /// The same substream can be lost beside the one it hangs on: that one states
