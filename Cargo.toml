@@ -8,6 +8,7 @@ members = [
     "crates/oadec-eac3",
     "crates/oadec-joc",
     "crates/oadec-mkv",
+    "crates/oadec-mp4",
     "crates/oadec-spatial",
     "crates/oadec-render",
     "crates/oadec-engine",
@@ -33,6 +34,7 @@ oadec-truehd = { path = "crates/oadec-truehd" }
 oadec-eac3 = { path = "crates/oadec-eac3" }
 oadec-joc = { path = "crates/oadec-joc" }
 oadec-mkv = { path = "crates/oadec-mkv" }
+oadec-mp4 = { path = "crates/oadec-mp4" }
 oadec-spatial = { path = "crates/oadec-spatial" }
 oadec-render = { path = "crates/oadec-render" }
 oadec-engine = { path = "crates/oadec-engine" }
