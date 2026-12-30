@@ -152,6 +152,9 @@ targets!(
     spool_merge,
     truehd_threads,
     truehd_threads_repaired,
+    master_damf,
+    master_adm,
+    mkv_demux,
 );
 
 /// A target added to the crate and not to the list above would never run.

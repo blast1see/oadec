@@ -417,6 +417,30 @@ that the decoder relies on. Clause numbers refer to that document.
   3 and 4; every input is held back by its reach all the same, which is what
   keeps the matrix alignment one for all five configurations.
 
+  **The whole chain, from the transmitted symbols.** The same reference makes
+  the matrices of a stream for the numpy model of the banks
+  (`tools/joc_qmf_reference.py --payloads`), which until then took them from a
+  dump of oadec's own. On six authored streams (configurations 1, 2 and 4, one
+  object and sixteen, every coding, slope and number of data points mixed,
+  with absent objects and frames without a payload), the matrices of the
+  decode are within 5·10⁻¹⁶ of the reference's and the objects 284 to 285 dB
+  from the model's, where 120 dB is asked. What the chain still takes from
+  oadec is the core it starts from, which core channel each input is and
+  whether it carries the phase shift, and the delay of the objects. Two things
+  in it are measurements and not the standard: the operator on the lowest
+  subband, and that the matrix of a slot meets samples held back by the reach
+  of that operator. `crates/oadec-engine/tests/joc_chain.rs` says how the
+  streams are made, and holds the matrices of a decode to the reference's in
+  every test run.
+
+- **The formats on the way.** The core decoder works in 64-bit float and hands
+  its samples over in 32 bits, half a unit in the last place at most
+  (2⁻²⁴ of the sample). The object path is 64-bit float throughout. An object
+  sample becomes a 24-bit one within half a step, 2⁻²⁴ of full scale, away
+  from zero from the middle of two, and held to the range past full scale
+  (`joc_chain.rs`, against the 64-bit samples of the same decode). What a
+  render adds is in [render.md](render.md#the-arithmetic).
+
 - **Two data points take the one-point readings, unmeasured.** No stream has
   two data points, so the measured steep switch `ts < joc_offset_ts - 1` is
   carried to the second offset as it stands, and smooth interpolation with two

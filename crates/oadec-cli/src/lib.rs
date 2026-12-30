@@ -30,6 +30,7 @@ mod every;
 mod files;
 mod joc_config;
 mod joc_offset;
+mod master_check;
 mod object_report;
 mod outcome;
 mod pipe;
@@ -621,6 +622,19 @@ enum Command {
         /// says that it changes nothing there.
         #[arg(long, value_enum, value_name = "FILL")]
         aht_coupling_fill: Option<crate::args::AhtCouplingFillArg>,
+    },
+    /// Check a finished DAMF set or ADM BWF file by itself: its header, its
+    /// events and its audio against each other. Nothing is written.
+    ///
+    /// Exits 0 where no error is found (warnings can be), 7 on an error, and 2
+    /// where the file cannot be read or is no master.
+    MasterCheck {
+        /// The .atmos file of a DAMF set, whose other two files are read from
+        /// its folder alone, or an ADM BWF file.
+        file: PathBuf,
+        /// Machine-readable JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Decode and compare sample by sample with a reference PCM file (TrueHD: integer
     /// formats; E-AC-3: 32-bit float, judged on the SNR because decoders dither).
@@ -2045,6 +2059,13 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 ExitCode::from(verdict.exit_code())
             })
         }
+        Command::MasterCheck { file, json } => master_check::run(&file, json, out).map(|clean| {
+            if clean {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(EXIT_NONCONFORMANT)
+            }
+        }),
         Command::Compare {
             file,
             reference,
