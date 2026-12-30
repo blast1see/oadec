@@ -40,7 +40,7 @@ mod samples;
 mod thd_demux;
 
 use std::cell::RefCell;
-use std::io::IsTerminal as _;
+use std::io::{IsTerminal as _, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -111,7 +111,8 @@ enum Command {
     /// Print what a stream declares about itself.
     Info {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or `-` to read one from standard input.
+        /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
+        /// either from standard input.
         file: PathBuf,
         /// Machine-readable JSON instead of text.
         #[arg(long)]
@@ -130,7 +131,8 @@ enum Command {
     /// Check the integrity of every access unit or frame and report the failure counts.
     Verify {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or `-` to read one from standard input.
+        /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
+        /// either from standard input.
         file: PathBuf,
         /// Machine-readable JSON instead of text.
         #[arg(long)]
@@ -208,7 +210,8 @@ enum Command {
     /// the place a finding of verify points to, opened up.
     Au {
         /// Raw TrueHD (.thd/.mlp), AC-3 or E-AC-3 (.ac3/.ec3/.eac3)
-        /// elementary stream, or `-` to read a TrueHD one from standard input.
+        /// elementary stream, or Matroska (.mkv/.mka) with a track of one;
+        /// `-` reads TrueHD, raw or in Matroska, from standard input.
         file: PathBuf,
         /// Index of the access unit or frame, counted from 0 as verify counts
         /// them.
@@ -233,7 +236,8 @@ enum Command {
     /// Walk an AC-3, E-AC-3 or TrueHD stream, find the EMDF containers and report the metadata timing.
     Emdf {
         /// Raw AC-3, E-AC-3 (.ac3/.ec3/.eac3) or TrueHD (.thd/.mlp) elementary
-        /// stream, or `-` to read one from standard input.
+        /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
+        /// either from standard input.
         file: PathBuf,
         /// Machine-readable JSON instead of text.
         #[arg(long)]
@@ -245,7 +249,8 @@ enum Command {
     /// Parse every Object Audio Metadata payload and report what it carries.
     Oamd {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or `-` to read one from standard input.
+        /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
+        /// either from standard input.
         file: PathBuf,
         /// Machine-readable JSON instead of text.
         #[arg(long)]
@@ -258,7 +263,8 @@ enum Command {
     /// write the object program as a DAMF set or ADM BWF file.
     Decode {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or `-` to read one from standard input.
+        /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
+        /// either from standard input.
         file: PathBuf,
         /// Output file, or `-` to write the samples to standard output as they
         /// are decoded (--format pcm or wav; see docs/streaming.md). Nothing
@@ -646,7 +652,8 @@ enum Command {
     /// formats; E-AC-3: 32-bit float, judged on the SNR because decoders dither).
     Compare {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or `-` to read one from standard input.
+        /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
+        /// either from standard input.
         file: PathBuf,
         /// Reference PCM file (headerless, interleaved).
         #[arg(short, long)]
@@ -700,8 +707,9 @@ enum Command {
     /// Print the side information of one E-AC-3 frame, block by block.
     #[command(hide = true)]
     Eac3Blocks {
-        /// Raw E-AC-3 (.ec3/.eac3/.ac3) elementary stream, or `-` to read one
-        /// from standard input.
+        /// Raw E-AC-3 (.ec3/.eac3/.ac3) elementary stream, or Matroska
+        /// (.mkv/.mka) with a track of one; `-` reads either from standard
+        /// input.
         file: PathBuf,
         /// Index of the frame group (an independent substream and the
         /// dependent substreams that follow it), counted from 0.
@@ -718,7 +726,8 @@ enum Command {
     /// (for tools that change one region on purpose).
     #[command(hide = true)]
     Eac3Fields {
-        /// Raw E-AC-3 (.ec3/.eac3) elementary stream.
+        /// Raw E-AC-3 (.ec3/.eac3) elementary stream, or `-` to read one from
+        /// standard input.
         file: PathBuf,
         /// Machine-readable JSON; the only output there is.
         #[arg(long, required = true)]
@@ -869,10 +878,12 @@ const TAP_IS_NOT_FILLED: &str = "--joc-tap writes what the frames of the stream 
 /// Exit code when a verification finds non-conformance.
 const EXIT_NONCONFORMANT: u8 = 7;
 
-/// Matroska in a run: the track `--track` names, and the one that is read.
+/// Matroska in a run: the track `--track` names, whether the command is one
+/// that reads tracks, and the one that is read.
 #[derive(Default)]
 struct OfMatroska {
     wanted: Option<u64>,
+    reads: bool,
     read: Option<MkvTrack>,
 }
 
@@ -889,27 +900,32 @@ fn track_read() -> Option<MkvTrack> {
     MATROSKA.with_borrow(|of| of.read.clone())
 }
 
-/// The run reads `track`, and says so.
+/// The run reads `track`, and says so. Every way to a track goes through
+/// here, and it is closed to a command [`check_matroska`] has not let in.
 #[allow(clippy::print_stderr, reason = "printing is what this one is for")]
-fn reading(track: &MkvTrack) {
-    eprintln!("{}", track.line());
-    MATROSKA.with_borrow_mut(|of| of.read = Some(track.clone()));
+fn reading(track: &MkvTrack) -> anyhow::Result<()> {
+    MATROSKA.with_borrow_mut(|of| {
+        anyhow::ensure!(of.reads, "this command reads no Matroska file");
+        of.read = Some(track.clone());
+        eprintln!("{}", track.line());
+        Ok(())
+    })
 }
 
 /// The stream a command line names: a file, or standard input for `-`, which
 /// is read to its end here, before the command starts.
 fn stream_named(file: &Path) -> anyhow::Result<Source> {
     let source = Source::named(file, track_wanted())?;
-    Ok(recorded(progress::watched(source)))
+    recorded(progress::watched(source))
 }
 
 /// `source`, whose outputs are those of the run.
-fn recorded(source: Source) -> Source {
+fn recorded(source: Source) -> anyhow::Result<Source> {
     outcome::recorded_in(source.record());
     if let Some(track) = source.track() {
-        reading(track);
+        reading(track)?;
     }
-    source
+    Ok(source)
 }
 
 /// The stream a command line names, where the command reads it in one
@@ -918,7 +934,7 @@ fn recorded(source: Source) -> Source {
 fn stream_once(file: &Path) -> anyhow::Result<Source> {
     if file.as_os_str() == STDIN {
         let source = Source::stdin_once(track_wanted())?;
-        Ok(recorded(source.watched(progress::unmeasured())))
+        recorded(source.watched(progress::unmeasured()))
     } else {
         stream_named(file)
     }
@@ -953,7 +969,7 @@ fn opened(
             track,
         });
     };
-    reading(&track);
+    reading(&track)?;
     Ok(Opened {
         reader,
         name: track.of(&name),
@@ -963,20 +979,21 @@ fn opened(
 }
 
 /// Why `command` does not read Matroska, and the file it names; `None` for a
-/// command that does.
+/// command that does. A new command has to be put on one side or the other.
 fn reads_no_matroska(command: &Command) -> Option<(Option<&Path>, &'static str)> {
     const REWRITES: &str = "the command writes the bytes of a raw stream again with some of them \
-         changed, and does not write Matroska";
+         changed, and does not write Matroska; extract the track first";
     match command {
         Command::ThdDemux { file, .. } => Some((
             Some(file),
             "the command takes apart a dump in which the units of two streams follow each other, \
-             and a track of a Matroska file is one stream",
+             and a track of a Matroska file is one stream; extract the track first",
         )),
         Command::Eac3Fields { file, .. } => Some((
             Some(file),
             "the command says where in the file the parts of a frame are, for tools that change \
-             them there, and a place in a track is not that place in the Matroska file",
+             them there, and a place in a track is not that place in the Matroska file; extract \
+             the track first",
         )),
         Command::Repair { file, .. }
         | Command::Eac3EcplInject { file, .. }
@@ -985,65 +1002,96 @@ fn reads_no_matroska(command: &Command) -> Option<(Option<&Path>, &'static str)>
         Command::Rules { .. } | Command::AtmosAuthor { .. } => {
             Some((None, "the command reads no stream"))
         }
-        _ => None,
+        Command::Info { .. }
+        | Command::Verify { .. }
+        | Command::Au { .. }
+        | Command::Emdf { .. }
+        | Command::Oamd { .. }
+        | Command::Decode { .. }
+        | Command::Compare { .. }
+        | Command::Eac3Blocks { .. } => None,
     }
 }
 
-/// Refuses a Matroska file, or a track of one, to a command that reads none.
+/// Refuses a Matroska file, or a track of one, to a command that reads none,
+/// and lets the others read a track.
 fn check_matroska(command: &Command) -> anyhow::Result<()> {
     let Some((file, why)) = reads_no_matroska(command) else {
+        MATROSKA.with_borrow_mut(|of| of.reads = true);
         return Ok(());
     };
     anyhow::ensure!(track_wanted().is_none(), "--track does not apply: {why}");
-    if let Some(file) = file.filter(|file| source::is_matroska_file(file)) {
-        anyhow::bail!(
-            "{} is a Matroska file, which this command does not read: {why}; extract the track \
-             first",
-            file.display()
-        );
+    let Some(file) = file else {
+        return Ok(());
+    };
+    if source::is_matroska_file(file) {
+        return Err(no_matroska(&file.display().to_string(), why));
     }
     Ok(())
 }
 
-/// Writes the report `json` gives with the track it is of, as `--json` writes
-/// it, in one line where `compact`. Where no track of a Matroska file is read
-/// it writes nothing, and the report is written as it is.
-fn print_with_track(
-    json: impl FnOnce() -> anyhow::Result<Option<serde_json::Value>>,
-    compact: bool,
-    out: &mut dyn std::io::Write,
-) -> anyhow::Result<bool> {
-    let Some(track) = track_read() else {
-        return Ok(false);
-    };
-    let Some(mut report) = json()? else {
-        return Ok(false);
-    };
-    report["track"] = track.to_json();
-    if track.is_faulty() && report.get("clean").is_some() {
-        report["clean"] = serde_json::json!(false);
-    }
-    if compact {
-        writeln!(out, "{report}")?;
-    } else {
-        writeln!(out, "{report:#}")?;
-    }
-    Ok(true)
+/// The refusal of the Matroska file `name`, and `why`.
+fn no_matroska(name: &str, why: &str) -> anyhow::Error {
+    anyhow::anyhow!("{name} is a Matroska file, which this command does not read: {why}")
 }
 
-/// Writes the text `print` writes of a stream. Where the Matroska file it was
-/// read from is cut or damaged the text says so, and its last word is not that
-/// all is well, which is all the stream knows.
-fn print_text(
-    print: impl FnOnce(&mut dyn std::io::Write) -> anyhow::Result<()>,
+/// The raw stream `command` names, which reads no Matroska: a file, which
+/// [`check_matroska`] has looked at, or a pipe, by `-` or by its name, which is
+/// looked at here, where its first bytes are kept.
+fn raw_stream(command: &Command) -> anyhow::Result<Source> {
+    let (file, why) = reads_no_matroska(command)
+        .and_then(|(file, why)| Some((file?, why)))
+        .context("the command names no raw stream")?;
+    let (name, pipe) = if file.as_os_str() == STDIN {
+        let stdin: Box<dyn std::io::Read + Send> = Box::new(source::piped_stdin()?);
+        (STDIN_NAME.to_owned(), stdin)
+    } else {
+        let name = file.display().to_string();
+        let open = std::fs::File::open(file).with_context(|| format!("opening {name}"))?;
+        if open.metadata().is_ok_and(|of| of.is_file()) {
+            return recorded(progress::watched(Source::file(file)));
+        }
+        (name, Box::new(open) as _)
+    };
+    let source = Source::once(&*name, pipe).with_context(|| format!("reading {name}"))?;
+    let mut head = Vec::new();
+    source.open()?.take(8).read_to_end(&mut head)?;
+    if source::is_matroska(&head) {
+        return Err(no_matroska(&name, why));
+    }
+    recorded(source.watched(progress::unmeasured()))
+}
+
+/// Writes a report of the stream: as text with `print`, or, where JSON is
+/// asked for, what `json` gives, in one line where `compact`. A report of a
+/// track of a Matroska file has the track with it, and what is wrong with the
+/// file: `faulty` is the last word of a text on a stream with faults. Where
+/// there is no report, `print` says so on standard error, and nothing is
+/// written.
+fn print_report(
+    asked: AsReport,
+    json: impl FnOnce() -> anyhow::Result<Option<serde_json::Value>>,
+    print: impl FnOnce(bool, &mut dyn std::io::Write) -> anyhow::Result<()>,
     out: &mut dyn std::io::Write,
 ) -> anyhow::Result<()> {
     const RESULT: &str = "Result:            ";
     let Some(track) = track_read() else {
-        return print(out);
+        return print(asked.json, out);
     };
+    if asked.json {
+        let Some(mut report) = json()? else {
+            return print(true, out);
+        };
+        track.put_into(&mut report);
+        if asked.compact {
+            writeln!(out, "{report}")?;
+        } else {
+            writeln!(out, "{report:#}")?;
+        }
+        return Ok(());
+    }
     let mut text = Vec::new();
-    print(&mut text)?;
+    print(false, &mut text)?;
     // the end of the file is known once the stream has been read
     if !track.is_faulty() {
         return Ok(out.write_all(&text)?);
@@ -1059,9 +1107,17 @@ fn print_text(
         findings.entries().join(", ")
     )?;
     if verdict.is_some() {
-        writeln!(out, "{RESULT}PROBLEMS")?;
+        writeln!(out, "{RESULT}{}", asked.faulty)?;
     }
     Ok(())
+}
+
+/// How a report is written ([`print_report`]).
+#[derive(Clone, Copy)]
+struct AsReport {
+    json: bool,
+    compact: bool,
+    faulty: &'static str,
 }
 
 /// Tells the log of events what is wrong with the file `track` is read from,
@@ -1276,19 +1332,6 @@ fn piped(file: &Path) -> Option<anyhow::Result<Opened>> {
     (file.as_os_str() == STDIN).then(|| opened(None, STDIN_NAME.to_owned(), progress::unmeasured()))
 }
 
-/// What a command reads in one pass, where its report has the size of the
-/// stream: standard input, or a track of a Matroska file, whose size is known
-/// once it has been read.
-fn in_one_pass(file: &Path) -> Option<anyhow::Result<Opened>> {
-    piped(file).or_else(|| {
-        source::is_matroska_file(file).then(|| {
-            let name = file.display().to_string();
-            let open = std::fs::File::open(file).with_context(|| format!("opening {name}"))?;
-            opened(Some(open), name, Arc::new(progress::Terminal))
-        })
-    })
-}
-
 /// `--joc-compat dolby` where it has nothing to act on -- a TrueHD stream,
 /// a decode to samples -- is not refused (round 8, L14) and says so in one
 /// line on stderr. The caller hands the decode, `run`, over once every
@@ -1325,7 +1368,7 @@ where
     let cli = Cli::parse_from(args);
     MATROSKA.set(OfMatroska {
         wanted: cli.track,
-        read: None,
+        ..OfMatroska::default()
     });
     let mut event_paths = Vec::new();
     outcome::start(&cli.command);
@@ -1398,10 +1441,13 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             None => stream_named(&file).and_then(|source| api::info_of(&source, programme)),
         }
         .and_then(|report| {
-            let compact = matches!(report, api::Info::Ac3(_));
-            if !(json && print_with_track(|| report.json(), compact, out)?) {
-                print_text(|out| report.print(json, out, err), out)?;
-            }
+            let asked = AsReport {
+                json,
+                compact: matches!(report, api::Info::Ac3(_)),
+                faulty: "PROBLEMS",
+            };
+            let print = |json, out: &mut dyn std::io::Write| report.print(json, out, err);
+            print_report(asked, || report.json(), print, out)?;
             exit_of(true, err)
         }),
         Command::Verify {
@@ -1456,42 +1502,62 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                     });
                     report.visit_unlisted(|kind, count| events::unlisted(kind, count, None));
                 }
-                let compact = matches!(report, api::Verified::Ac3(_));
-                if !(json && print_with_track(|| report.json(), compact, out)?) {
-                    print_text(|out| report.print(json, out, err), out)?;
-                }
+                let ac3 = matches!(report, api::Verified::Ac3(_));
+                let asked = AsReport {
+                    json,
+                    compact: ac3,
+                    faulty: if ac3 { "PROBLEMS" } else { "NON-CONFORMANT" },
+                };
+                let print = |json, out: &mut dyn std::io::Write| report.print(json, out, err);
+                print_report(asked, || report.json(), print, out)?;
                 exit_of(report.clean(), err)
             })
         }
         Command::Emdf { file, json, dump } => {
             let asked = emdf::Options { json, dump };
-            match in_one_pass(&file) {
-                Some(stream) => stream.and_then(|stream| {
-                    let watcher = Some(stream.watcher);
-                    emdf::report_from(&stream.name, stream.reader, watcher, &asked, out)
+            match piped(&file) {
+                Some(stdin) => stdin.and_then(|stdin| {
+                    let watcher = Some(stdin.watcher);
+                    emdf::report_from(&stdin.name, stdin.reader, watcher, &asked, out)
                 }),
                 None => stream_named(&file).and_then(|source| emdf::report(&source, &asked, out)),
             }
             .and_then(|report| {
-                if !(json && print_with_track(|| report.json().map(Some), false, out)?) {
-                    print_text(|out| report.print(json, out), out)?;
-                }
+                let asked = AsReport {
+                    json,
+                    compact: false,
+                    faulty: "PROBLEMS",
+                };
+                print_report(
+                    asked,
+                    || report.json().map(Some),
+                    |json, out| report.print(json, out),
+                    out,
+                )?;
                 exit_of(report.clean(), err)
             })
         }
         Command::Oamd { file, json, dump } => {
             let asked = oamd::Options { json, dump };
-            match in_one_pass(&file) {
-                Some(stream) => stream.and_then(|stream| {
-                    let watcher = Some(stream.watcher);
-                    oamd::report_from(&stream.name, stream.reader, watcher, &asked, out)
+            match piped(&file) {
+                Some(stdin) => stdin.and_then(|stdin| {
+                    let watcher = Some(stdin.watcher);
+                    oamd::report_from(&stdin.name, stdin.reader, watcher, &asked, out)
                 }),
                 None => stream_named(&file).and_then(|source| oamd::report(&source, &asked, out)),
             }
             .and_then(|report| {
-                if !(json && print_with_track(|| report.json().map(Some), false, out)?) {
-                    print_text(|out| report.print(json, out), out)?;
-                }
+                let asked = AsReport {
+                    json,
+                    compact: false,
+                    faulty: "PROBLEMS",
+                };
+                print_report(
+                    asked,
+                    || report.json().map(Some),
+                    |json, out| report.print(json, out),
+                    out,
+                )?;
                 exit_of(report.clean(), err)
             })
         }
@@ -2403,7 +2469,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
         } => stream_named(&file)
             .and_then(|source| eac3::blocks(&source, frame, part, detail, out))
             .and_then(|()| exit_of(true, err)),
-        Command::Eac3Fields { file, json: _ } => stream_named(&file)
+        Command::Eac3Fields { .. } => raw_stream(&command)
             .and_then(|source| eac3_fields::run(&source, out))
             .map(|()| ExitCode::SUCCESS),
         Command::AtmosAuthor { scene, output } => {
@@ -2445,5 +2511,40 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
         Command::Repair { file, output, json } => {
             repair::run(&file, &output, json).map(|()| ExitCode::SUCCESS)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[path = "../../../oadec-mkv/tests/common/mod.rs"]
+    mod mkv;
+
+    /// A track is out of reach of a command that is not on the list of those
+    /// that read one, whichever way it goes for it.
+    #[test]
+    fn r20_p5b_no_command_reaches_a_track_unlisted() {
+        let name = format!("oadec-unlisted-{}.mkv", std::process::id());
+        let film = std::env::temp_dir().join(name);
+        let block = mkv::simple(1, 0, mkv::Lacing::None, &[&[0x0b, 0x77, 0, 0]]);
+        let tracks = [mkv::track(1, mkv::AUDIO, "A_AC3", &[])];
+        std::fs::write(&film, mkv::file(&tracks, &[mkv::cluster(0, &[block])])).unwrap();
+        let reach = || {
+            let open = std::fs::File::open(&film).unwrap();
+            let once = opened(Some(open), "film".into(), Arc::new(progress::Terminal));
+            [
+                stream_named(&film).is_ok(),
+                stream_once(&film).is_ok(),
+                once.is_ok(),
+            ]
+        };
+        MATROSKA.set(OfMatroska::default());
+        assert_eq!(reach(), [false; 3]);
+        assert!(track_read().is_none());
+        let line = ["oadec", "info", "film"];
+        check_matroska(&Cli::parse_from(line).command).unwrap();
+        assert_eq!(reach(), [true; 3]);
+        std::fs::remove_file(film).unwrap();
     }
 }

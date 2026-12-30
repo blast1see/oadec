@@ -5,9 +5,11 @@ use std::io::{self, Cursor, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use anyhow::Context as _;
+
 mod track;
 
-pub use track::{MkvTrack, Tracks, arriving, is_matroska_file, opened};
+pub use track::{MkvTrack, Tracks, arriving, is_matroska, is_matroska_file, opened};
 
 /// What a command line writes for standard input where it would name a file.
 pub const STDIN: &str = "-";
@@ -231,26 +233,37 @@ impl Source {
     /// The stream a command line names: the file at `path`, or standard
     /// input where the path is `-`. Of a Matroska file it is the track
     /// numbered `track`, or the one that is chosen without a number
-    /// (docs/matroska.md).
+    /// (docs/matroska.md). A named pipe can be read once, so it is taken into
+    /// memory as standard input is.
     ///
     /// # Errors
-    /// What [`Source::stdin`] gives, and of a Matroska file what stands in
-    /// the way of reading a track of it. A file that is not one is not looked
-    /// at past its first bytes, and one that cannot be opened is the complaint
-    /// of whoever reads it first.
+    /// What [`Source::stdin`] gives, what opening the file gives, and of a
+    /// Matroska file what stands in the way of reading a track of it. A file
+    /// that is not one is not looked at past its first bytes, and one that is
+    /// not there is the complaint of whoever reads it first.
     pub fn named(path: &Path, track: Option<u64>) -> anyhow::Result<Self> {
         if path.as_os_str() == STDIN {
             return Self::stdin(track);
         }
-        let file = Self::file(path);
-        let track = MkvTrack::of_file(path, track)?;
+        let source = Self::file(path);
+        let open = match File::open(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(source),
+            open => open.with_context(|| format!("opening {}", source.name))?,
+        };
+        if !open.metadata().is_ok_and(|of| of.is_file()) {
+            let (reader, track) = arriving(open, &source.name, track)?;
+            let read = Self::read_whole(&source.name, reader)
+                .with_context(|| format!("reading {}", source.name))?;
+            return Ok(read.of_track(track));
+        }
+        let track = MkvTrack::of_file(open, &source.name, track)?;
         Ok(match &track {
             Some(_) => Self {
                 from: From::Track(path.to_path_buf()),
-                ..file
+                ..source
             }
             .of_track(track),
-            None => file,
+            None => source,
         })
     }
 
@@ -588,6 +601,7 @@ impl Read for OnceReader {
 
 /// A [`Source`] opened for reading.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Reader {
     /// A file.
     File(File),

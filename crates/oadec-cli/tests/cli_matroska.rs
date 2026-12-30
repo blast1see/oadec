@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 
 #[path = "../../oadec-mkv/tests/common/mod.rs"]
 mod mkv;
-use mkv::{AUDIO, CUES, Lacing, SIMPLE_BLOCK, VIDEO, el, el_sized, simple, uint};
+use mkv::{
+    AUDIO, CLUSTER, CUES, Lacing, SIMPLE_BLOCK, TIMESTAMP, VIDEO, VOID, el, el_sized, el_unknown,
+    simple, uint,
+};
 
 const NAME: u32 = 0x536e;
 const DEFAULT: u32 = 0x88;
@@ -92,30 +95,53 @@ impl Drop for Dir {
 }
 
 fn fixture(name: &str) -> Vec<u8> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    std::fs::read(dir.join(name)).unwrap()
+    let of = |dir| Path::new(env!("CARGO_MANIFEST_DIR")).join(dir).join(name);
+    std::fs::read(of("tests/fixtures"))
+        .or_else(|_| std::fs::read(of("../oadec-eac3/tests/fixtures")))
+        .unwrap()
 }
 
-const FIXTURES: [&str; 5] = [
+const FIXTURES: [&str; 6] = [
     "authored-scene.ec3",
     "authored-scene.mlp",
     "truehd-20-44k.thd",
     "truehd-51-88k.thd",
     "mlp-51-96k.mlp",
+    "ac3-20-coupled.ac3",
 ];
 
 fn is_ac3(name: &str) -> bool {
-    name.ends_with("ec3")
+    name.ends_with("c3")
 }
 
 fn codec(name: &str) -> &'static str {
-    if is_ac3(name) { "A_EAC3" } else { "A_TRUEHD" }
+    match name.rsplit_once('.').unwrap().1 {
+        "ac3" => "A_AC3",
+        "ec3" => "A_EAC3",
+        _ => "A_TRUEHD",
+    }
+}
+
+/// The frames of the stream `name`.
+fn frames<'a>(name: &str, stream: &'a [u8]) -> Vec<&'a [u8]> {
+    if codec(name) != "A_AC3" {
+        return mkv::frames(stream, !is_ac3(name));
+    }
+    let mut rest = stream;
+    let mut frames = Vec::new();
+    while !rest.is_empty() {
+        let header = oadec_eac3::FrameHeader::parse(rest).unwrap();
+        let (frame, after) = rest.split_at(header.frame_bytes);
+        frames.push(frame);
+        rest = after;
+    }
+    frames
 }
 
 /// Clusters of the frames of the stream `name` as track 2, some to a block,
 /// between blocks of a video track that hold frames of the same stream.
 fn clusters(name: &str, stream: &[u8]) -> Vec<Vec<u8>> {
-    let frames = mkv::frames(stream, !is_ac3(name));
+    let frames = frames(name, stream);
     let blocks: Vec<Vec<u8>> = frames
         .chunks(3)
         .enumerate()
@@ -230,6 +256,13 @@ fn a_report_of_a_track_is_the_report_of_its_stream() {
                     let (mut stream, mut track) = (parsed(&stream), parsed(&track));
                     let of = track.as_object_mut().unwrap().remove("track").expect(&at);
                     assert_eq!(of["number"], 2, "{at}");
+                    let called = match codec(name) {
+                        "A_AC3" => "AC-3",
+                        "A_EAC3" => "E-AC-3",
+                        _ => "TrueHD",
+                    };
+                    assert_eq!(of["codec_id"], codec(name), "{at}");
+                    assert_eq!(of["codec"], called, "{at}");
                     assert_eq!(of["container"]["damages"], 0, "{at}");
                     // `au` stops at its unit, which may be before the end
                     if command[0] != "au" {
@@ -282,7 +315,9 @@ fn deliveries_are_the_same(name: &str, tag: &str, at_least: usize) {
     }
     if is_ac3(name) {
         asked.push(vec!["--programme", "all"]);
-        asked.push(vec!["--format", "damf", "--joc-tap", "TAP"]);
+        if name.starts_with("authored-scene") {
+            asked.push(vec!["--format", "damf", "--joc-tap", "TAP"]);
+        }
     } else {
         asked.push(vec!["-p", "all"]);
         asked.push(vec!["-p", "all", "--report", "REPORT"]);
@@ -350,6 +385,11 @@ fn deliveries_are_the_same(name: &str, tag: &str, at_least: usize) {
 #[test]
 fn a_delivery_of_an_eac3_track_is_the_delivery_of_its_stream() {
     deliveries_are_the_same(FIXTURES[0], "deliveries-eac3", 20);
+}
+
+#[test]
+fn a_delivery_of_an_ac3_track_is_the_delivery_of_its_stream() {
+    deliveries_are_the_same("ac3-20-coupled.ac3", "ac3", 3);
 }
 
 #[test]
@@ -635,6 +675,20 @@ fn the_tracks_are_listed_and_their_names_are_harmless() {
             })
         );
     }
+    // a name goes on for as long as it likes in a report and not in a line
+    let long = "ş".repeat(121);
+    let tracks = [120, 121].map(|len| {
+        let name = &long[..len * "ş".len()];
+        mkv::track(len as u64, AUDIO, "A_EAC3", &el(NAME, name.as_bytes()))
+    });
+    let named = dir.file("named.mkv", &mkv::file(&tracks, &[]));
+    let list = text(&run(&["info", &named, "--tracks"]).stdout);
+    let shown = "ş".repeat(120);
+    assert!(list.contains(&format!("name \"{shown}\", ")), "{list}");
+    assert!(list.contains(&format!("name \"{shown}...\", ")), "{list}");
+    let list = parsed(&run(&["info", &named, "--tracks", "--json"]));
+    assert_eq!(list["tracks"][1]["name"], long);
+
     let ran = run(&["verify", &film]);
     assert!(harmless(&ran.stderr).starts_with("Matroska track 4: E-AC-3 (A_EAC3)"));
     let ran = run(&["info", &film, "--track", "9"]);
@@ -1097,6 +1151,190 @@ fn a_command_that_reads_no_matroska_refuses_it() {
     assert_eq!(files(&dir.0).len(), 1);
 }
 
+/// `eac3-fields` refuses the file on a pipe in the words it refuses it by its
+/// name in, before a track of it is looked for, and reads a raw stream there.
+#[test]
+fn a_command_that_reads_no_matroska_refuses_it_from_a_pipe() {
+    let dir = Dir::new("refused-pipe");
+    let stream = fixture("authored-scene.ec3");
+    let whole = wrapped("authored-scene.ec3");
+    let two = {
+        let mut tracks = tracks("authored-scene.ec3");
+        tracks.push(mkv::track(3, AUDIO, "A_EAC3", &[]));
+        mkv::file(&tracks, &clusters("authored-scene.ec3", &stream))
+    };
+    let film = dir.file("film.mkv", &whole);
+    let by_name = parsed(&run(&["eac3-fields", &film, "--json"]))["error"]
+        .as_str()
+        .unwrap()
+        .replace(&film, "<stdin>");
+    for bytes in [&whole[..], &whole[..whole.len() - 20], &whole[..8], &two] {
+        let ran = piped(&["eac3-fields", "-", "--json"], bytes);
+        assert_eq!(ran.status.code(), Some(2), "{}", said(&ran));
+        assert_eq!(parsed(&ran)["error"], by_name);
+        assert!(!text(&ran.stderr).contains("Matroska track"));
+    }
+    let raw = dir.file("raw.ec3", &stream);
+    let (of_file, of_pipe) = (
+        run(&["eac3-fields", &raw, "--json"]),
+        piped(&["eac3-fields", "-", "--json"], &stream),
+    );
+    assert_eq!(of_pipe.status.code(), Some(0), "{}", said(&of_pipe));
+    assert!(of_pipe.stdout == of_file.stdout);
+}
+
+/// A stream of which no frame decodes has no report, and one broken file more
+/// around it makes no text of the document that says so.
+#[test]
+fn what_is_asked_for_as_json_is_json_whatever_the_file_is() {
+    let dir = Dir::new("json");
+    let name = "authored-scene.ec3";
+    let mut stream = Vec::new();
+    for frame in &mkv::frames(&fixture(name), false)[..6] {
+        stream.extend(&frame[..8]);
+        stream.resize(stream.len() + frame.len() - 8, 0xff);
+    }
+    let whole = mkv::file(&tracks(name), &clusters(name, &stream));
+    let raw = dir.file("bad.ec3", &stream);
+    for (bytes, code) in [(&whole[..], None), (&whole[..whole.len() - 30], Some(7))] {
+        let film = dir.file("bad.mkv", bytes);
+        for command in ["info", "verify", "emdf", "oamd"] {
+            let of_raw = run(&[command, &raw, "--json"]);
+            for file in [&film, "-"] {
+                let args = [command, file, "--json"];
+                let ran = if file == "-" {
+                    piped(&args, bytes)
+                } else {
+                    run(&args)
+                };
+                let code = code.or(of_raw.status.code());
+                assert_eq!(ran.status.code(), code, "{args:?}: {}", said(&ran));
+                assert_eq!(
+                    parsed(&ran).get("error"),
+                    parsed(&of_raw).get("error"),
+                    "{args:?}"
+                );
+            }
+        }
+        let of_raw = run(&["info", &raw, "--json"]);
+        assert_eq!(
+            parsed(&of_raw)["error"],
+            "there is nothing to report of the stream"
+        );
+    }
+}
+
+/// Damage that nothing says where to go on behind ends the track, as a cut
+/// does.
+#[test]
+fn damage_that_is_not_read_past_ends_the_track() {
+    let dir = Dir::new("ends");
+    for name in ["truehd-20-44k.thd", "authored-scene.ec3"] {
+        let stream = fixture(name);
+        let frames = mkv::frames(&stream, !is_ac3(name));
+        let sound: Vec<u8> = frames
+            .iter()
+            .flat_map(|frame| simple(2, 0, Lacing::None, &[frame]))
+            .collect();
+        // a cluster of unknown size, and in it an element of unknown size
+        let open = [uint(TIMESTAMP, 0), sound, el_unknown(VOID, &[])].concat();
+        let bytes = mkv::file(&tracks(name), &[el_unknown(CLUSTER, &open)]);
+        let place = bytes.len() - el_unknown(VOID, &[]).len();
+        for of_pipe in [false, true] {
+            let came = come(&dir, &bytes, of_pipe);
+            assert_eq!(came.code, Some(7), "{}", came.heard);
+            assert!(came.partial && !came.whole, "{name}");
+            for report in [&came.verify, &came.decode] {
+                let file = &report["track"]["container"];
+                assert_eq!(file["end"], "damaged", "{name}");
+                assert_eq!(file["cut_at"], Value::Null, "{name}");
+                assert_eq!(file["damages"], 1, "{name}");
+                assert_eq!(file["damaged_at"][0]["offset"], place, "{name}");
+                assert_eq!(file["damaged_at"].as_array().unwrap().len(), 1, "{name}");
+            }
+            let words = "1 damaged place in the Matroska file that is not read past, where the \
+                         track ends";
+            let findings = came.decode["findings"].as_array().unwrap();
+            assert!(findings.contains(&json!(words)), "{findings:?}");
+        }
+    }
+}
+
+/// What cannot be opened or read says why, whether a track is asked for or
+/// not: it was not found to be no Matroska file.
+#[test]
+fn a_file_that_cannot_be_opened_says_why() {
+    let dir = Dir::new("closed");
+    let folder = dir.empty("folder").to_str().unwrap().to_owned();
+    let mut closed = vec![folder, dir.at("absent")];
+    #[cfg(windows)]
+    let _held = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let film = dir.file("held.mkv", &wrapped("authored-scene.ec3"));
+        closed.push(film.clone());
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(film)
+            .unwrap()
+    };
+    let out = dir.at("o.wav");
+    for file in &closed {
+        for args in [
+            vec!["info", file],
+            vec!["verify", file],
+            vec!["oamd", file],
+            vec!["decode", file, "-o", &out],
+            vec!["decode", file, "-o", &out, "--format", "damf"],
+        ] {
+            let why = |ran: &Output| {
+                assert_eq!(ran.status.code(), Some(2), "{args:?}: {}", said(ran));
+                let heard = text(&ran.stderr);
+                assert!(heard.contains("(os error "), "{args:?}: {heard}");
+                assert!(!heard.contains("is not one"), "{args:?}: {heard}");
+                heard
+            };
+            let plain = why(&run(&args));
+            let asked = why(&run(&[&args[..], &["--track", "2"]].concat()));
+            assert_eq!(asked, plain, "{args:?}");
+        }
+    }
+}
+
+/// A pipe that has a name is read as the one that has none.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_read_as_a_pipe() {
+    let name = "authored-scene.ec3";
+    let (raw, film) = (fixture(name), wrapped(name));
+    let pipe = "/dev/stdin";
+    for command in ["info", "verify", "emdf", "oamd"] {
+        for bytes in [&raw, &film] {
+            let [of_name, of_dash] = [pipe, "-"].map(|file| {
+                let ran = piped(&[command, file, "--json"], bytes);
+                assert_eq!(ran.status.code(), Some(0), "{command}: {}", said(&ran));
+                let mut report = parsed(&ran);
+                let names = ["/dev/stdin", "<stdin>"];
+                steady(&mut report, &names);
+                steady(
+                    &mut report,
+                    &names
+                        .map(|name| format!("{name} (track 2)"))
+                        .each_ref()
+                        .map(|n| &**n),
+                );
+                report
+            });
+            assert_eq!(of_name, of_dash, "{command}");
+        }
+    }
+    let ran = piped(&["eac3-fields", pipe, "--json"], &film);
+    assert_eq!(ran.status.code(), Some(2), "{}", said(&ran));
+    assert!(said(&ran).contains("which this command does not read"));
+    let ran = piped(&["eac3-fields", pipe, "--json"], &raw);
+    assert_eq!(ran.status.code(), Some(0), "{}", said(&ran));
+}
+
 /// An object output and a render fail with the file as the samples do, with
 /// a report and without.
 #[test]
@@ -1193,7 +1431,14 @@ fn every_word_on_a_broken_file_says_so() {
                 assert!(told.contains(&words), "{command}: {told}");
                 if command != "info" {
                     assert!(whole.ends_with("Result:            CLEAN\n"), "{whole}");
-                    assert!(told.ends_with("Result:            PROBLEMS\n"), "{told}");
+                    let word = match command {
+                        "verify" if !is_ac3(name) => "NON-CONFORMANT",
+                        _ => "PROBLEMS",
+                    };
+                    assert!(
+                        told.ends_with(&format!("Result:            {word}\n")),
+                        "{told}"
+                    );
                     assert_eq!(told.matches("Result:").count(), 1, "{told}");
                 }
             }

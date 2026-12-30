@@ -33,23 +33,22 @@ const MARK: u64 = 4 << 20;
 /// The characters of a name of the file that a line shows.
 const SHOWN: usize = 120;
 
-/// Whether an input that begins with `head` is a Matroska file. The four
-/// bytes of the EBML header can also be the first of an access unit, which
-/// is one where a major sync comes right after them.
-pub(super) fn is_matroska(head: &[u8]) -> bool {
+/// Whether an input that begins with `head`, its first eight bytes, is a
+/// Matroska file. The four bytes of the EBML header can also be the first of
+/// an access unit, which is one where a major sync comes right after them.
+#[must_use]
+pub fn is_matroska(head: &[u8]) -> bool {
     head.strip_prefix(&mkv::SIGNATURE)
         .is_some_and(|after| MajorSync::pattern_at(after).is_none())
 }
 
-/// Whether `file` is a Matroska file, which is left at its beginning.
-/// Only a regular file is looked at.
-fn begins_as_matroska(mut file: &File) -> bool {
-    if !file.metadata().is_ok_and(|of| of.is_file()) {
-        return false;
-    }
+/// Whether the regular file `file` is a Matroska file. It is left at its
+/// beginning.
+fn begins_as_matroska(mut file: &File) -> io::Result<bool> {
     let mut head = Vec::new();
-    let read = file.take(TOLD_BY as u64).read_to_end(&mut head);
-    file.rewind().is_ok() && read.is_ok() && is_matroska(&head)
+    file.take(TOLD_BY as u64).read_to_end(&mut head)?;
+    file.rewind()?;
+    Ok(is_matroska(&head))
 }
 
 /// Whether the file at `path` is a regular one, can be opened, and is a
@@ -58,7 +57,7 @@ fn begins_as_matroska(mut file: &File) -> bool {
 pub fn is_matroska_file(path: &Path) -> bool {
     // a named pipe is read once, and opening it here would be that
     std::fs::metadata(path).is_ok_and(|of| of.is_file())
-        && File::open(path).is_ok_and(|file| begins_as_matroska(&file))
+        && File::open(path).is_ok_and(|file| begins_as_matroska(&file).unwrap_or(false))
 }
 
 /// An input whose first bytes were read, given again before the others.
@@ -124,8 +123,13 @@ pub fn arriving(
     name: &str,
     wanted: Option<u64>,
 ) -> Result<(Bytes, Option<MkvTrack>)> {
-    let headed = Headed::new(reader);
+    let mut headed = Headed::new(reader);
     if !is_matroska(&headed.head) {
+        if wanted.is_some()
+            && let Some(e) = headed.failed.take()
+        {
+            return Err(e).with_context(|| format!("reading {name}"));
+        }
         none_wanted(name, wanted)?;
         return Ok((Box::new(headed), None));
     }
@@ -145,13 +149,11 @@ pub fn opened(file: File, name: &str, wanted: Option<u64>) -> Result<(Bytes, Opt
     if !file.metadata().is_ok_and(|of| of.is_file()) {
         return arriving(file, name, wanted);
     }
-    if !begins_as_matroska(&file) {
+    if !begins_as_matroska(&file).with_context(|| format!("reading {name}"))? {
         none_wanted(name, wanted)?;
         return Ok((Box::new(file), None));
     }
-    let size = file.metadata().map_or(0, |of| of.len());
-    let demux = Demux::probe_seekable(file).with_context(|| format!("reading {name}"))?;
-    let track = MkvTrack::chosen(name, demux.tracks(), wanted, size)?;
+    let (demux, track) = MkvTrack::in_file(file, name, wanted)?;
     let reader = track.reader(demux)?;
     Ok((reader, Some(track)))
 }
@@ -205,19 +207,22 @@ impl std::fmt::Debug for MkvTrack {
 }
 
 impl MkvTrack {
-    /// The track to read of the file at `path`; `None` where that is no
-    /// Matroska file, or cannot be opened.
-    pub(super) fn of_file(path: &Path, wanted: Option<u64>) -> Result<Option<Self>> {
-        let name = path.display().to_string();
-        if !is_matroska_file(path) {
-            // a file that is not there is said to be that by its reader
-            if path.exists() {
-                none_wanted(&name, wanted)?;
-            }
+    /// The track to read of the regular file `file`, called `name`; `None`
+    /// where that is no Matroska file.
+    pub(super) fn of_file(file: File, name: &str, wanted: Option<u64>) -> Result<Option<Self>> {
+        if !begins_as_matroska(&file).with_context(|| format!("reading {name}"))? {
+            none_wanted(name, wanted)?;
             return Ok(None);
         }
-        let file = File::open(path).with_context(|| format!("opening {name}"))?;
-        opened(file, &name, wanted).map(|(_, track)| track)
+        Ok(Some(Self::in_file(file, name, wanted)?.1))
+    }
+
+    /// The track to read of the Matroska file `file`, and the file.
+    fn in_file(file: File, name: &str, wanted: Option<u64>) -> Result<(Demux<File>, Self)> {
+        let size = file.metadata().map_or(0, |of| of.len());
+        let demux = Demux::probe_seekable(file).with_context(|| format!("reading {name}"))?;
+        let track = Self::chosen(name, demux.tracks(), wanted, size)?;
+        Ok((demux, track))
     }
 
     /// The track of `tracks` numbered `wanted`; without a number the only
@@ -306,6 +311,15 @@ impl MkvTrack {
     pub fn is_faulty(&self) -> bool {
         let seen = self.seen();
         seen.damages > 0 || seen.stopped.is_some()
+    }
+
+    /// Puts the track into `report`, a report of the stream, as `track`. One
+    /// that says whether the stream is clean says it of the file as well.
+    pub fn put_into(&self, report: &mut Value) {
+        report["track"] = self.to_json();
+        if self.is_faulty() && report.get("clean").is_some() {
+            report["clean"] = json!(false);
+        }
     }
 
     /// Adds what the file was found to be missing to what a decode of the
@@ -707,7 +721,8 @@ impl Tracks {
         } else {
             let name = path.display().to_string();
             let file = File::open(path).with_context(|| format!("opening {name}"))?;
-            if begins_as_matroska(&file) {
+            let regular = file.metadata().is_ok_and(|of| of.is_file());
+            if regular && begins_as_matroska(&file).with_context(|| format!("reading {name}"))? {
                 let demux =
                     Demux::probe_seekable(file).with_context(|| format!("reading {name}"))?;
                 let tracks = demux.tracks().to_vec();

@@ -25,6 +25,8 @@ through for raw sound. The one stream that begins with the same four bytes and
 is raw is one whose first access unit does: a major sync comes right after
 them.
 
+A file that cannot be opened is said to be that, with `--track` and without.
+
 ### Which track
 
 `--track N` names the track by its `TrackNumber`, which is not the id
@@ -55,7 +57,7 @@ places in the Matroska file.
 | --- | --- | --- |
 | `info`, `verify`, `au`, `emdf`, `oamd` | read | read as it arrives (`au`: TrueHD) |
 | `info --tracks` | read | the head of the file is read, and no more |
-| `decode` to samples, of every presentation or programme with a report, to DAMF or ADM, `--render` | read | read as it arrives |
+| `decode` to samples, of every programme, of every presentation with a report, to DAMF or ADM, `--render` | read | read as it arrives |
 | `decode -p all` without a report, `decode --joc-tap`, `compare`, `eac3-blocks` | read | the track is held in memory, and nothing else of the file |
 | `thd-demux`, `repair`, `eac3-ecpl-inject`, `eac3-joc-config`, `eac3-joc-offset`, `eac3-fields` | refused | refused |
 | `rules`, `atmos-author` | read no stream | |
@@ -64,6 +66,17 @@ The commands that refuse a Matroska file write a raw stream again with some of
 its bytes changed, take a dump of two streams apart, or say where in the file a
 part of a frame is, for a tool that changes it there. None of that can be done
 to a track where it is.
+
+`eac3-fields` is the one of these that reads a pipe, and it looks at the first
+bytes there too. A raw stream goes through.
+
+A named pipe, a path that is no regular file, gives its bytes once. `decode` to
+samples reads it as it reads `-`; for the other commands that read a Matroska
+file the track, or the raw stream, is held in memory. `eac3-fields` refuses a
+Matroska file there as well. The five commands that write files again or take
+a dump apart open their input themselves, by its name, and are not to be given
+a named pipe with a Matroska file in it: that it is one cannot be seen without
+taking its first bytes.
 
 A pipe is read forward, so a file whose `Tracks` comes after its clusters is
 refused there (exit 2) and has to be given by its name. A command that reads
@@ -90,13 +103,23 @@ the track, and not in the last bytes of the file, which are an index or tags.
 Whatever is said of such a run agrees: the exit code, `exit_code`, `verdict`
 and `findings` of a report, the text of `info`, `verify`, `emdf` and `oamd`,
 which has a line `Matroska file:` and does not end on `CLEAN`, and the log of
-events. `au` stops at the unit it was asked for, and says nothing of what lies
+events. With `--json` nothing but JSON is written to standard output; a stream
+of which nothing can be reported has the document that says so. `au` stops at the unit it was asked for, and says nothing of what lies
 behind it (`not_reached`).
 
 The findings of a report count the damage, and `container` lists the first 256
 places of it, with their offsets in the file. An output is protected against
 taking the place of the file itself, whichever track is read. Progress is
 measured in the bytes of the file.
+
+### In the library
+
+`Source::named` of `oadec-engine` gives the track as the source of any call,
+and `Source::track` what was found of it and of the file. `verify` and
+`metadata` say `clean` of the file too, and `info` of a `VerifyReport` has the
+`track` of the command. The reports of a family (`api::emdf`, `api::oamd`,
+`api::verify`) and the findings of a decode (`Pcm`, `Objects`) are of the
+stream; `MkvTrack::note` adds to findings what is wrong with the file.
 
 ## What is read
 

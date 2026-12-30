@@ -217,6 +217,7 @@ A release archive holds the program, this file, the licence and the changelog.
 The documents below are in `docs/` of the [repository](https://github.com/blast1see/oadec).
 
 - [Status and verification](docs/status.md)
+- [Matroska input](docs/matroska.md)
 - [Sample outputs](docs/output.md), [streaming](docs/streaming.md) and [rendering](docs/render.md)
 - [Conformance rules](docs/conformance-rules.md) and [exit codes](docs/exit-codes.md)
 - Format notes for [TrueHD](docs/truehd.md), [object metadata](docs/oamd.md), [E-AC-3](docs/eac3.md) and [JOC](docs/joc.md)

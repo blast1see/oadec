@@ -174,6 +174,16 @@ fn an_error_in_the_first_bytes_is_said_where_it_was_met() {
         let mut out = Vec::new();
         let e = reader.read_to_end(&mut out).unwrap_err();
         assert_eq!((out.len(), e.to_string()), (given, "the pipe broke".into()));
+        // that it is no Matroska file is not known where it broke too soon
+        let Err(e) = arriving(Box::new(Fails(given)), "a pipe", Some(2)) else {
+            panic!("a track of what has none");
+        };
+        let why = if given < 8 {
+            "the pipe broke"
+        } else {
+            "is not one"
+        };
+        assert!(format!("{e:#}").ends_with(why), "{given}: {e:#}");
     }
 }
 
@@ -363,4 +373,65 @@ fn a_walk_is_told_of_the_file_and_not_of_the_track() {
     source.walk("reading", 0).at(done);
     assert!(told.0.lock().unwrap()[1].1[0] > size / 2);
     assert!(source.watcher().unwrap().wants_diagnostics());
+}
+
+/// The calls of the library read a track as the commands do: the size is that
+/// of the track, and a file that is cut or damaged is not clean.
+#[test]
+fn a_call_of_the_library_knows_the_file() {
+    use oadec_engine::api::{self, VerifyOptions};
+    use oadec_engine::{metadata, verify};
+    for name in ["authored-scene.ec3", "authored-scene.mlp"] {
+        let stream = fixture(name);
+        let frames = mkv::frames(&stream, !name.ends_with("ec3"));
+        let tracks = [mkv::track(
+            2,
+            AUDIO,
+            if name.ends_with("ec3") {
+                "A_EAC3"
+            } else {
+                "A_TRUEHD"
+            },
+            &[],
+        )];
+        let block = |frame: &&[u8]| simple(2, 0, Lacing::None, &[frame]);
+        let blocks: Vec<u8> = frames.iter().flat_map(block).collect();
+        let bad = el(
+            SIMPLE_BLOCK,
+            &[&[0x82, 0, 0, 0x04, 1][..], &[1, 2, 3]].concat(),
+        );
+        let index = el(CUES, &[7; 99]);
+        let whole = mkv::file(&tracks, &[mkv::cluster(0, &[blocks.clone()]), index]);
+        let damaged = mkv::file(&tracks, &[mkv::cluster(0, &[blocks, bad])]);
+        for (bytes, fault) in [
+            (&whole[..], None),
+            (
+                &whole[..whole.len() - 9],
+                Some("1 cut in the Matroska file, where the track ends"),
+            ),
+            (&damaged, Some("1 damaged places in the Matroska file")),
+        ] {
+            let file = Temp::new("library", bytes);
+            let source = || Source::named(&file.0, None).unwrap();
+            // every frame is there: the stream by itself is clean
+            let sound = fault.is_none();
+            let emdf = api::emdf(&source()).unwrap().json().unwrap();
+            assert_eq!(emdf["bytes"], stream.len() as u64, "{name}");
+            let more = Source::memory("more", [&stream[..], &[0; 5]].concat());
+            let emdf = api::emdf(&more).unwrap().json().unwrap();
+            assert_eq!(emdf["bytes"], stream.len() as u64 + 5, "{name}");
+            assert!(api::oamd(&source()).unwrap().clean(), "{name}");
+            assert_eq!(metadata(&source()).unwrap().clean(), sound, "{name}");
+            let report = verify(&source(), &VerifyOptions::default()).unwrap();
+            assert_eq!(report.clean, sound, "{name}");
+            assert_eq!(report.first_problem.as_deref(), fault, "{name}");
+            assert_eq!(report.info["clean"], sound, "{name}");
+            let end = if fault.is_some_and(|words| words.contains("cut")) {
+                "cut"
+            } else {
+                "clean"
+            };
+            assert_eq!(report.info["track"]["container"]["end"], end, "{name}");
+        }
+    }
 }
