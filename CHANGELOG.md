@@ -11,6 +11,10 @@ Semantic Versioning.
 - `oadec-mp4`, a reader for one TrueHD, AC-3 or E-AC-3 track of an MP4 file,
   plain or fragmented, from a file or a pipe. It is a library so far: no
   command uses it. `docs/mp4.md` says what it reads and what it refuses.
+- The adaptive hybrid transform of E-AC-3 is held to a second reading of the
+  standard, written without sight of the decoder: the pointers, gains, codes and
+  coefficients of 25 305 real frames agree, but for the choices `docs/eac3.md`
+  lists. The decoder is unchanged.
 
 ### Changed
 

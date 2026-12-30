@@ -15022,6 +15022,191 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-mp4/src/movie.rs',
      'const HEAD: u64 = 40;',
      'const HEAD: u64 = u64::MAX;'),
+    # Round 21, package P9: the adaptive hybrid transform, held by
+    # reference_tests.rs against tools/eac3_reference/hybrid.
+    ('r21-p9-a-pointer-one-too-many',
+     'crates/oadec-eac3/src/bitalloc.rs',
+     '            bap[i] = table[address];',
+     '            bap[i] = if high_efficiency { (table[address] + 1).min(19) } else { table[address] };'),
+    ('r21-p9-a-pointer-one-too-few',
+     'crates/oadec-eac3/src/bitalloc.rs',
+     '            bap[i] = table[address];',
+     '            bap[i] = table[address] - u8::from(high_efficiency && table[address] > 0);'),
+    ('r21-p9-a-row-of-the-pointer-table',
+     'crates/oadec-eac3/src/tables.rs',
+     '    13, 13, 13, 13, 14, 14, 14, 14, 15,',
+     '    13, 13, 13, 14, 14, 14, 14, 14, 15,'),
+    ('r21-p9-the-pointers-of-a-channel-without-the-transform',
+     'crates/oadec-eac3/src/frame.rs',
+     '        let he = self.ahtinu[slot] != 0;',
+     '        let he = self.ahtinu[slot] > 1;'),
+    ('r21-p9-a-width-of-the-mantissas',
+     'crates/oadec-eac3/src/tables.rs',
+     '    0, 2, 3, 4, 5, 7, 8, 9, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 16,',
+     '    0, 2, 3, 4, 5, 7, 8, 9, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16,'),
+    ('r21-p9-a-word-of-a-vector',
+     'crates/oadec-eac3/src/vq.rs',
+     '    [6692, 15689, -6178, -9239, -74, 133],',
+     '    [6692, 15689, -6178, -9239, -73, 133],'),
+    ('r21-p9-a-constant-of-gain-1',
+     'crates/oadec-eac3/src/tables.rs',
+     '    0x1249, 0x0889, 0x0421, 0x0208,',
+     '    0x1249, 0x0889, 0x0420, 0x0208,'),
+    ('r21-p9-a-constant-of-gain-2',
+     'crates/oadec-eac3/src/tables.rs',
+     '    (0xc211u16 as i16, 0x4000, 0xc421u16 as i16),',
+     '    (0xc210u16 as i16, 0x4000, 0xc421u16 as i16),'),
+    ('r21-p9-a-constant-of-gain-4',
+     'crates/oadec-eac3/src/tables.rs',
+     '    (0xe186u16 as i16, 0x2000, 0xe30cu16 as i16),',
+     '    (0xe186u16 as i16, 0x2001, 0xe30cu16 as i16),'),
+    ('r21-p9-three-gains-backwards',
+     'crates/oadec-eac3/src/frame.rs',
+     '                    for m in [g / 9, (g % 9) / 3, g % 3] {',
+     '                    for m in [g % 3, (g % 9) / 3, g / 9] {'),
+    ('r21-p9-a-section-with-less-than-three-gains-is-not-read',
+     'crates/oadec-eac3/src/frame.rs',
+     '                let sections = active.div_ceil(3);',
+     '                let sections = active / 3;'),
+    ('r21-p9-a-section-of-gains-too-many',
+     'crates/oadec-eac3/src/frame.rs',
+     '                let sections = active.div_ceil(3);',
+     '                let sections = active / 3 + 1;'),
+    ('r21-p9-the-tag-is-a-small-code',
+     'crates/oadec-eac3/src/frame.rs',
+     '                if code != tag {',
+     '                if code != tag - 1 {'),
+    ('r21-p9-a-large-code-at-gain-2-has-a-bit-too-many',
+     'crates/oadec-eac3/src/frame.rs',
+     '                    (m - 1, GAQ_REMAP_G2[row])',
+     '                    (m, GAQ_REMAP_G2[row])'),
+    ('r21-p9-a-large-code-at-gain-4-has-a-bit-too-few',
+     'crates/oadec-eac3/src/frame.rs',
+     '                    (m, GAQ_REMAP_G4[row])',
+     '                    (m - 1, GAQ_REMAP_G4[row])'),
+    ('r21-p9-gain-2-where-the-mode-has-gain-4',
+     'crates/oadec-eac3/src/frame.rs',
+     '                    } else if gaqmod == 1 {',
+     '                    } else if gaqmod <= 2 {'),
+    ('r21-p9-gains-are-read-in-mode-0',
+     'crates/oadec-eac3/src/frame.rs',
+     '            0 => {}\n'
+     '            1 | 2 => {\n',
+     '            0 => {\n'
+     '                for _ in 0..active {\n'
+     '                    self.bits(1)?;\n'
+     '                }\n'
+     '            }\n'
+     '            1 | 2 => {\n'),
+    ('r21-p9-mode-1-gives-gains-one-pointer-further',
+     'crates/oadec-eac3/src/frame.rs',
+     '        let endbap: u8 = if gaqmod < 2 { 12 } else { 17 };',
+     '        let endbap: u8 = if gaqmod < 2 { 13 } else { 17 };'),
+    ('r21-p9-modes-2-and-3-stop-one-pointer-early',
+     'crates/oadec-eac3/src/frame.rs',
+     '        let endbap: u8 = if gaqmod < 2 { 12 } else { 17 };',
+     '        let endbap: u8 = if gaqmod < 2 { 12 } else { 16 };'),
+    ('r21-p9-a-small-code-without-its-gain',
+     'crates/oadec-eac3/src/frame.rs',
+     '                    return Ok(if COEFFICIENTS { code << (16 - m) } else { 0 });',
+     '                    return Ok(if COEFFICIENTS { code << (17 - m) } else { 0 });'),
+    ('r21-p9-the-transform-at-half-the-size',
+     'crates/oadec-eac3/src/fixed.rs',
+     '        *out = floor15(f64::from(sum)) * pow2(-28 - i32::from(exp));',
+     '        *out = floor15(f64::from(sum)) * pow2(-29 - i32::from(exp));'),
+    ('r21-p9-a-cosine',
+     'crates/oadec-eac3/src/fixed.rs',
+     '    [10033, 0, -10033, -10033, 0, 10033],',
+     '    [10033, 0, -10033, -10032, 0, 10033],'),
+    ('r21-p9-the-transform-is-not-cut-to-15-bits',
+     'crates/oadec-eac3/src/fixed.rs',
+     '        *out = floor15(f64::from(sum)) * pow2(-28 - i32::from(exp));',
+     '        *out = f64::from(sum) * pow2(-28 - i32::from(exp));'),
+    ('r21-p9-the-transform-without-the-exponent',
+     'crates/oadec-eac3/src/fixed.rs',
+     '        *out = floor15(f64::from(sum)) * pow2(-28 - i32::from(exp));',
+     '        *out = floor15(f64::from(sum)) * pow2(-28 - i32::from(exp / 32));'),
+    ('r21-p9-a-mantissa-is-rounded-down',
+     'crates/oadec-eac3/src/frame.rs',
+     '                Ok((v + ((v >> 31) & ((1 << (m - 1)) - 1))) >> (m - 1))',
+     '                Ok(v >> (m - 1))'),
+    ('r21-p9-a-large-code-below-nought-is-the-next-one',
+     'crates/oadec-eac3/src/frame.rs',
+     '                let k = if code < 0 { !code } else { code };',
+     '                let k = if code < 0 { -code } else { code };'),
+    ('r21-p9-the-coupling-channel-before-the-first-coupled-one',
+     'crates/oadec-eac3/src/frame.rs',
+     '            if cplinu && self.chincpl[ch] && !cpl_read {',
+     '            if cplinu && !cpl_read && (self.chincpl[ch] || self.chincpl.get(ch + 1) == Some(&true)) {'),
+    ('r21-p9-a-payload-in-every-block',
+     'crates/oadec-eac3/src/frame.rs',
+     '                    self.ahtinu[ch] = -1;',
+     '                    self.ahtinu[ch] = 1;'),
+    ('r21-p9-a-payload-ends-the-groups',
+     'crates/oadec-eac3/src/frame.rs',
+     '                    self.read_aht_mantissas::<COEFFICIENTS>(ch, 0, self.endmant[ch])?;',
+     '                    self.read_aht_mantissas::<COEFFICIENTS>(ch, 0, self.endmant[ch])?;\n'
+     '                    mant = Mantissas::default();'),
+    ('r21-p9-a-restated-coupling-strategy-does-not-count',
+     'crates/oadec-eac3/src/frame.rs',
+     '                if self.cplstre[blk] || self.cplexpstr[blk] != EXP_REUSE {',
+     '                if self.cplexpstr[blk] != EXP_REUSE {'),
+    ('r21-p9-a-bit-for-a-frame-without-coupling',
+     'crates/oadec-eac3/src/frame.rs',
+     '            self.ahtinu[CPL] = if ncplblks == 6 && ncplregs == 1 {',
+     '            self.ahtinu[CPL] = if ncplregs == 1 {'),
+    ('r21-p9-a-bit-for-a-channel-that-sends-exponents-twice',
+     'crates/oadec-eac3/src/frame.rs',
+     '                self.ahtinu[ch] = if nchregs == 1 {',
+     '                self.ahtinu[ch] = if nchregs <= 2 {'),
+    ('r21-p9-a-bit-for-an-lfe-that-sends-exponents-twice',
+     'crates/oadec-eac3/src/frame.rs',
+     '                self.ahtinu[LFE] = if nlferegs == 1 {',
+     '                self.ahtinu[LFE] = if nlferegs <= 2 {'),
+    ('r21-p9-the-bit-of-coupling-comes-last',
+     'crates/oadec-eac3/src/frame.rs',
+     '            self.ahtinu[CPL] = if ncplblks == 6 && ncplregs == 1 {\n'
+     '                i8::from(self.bit()?)\n'
+     '            } else {\n'
+     '                0\n'
+     '            };\n'
+     '            for ch in 0..self.nf {\n'
+     '                let nchregs = (0..6)\n'
+     '                    .filter(|&blk| self.chexpstr[blk][ch] != EXP_REUSE)\n'
+     '                    .count();\n'
+     '                self.ahtinu[ch] = if nchregs == 1 {\n'
+     '                    i8::from(self.bit()?)\n'
+     '                } else {\n'
+     '                    0\n'
+     '                };\n'
+     '            }\n',
+     '            for ch in 0..self.nf {\n'
+     '                let nchregs = (0..6)\n'
+     '                    .filter(|&blk| self.chexpstr[blk][ch] != EXP_REUSE)\n'
+     '                    .count();\n'
+     '                self.ahtinu[ch] = if nchregs == 1 {\n'
+     '                    i8::from(self.bit()?)\n'
+     '                } else {\n'
+     '                    0\n'
+     '                };\n'
+     '            }\n'
+     '            self.ahtinu[CPL] = if ncplblks == 6 && ncplregs == 1 {\n'
+     '                i8::from(self.bit()?)\n'
+     '            } else {\n'
+     '                0\n'
+     '            };\n'),
+    ('r21-p9-a-gain-above-26-is-read',
+     'crates/oadec-eac3/src/frame.rs',
+     '                    if g > 26 {\n',
+     '                    if g > 31 {\n'),
+    ('r21-p9-dither-without-the-exponent',
+     'crates/oadec-eac3/src/frame.rs',
+     '            out[bin] = noise.dither.hybrid(blk, ch) * EXP_SCALE[usize::from(self.exps[ch][bin])];',
+     '            out[bin] = noise.dither.hybrid(blk, ch);'),
+    ('r21-p9-rematrixing-with-the-exponents-of-the-stream',
+     'crates/oadec-eac3/src/frame.rs',
+     '        let held = (self.ahtinu[0] != 0 || self.ahtinu[1] != 0)',
+     '        let held = (self.ahtinu[0] > 1 || self.ahtinu[1] > 1)'),
 ]
 
 

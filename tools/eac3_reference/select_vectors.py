@@ -2,7 +2,8 @@
 
     python -I -B select_vectors.py [--check]
 
-Every number of the file comes out of `reference.py`. The inputs are cases of
+Every number of the file comes out of `reference.py`, and for the adaptive
+hybrid transform out of `hybrid/aht.py`. The inputs are cases of
 `make_vectors.py`, chosen until every value of every field, every channel range
 and every address of the allocation's tables that those cases visit has been
 taken, and syncframes that `frames.py` writes around random fields. `--check`
@@ -29,8 +30,11 @@ A line is a record of words with a blank between them:
     block end-bit
     channel exponents pointers coefficients
     spx channel first sizes input noise-scale values
+    halloc             as alloc, with the pointers of the hybrid transform
+    hybrid NAME exponent mantissas coefficients
 
-Exponents are the letters a to y, pointers hexadecimal digits, and pointers
+Exponents are the letters a to y, pointers the digits 0 to 9 and then a to j,
+and either is `=` where it is what the block before had. Pointers
 are compared from bin FROM on: a coupling channel that begins at band 13 has
 the low-frequency compensation in the decoder and not in the clause. WINDOW is
 in units of 10^-5, as printed. `output` is step 5 of clause 6.9.4 without the
@@ -42,6 +46,8 @@ coefficients of a frame, where each is one of
     v          and the bits of an f32: this value
     d, c       and the bits of an f32: a factor of the next dither of the
                channel's own and of the coupled bins, the second rounded down
+    h, k       the same, where the channel, or the coupling channel, has the
+               hybrid transform
     r          and two f64s: the lowest and the highest it may be
 
 The lowest and the highest are what the decoder is allowed by the precision it
@@ -49,6 +55,12 @@ documents (docs/eac3.md, "The precision of a coefficient"), see `product` and
 `turned_back`. Under `spx`, `input` is the sum of what the extension is made
 from, a value is that without noise, and the scale is what the noise of the
 band is times.
+
+A coefficient of the hybrid transform is written as the decoder holds it: the
+six mantissas cut to 2^-15 and the sum of the transform to 15 bits (`Payload`).
+What the reference makes of the same bits is no further from it than those two
+cuts allow, or the file is not written (`across`). The mantissas of `hybrid`
+are in units of 2^-15, its coefficients the reference's own.
 """
 import math
 import random
@@ -57,7 +69,8 @@ import sys
 from fractions import Fraction as F
 from pathlib import Path
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path[:0] = [str(HERE), str(HERE/"hybrid")]
+import aht
 import frames
 import make_vectors as mv
 import reference as r
@@ -82,7 +95,7 @@ def letters(exp):
 
 
 def digits(bap):
-    return "".join(f"{b:x}" for b in bap)
+    return "".join("0123456789abcdefghij"[b] for b in bap)
 
 
 def numbers(values):
@@ -181,16 +194,20 @@ class Words:
 
     def block(self, channels, small):
         """The bits of a block whose channels have these pointers."""
-        bits, held = [], {1: 0, 2: 0, 4: 0}
-        for bap in channels:
-            for b in bap:
-                if b in held:
-                    if held[b]:
-                        held[b] -= 1
-                        continue
-                    held[b] = t.COUNT[b]-1
-                if b:
-                    bits.append(f"{self.take(b, small):0{t.BITS[b]}b}")
+        held = {1: 0, 2: 0, 4: 0}
+        return "".join(self.channel(bap, held, small) for bap in channels)
+
+    def channel(self, bap, held, small):
+        """Those of one channel; `held` has what is left of the groups."""
+        bits = []
+        for b in bap:
+            if b in held:
+                if held[b]:
+                    held[b] -= 1
+                    continue
+                held[b] = t.COUNT[b]-1
+            if b:
+                bits.append(f"{self.take(b, small):0{t.BITS[b]}b}")
         return "".join(bits)
 
 
@@ -273,13 +290,25 @@ def product(coefficient, scale):
     return span.turned() if scale < 0 else span
 
 
+def own_exponent(v):
+    """The exponent of a coefficient that came out of the transform across the
+    blocks: its mantissa uses all of the 15 bits. None for nought."""
+    if not v:
+        return None
+    m, e = math.frexp(v)
+    return 1-e if m == -0.5 else -e
+
+
 def turned_back(total, right, a, b):
     """Left, or right, from a sum, or a difference, of coefficients with the
     exponents a and b. Both are taken down to the smaller exponent, where q is
     the last bit. One 16 bits or more under the other is nought there (D2): it
     is less than q/2, or -q/2, and the other, a mantissa of 15 bits, is the
     result as it is. Else a result of 2^15 q and more has a bit too many, and
-    loses it (D1)."""
+    loses it (D1). A coefficient of nought that came out of the transform across
+    the blocks has no exponent, and leaves the other as it is."""
+    if a is None or b is None:
+        return total
     q = F(2)**(-15-min(a, b))
     full = q*(1 << 15)
     out = []
@@ -363,63 +392,76 @@ def frame_lines(name, rng, words, acmod, ends, lfe=None, joint=None, spx=None, r
         value = {k[0]: [b["coefficient"] for b in c["bins"]] for k, c in zip(order, got["channels"])}
         held = {key: [mantissa(v, b, e) for v, b, e in zip(value[key], baps[key], exps[key])] for key, *_ in order}
         dith = {ch: c["dithflag"] for ch, c in enumerate(channels)}
-        full, span, mark = {}, {}, {}
-        for key, _, lo, hi, _ in order:
-            if key == "cpl":
-                continue
-            full[key] = value[key]+[F(0)]*(256-hi)
-            span[key] = held[key]+[Span(F(0))]*(256-hi)
-            mark[key] = ["v"]*256
-            if dith.get(key):
-                for k, b in enumerate(baps[key]):
-                    if b == 0:
-                        full[key][k], mark[key][k] = F(1, 1 << exps[key][k]), "d"
-        if joint and joint["kind"] == "ecpl":       # not in the reference
-            for ch in joint["channels"]:
-                mark[ch][first:end] = "?"*(end-first)
-        elif joint:
-            j = joint["fields"]
-            two = [dict(zip(("mstrcplco", "cplcoexp", "cplcomant"), joint["of"][ch]["cplco"])) for ch in joint["channels"]]
-            ask = lambda common: r.coupling(j["cplbegf"], joint["cplendf"], common, two, j["cplbndstrc"], j.get("phsflg"), absolute_default=True)
-            y, unit = ask(value["cpl"]), ask([F(1)]*(end-first))
-            for n, ch in enumerate(joint["channels"]):
-                for k in range(end-first):
-                    scale, at = unit["channels"][n]["chmant"][k], first+k
-                    if baps["cpl"][k] == 0 and dith[ch]:
-                        full[ch][at], mark[ch][at] = scale/(1 << exps["cpl"][k]), "c"
-                    else:
-                        full[ch][at], span[ch][at] = y["channels"][n]["chmant"][k], product(held["cpl"][k], scale)
-        if acmod == 2:
-            where = {}
-            if joint:
-                where = dict(cplinu=1, **({"cplbegf": joint["fields"]["cplbegf"]} if joint["kind"] == "cpl" else dict(ecplinu=1, ecplbegf=joint["fields"]["ecplbegf"])))
-            if spx:
-                where.update(spxinu=1, spxbegf=spx["fields"]["spxbegf"])
-            z = r.rematrix(full[0], full[1], ends[0]-1, ends[1]-1, 1, remat, **where)
-            for f, band in zip(z["rematflg"], z["bands"]):
-                for k in range(band[0], band[1]+1) if f and band else ():
-                    a, b, l, m = exps[0][k], exps[1][k], span[0][k], span[1][k]
-                    span[0][k] = turned_back(Span(l.lo+m.lo, l.hi+m.hi), False, a, b)
-                    span[1][k] = turned_back(Span(l.lo-m.hi, l.hi-m.lo), True, a, b)
-            full[0], full[1] = z["left"], z["right"]
-        extended = []
+        yield from after(name, acmod, ends, order, exps, baps, value, held, dith, joint, spx, remat)
+
+
+def after(name, acmod, ends, order, exps, baps, value, held, dith, joint, spx, remat, hybrid=(), written=None):
+    """The records of the channels of a block, from the values of its mantissas.
+    `hybrid` are the channels with the hybrid transform, and `written` what the
+    block before said of the exponents and pointers, which is not said again."""
+    full, span, mark = {}, {}, {}
+    if joint:
+        first, end = joint["first"], joint["end"]
+    for key, _, lo, hi, _ in order:
+        if key == "cpl":
+            continue
+        full[key] = value[key]+[F(0)]*(256-hi)
+        span[key] = held[key]+[Span(F(0))]*(256-hi)
+        mark[key] = ["v"]*256
+        if dith.get(key):
+            for k, b in enumerate(baps[key]):
+                if b == 0:
+                    full[key][k], mark[key][k] = F(1, 1 << exps[key][k]), "h" if key in hybrid else "d"
+    if joint and joint["kind"] == "ecpl":       # not in the reference
+        for ch in joint["channels"]:
+            mark[ch][first:end] = "?"*(end-first)
+    elif joint:
+        j = joint["fields"]
+        two = [dict(zip(("mstrcplco", "cplcoexp", "cplcomant"), joint["of"][ch]["cplco"])) for ch in joint["channels"]]
+        ask = lambda common: r.coupling(j["cplbegf"], joint["cplendf"], common, two, j["cplbndstrc"], j.get("phsflg"), absolute_default=True)
+        y, unit = ask(value["cpl"]), ask([F(1)]*(end-first))
+        for n, ch in enumerate(joint["channels"]):
+            for k in range(end-first):
+                scale, at = unit["channels"][n]["chmant"][k], first+k
+                if baps["cpl"][k] == 0 and dith[ch]:
+                    full[ch][at], mark[ch][at] = scale/(1 << exps["cpl"][k]), "k" if "cpl" in hybrid else "c"
+                else:
+                    full[ch][at], span[ch][at] = y["channels"][n]["chmant"][k], product(held["cpl"][k], scale)
+    if acmod == 2:
+        where = {}
+        if joint:
+            where = dict(cplinu=1, **({"cplbegf": joint["fields"]["cplbegf"]} if joint["kind"] == "cpl" else dict(ecplinu=1, ecplbegf=joint["fields"]["ecplbegf"])))
         if spx:
-            f = spx["fields"]
-            lo = r.spx_begin(f["spxbegf"])
-            for ch, c in spx["of"].items():
-                blend, master, ex, ma = c["spxco"]
-                assert all(x.exact() for x in span[ch][:lo]), name
-                hi = r.spx_end(f["spxendf"])
-                y = r.spectral_extension(list(map(float, full[ch][:lo])), f["spxstrtf"], f["spxbegf"], f["spxendf"], blend, master,
-                                         ex, ma, [0.0]*(hi-lo), f["spxbndstrc"], c.get("spxattencod"))
-                scale = [32*float(co)*e*nb for co, e, nb in zip(y["spxco"], y["rmsenergy"], y["nblendfact"])]
-                mark[ch][lo-2:hi] = "?"*(hi-lo+2)
-                extended.append(f"spx {ch} {lo-2} {numbers(y['sizes'])} {f64(math.fsum(abs(float(v)) for v in full[ch][:lo]))} {''.join(map(f64, scale))} {''.join(map(f64, y['tc'][lo-2:hi]))}")
-        for key, _, _, hi, _ in order:
-            if key != "cpl":
-                cells = map(token, mark[key], full[key], span[key])
-                yield f"channel {letters(exps[key])} {digits(baps[key])} {''.join(cells).rstrip('.')}"
-        yield from extended
+            where.update(spxinu=1, spxbegf=spx["fields"]["spxbegf"])
+        z = r.rematrix(full[0], full[1], ends[0]-1, ends[1]-1, 1, remat, **where)
+        kept = [[own_exponent(v) for v in full[ch]] if ch in hybrid else exps[ch] for ch in (0, 1)]
+        for f, band in zip(z["rematflg"], z["bands"]):
+            for k in range(band[0], band[1]+1) if f and band else ():
+                a, b, l, m = kept[0][k], kept[1][k], span[0][k], span[1][k]
+                span[0][k] = turned_back(Span(l.lo+m.lo, l.hi+m.hi), False, a, b)
+                span[1][k] = turned_back(Span(l.lo-m.hi, l.hi-m.lo), True, a, b)
+        full[0], full[1] = z["left"], z["right"]
+    extended = []
+    if spx:
+        f = spx["fields"]
+        lo = r.spx_begin(f["spxbegf"])
+        for ch, c in spx["of"].items():
+            blend, master, ex, ma = c["spxco"]
+            assert all(x.exact() for x in span[ch][:lo]), name
+            hi = r.spx_end(f["spxendf"])
+            y = r.spectral_extension(list(map(float, full[ch][:lo])), f["spxstrtf"], f["spxbegf"], f["spxendf"], blend, master,
+                                     ex, ma, [0.0]*(hi-lo), f["spxbndstrc"], c.get("spxattencod"))
+            scale = [32*float(co)*e*nb for co, e, nb in zip(y["spxco"], y["rmsenergy"], y["nblendfact"])]
+            mark[ch][lo-2:hi] = "?"*(hi-lo+2)
+            extended.append(f"spx {ch} {lo-2} {numbers(y['sizes'])} {f64(math.fsum(abs(float(v)) for v in full[ch][:lo]))} {''.join(map(f64, scale))} {''.join(map(f64, y['tc'][lo-2:hi]))}")
+    for key, _, _, hi, _ in order:
+        if key != "cpl":
+            cells = map(token, mark[key], full[key], span[key])
+            said = [letters(exps[key]), digits(baps[key])]
+            if written is not None:
+                said, written[key] = ["=" if w == b else w for w, b in zip(said, written.get(key, ("", "")))], said
+            yield f"channel {' '.join(said)} {''.join(cells).rstrip('.')}"
+    yield from extended
 
 
 def coupled(rng, begin, end_code, channels, joins=(), phase=False):
@@ -485,6 +527,381 @@ def all_frames():
         yield from make(name, 2, [j["first"]]*2, joint=j, remat=[0]*4, csnr=csnr, top=10 if csnr > 40 else 24)
 
 
+# ---- the adaptive hybrid transform ----
+
+UNIT = 32768
+# the transform across the blocks, [mantissa][block]: the reference's, and to 13 bits
+ACROSS = [aht.transform([int(i == j) for i in range(6)], 0)["C"] for j in range(6)]
+ACROSS13 = [[round(8192*x) for x in row] for row in ACROSS]
+
+
+def hybrid_table_lines():
+    yield " ".join(["table", "HEBAPTAB", *map(str, aht.HEBAPTAB)])
+    yield " ".join(["table", "HEBAP_BITS", *map(str, aht.WIDTH)])
+    signed = lambda v: v-65536 if v is not None and v >= 32768 else v
+    for name, col in (("REMAP1", 0), ("REMAP2", 2), ("REMAP4", 4)):
+        # a, b, and b of the codes below nought, whose a is the same
+        rows = [(*map(signed, up[col:col+2]), signed(down[col+1])) for up, down in zip(aht.REMAP[::2], aht.REMAP[1::2])]
+        assert [up[col] for up in aht.REMAP[::2]] == [down[col] for down in aht.REMAP[1::2]]
+        yield " ".join(["table", name, *(str(v) for row in rows if None not in row for v in row)])
+
+
+def hybrid_allocation_lines():
+    left = []
+    for name, a in hybrid_module("make_vectors").allocations():
+        out = aht.bit_allocation(**a, additive_snr=True)
+        if out["psd"] is None:
+            continue
+        low = a["kind"] == "ecpl" and t.MASKTAB[a["first"]] < 22
+        skip = t.BNDTAB[22]-a["first"] if low else 0
+        seen = {("address", x) for x in out["address"][skip:]} | {(a["kind"], h) for h in out["hebap"][skip:]}
+        left.append((name, a, out, seen, a["first"]+skip))
+    missing = set().union(*(c[3] for c in left))
+    assert {("address", x) for x in range(64)} <= missing
+    while missing:
+        best = max(left, key=lambda c: (len(c[3] & missing), -len(c[1]["exp"])))
+        missing -= best[3]
+        left.remove(best)
+        name, a, out, _, begin = best
+        yield " ".join(map(str, (
+            "halloc", name, begin, *(a[k] for k in ("first", "fscod", "sdcycod", "fdcycod", "sgaincod", "dbpbcod",
+                                                  "floorcod", "csnroffst", "fsnroffst", "fgaincod")),
+            a.get("cplfleak", 0), a.get("cplsleak", 0), *(numbers(a.get(k, ())) for k in ("deltoffst", "deltlen", "deltba")),
+            letters(a["exp"]), digits(out["hebap"]))))
+
+
+def hybrid_module(name):
+    """A file of `hybrid/` that has the name of one here."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("hybrid_"+name, HERE/"hybrid"/(name+".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def hybrid_transform_lines():
+    for name, a in hybrid_module("make_vectors").transforms():
+        if name.startswith("basis") or name.startswith("random") and int(name[7:]) < 12:
+            pre = [F(v)*UNIT for v in a["pre"]]
+            assert all(v.denominator == 1 for v in pre)
+            yield f"hybrid {name} {a['exp']} {numbers(pre)} {''.join(map(f64, aht.transform(a['pre'], a['exp'])['coefficients']))}"
+
+
+class Payload:
+    """Payloads of the hybrid transform that among them have every pointer,
+    gain and kind of code: `missing` is what none has had so far."""
+
+    def __init__(self, rng):
+        self.rng = rng
+        self.missing = {("pointer", h) for h in range(20)} | {("mode", m) for m in range(4)}
+        for mode in range(4):
+            for h in range(8, 20):
+                self.missing |= {("gain", mode, h, g) for g in self.gains(mode, h)}
+        for h in range(8, 20):
+            self.missing |= {("scalar", h, 1), ("scalar", h, -1)}
+        for h in range(8, 17):
+            self.missing |= {(g, h, kind) for g in (2, 4) for kind in ("small", "large", "large below nought")}
+        self.missing |= {("last section", n) for n in (1, 2, 3)}
+
+    @staticmethod
+    def gains(mode, h):
+        return aht.GAINS[mode] if mode and h < aht.LIMIT[mode] else (1,)
+
+    def code(self, h, gain):
+        """The bits of one mantissa."""
+        rng, m = self.rng, aht.WIDTH[h]
+        if gain == 1:
+            top = (1 << m-1)-1
+            for sign in (1, -1):
+                if ("scalar", h, sign) in self.missing:
+                    self.missing.discard(("scalar", h, sign))
+                    return f"{sign*top % (1 << m):0{m}b}"
+            return f"{rng.randint(-top, top) % (1 << m):0{m}b}"
+        n, long = m-gain//2, m-(gain == 2)
+        kinds = [k for k in ("small", "large", "large below nought") if (gain, h, k) in self.missing] or ["small", "small", "large", "large below nought"]
+        kind = rng.choice(kinds)
+        self.missing.discard((gain, h, kind))
+        half = 1 << long-1
+        if kind == "small":
+            top = (1 << n-1)-1
+            return f"{rng.randint(-top, top) % (1 << n):0{n}b}"
+        v = rng.randrange(half) if kind == "large" else rng.randrange(half, 2*half)
+        return f"{1 << n-1:0{n}b}{v:0{long}b}"
+
+    def take(self, hebap, mode):
+        """The payload of a channel with these pointers."""
+        rng = self.rng
+        self.missing -= {("pointer", h) for h in hebap} | {("mode", mode)}
+        gains = []
+        for h in hebap:
+            choice = self.gains(mode, h)
+            if h >= 8:
+                wanted = [g for g in choice if ("gain", mode, h, g) in self.missing]
+                gains.append(rng.choice(wanted or choice))
+                self.missing.discard(("gain", mode, h, gains[-1]))
+            else:
+                gains.append(None)
+        coded = [aht.GAINS[mode].index(g) for h, g in zip(hebap, gains) if mode and 8 <= h < aht.LIMIT[mode]]
+        bits = [f"{mode:02b}"]
+        if mode == 3:
+            if coded:
+                self.missing.discard(("last section", (len(coded)-1) % 3+1))
+            coded += [rng.randrange(3) for _ in range(-len(coded) % 3)]
+            bits += [f"{9*a+3*b+c:05b}" for a, b, c in zip(*[iter(coded)]*3)]
+        else:
+            bits += map(str, coded)
+        for h, g in zip(hebap, gains):
+            if h >= 8:
+                bits += [self.code(h, g) for _ in range(6)]
+            elif h:
+                bits.append(f"{rng.randrange(1 << aht.WIDTH[h]):0{aht.WIDTH[h]}b}")
+        return "".join(bits)
+
+
+def cut(item, h, gain):
+    """A mantissa as the decoder holds it, in units of 2^-15, and what may lie
+    between the reference's value and that: the value is cut towards nought,
+    and a large code below nought is the turned value of its mirror, where the
+    table has a rounded constant for each side."""
+    v = item["value"]*UNIT
+    n = item["width"]
+    if item["kind"] == "large" and item["code"] >> n-1:
+        mirror = item["code"] ^ (1 << n)-1
+        tag = aht.WIDTH[h]-gain//2
+        data = int(f"{1 << tag-1:0{tag}b}{mirror:0{n}b}".ljust(40, "0"), 2).to_bytes(5, "big")
+        whole = -math.trunc(aht._scalar(aht._Bits(data, 0), h, gain, False, False)["value"]*UNIT)
+        up, down = aht.REMAP[2*(h-8)], aht.REMAP[2*(h-8)+1]
+        q = lambda u: F(u-65536 if u >= 32768 else u)
+        a, b, below = q(up[gain]), q(up[gain+1]), q(down[gain+1])
+        apart = below+b-(UNIT+a)/(1 << n-1)
+        assert apart-1 <= v-whole <= apart, (h, gain, item)
+        return whole, (apart-1, apart)
+    whole = math.trunc(v)
+    return whole, (0, 0) if whole == v else (0, 1) if v > 0 else (-1, 0)
+
+
+def across(row, h, gain, exp):
+    """The six coefficients of a bin as the decoder holds them."""
+    if h < 8:
+        whole = [int(p["value"]*UNIT) for p in row["pre"]]
+        assert whole == [p["value"]*UNIT for p in row["pre"]]
+        apart = [(0, 0)]*6
+    else:
+        whole, apart = zip(*(cut(p, h, gain) for p in row["pre"]))
+    said = aht.transform([p["value"] for p in row["pre"]], 0)["C"]
+    out = []
+    near = sum(abs(v)+1.25 for v in whole)*2.0**-14+1e-9     # a cosine to 13 bits
+    for m in range(6):
+        total = sum(v*c[m] for v, c in zip(whole, ACROSS13))
+        s = max(abs(total).bit_length()-15, 0)
+        ours = F(total >> s << s, 8192)
+        ends = [sorted((float(a)*c[m], float(b)*c[m])) for (a, b), c in zip(apart, ACROSS)]
+        last = float(last_bit(ours)) if ours else 0
+        assert sum(e[0] for e in ends)-near <= said[m]*UNIT-ours <= sum(e[1] for e in ends)+near+last, (h, gain, m)
+        out.append(ours/UNIT/(1 << exp))
+    return out
+
+
+def walked(rng, bins, strategy, coupled, top, active):
+    """Random exponents over the first `active` bins, and from there up to 24."""
+    size = 1 << strategy-1
+    n = (bins-(not coupled)+3*(size-1))//(3*size)
+    absexp = rng.randrange(1, top//2+1 if coupled else min(top, 15)+1)
+    at, words, bin_ = absexp << coupled, [], int(not coupled)
+    for _ in range(n):
+        w = 0
+        for _ in range(3):
+            d = min(2, 24-at) if bin_ >= active else rng.randint(max(-2, -at), min(2, top-at))
+            at, w, bin_ = at+d, 5*w+d+2, bin_+size
+        words.append(w)
+    return dict(strategy=strategy, absexp=absexp, gexp=words)
+
+
+def hybrid_lines(name, rng, words, payload, seen, acmod, ends, modes, active, csnr, lfe=None, joint=None, spx=None, remat=(),
+                 dither=(), regions=(), codes=None, top=20, small=False, alike=False):
+    """A frame of six blocks. `modes` has the gain mode of each channel with the
+    hybrid transform, by its number, "cpl" or "lfe", and `regions` the blocks
+    from which a channel without it sends new exponents, or a coupling channel
+    its strategy. `codes` are the frame strategies, if the frame has them."""
+    ba = [rng.randrange(n) for n in (4, 4, 4, 4)]+[0]
+    keys = list(range(len(ends)))+(["cpl"] if joint else [])+(["lfe"] if lfe else [])
+    regions = dict(regions)
+    fields = {}
+    for key in keys:
+        coupled_ = key == "cpl"
+        bins = joint["end"]-joint["first"] if coupled_ else 7 if key == "lfe" else ends[key]
+        strategies = [0]*6
+        if codes and key != "lfe":
+            strategies = list(r.frame_strategy(codes[key]))
+        else:
+            for b in (0, *(regions.get(key, ()) if not coupled_ else ())):
+                strategies[b] = 1 if key == "lfe" else rng.choice((1, 1, 2))
+        sent = {b: walked(rng, bins, x, coupled_, top, active.get(key, 8)) for b, x in enumerate(strategies) if x}
+        c = dict(sent.pop(0), later=sent, fsnr=rng.randrange(16), fgain=rng.randrange(8), aht=int(key in modes))
+        if codes and key != "lfe":
+            c["code"] = codes[key]
+        if key not in ("cpl", "lfe"):
+            if key and alike:
+                c = dict(fields[0], aht=int(key in modes))
+            c["dithflag"] = int(key in dither)
+            if bins >= 73:
+                c["chbwcod"] = (bins-73)//3
+        fields[key] = c
+    channels = [fields[ch] for ch in range(len(ends))]
+    kw = {}
+    if joint:
+        fields["cpl"].update(cplfleak=rng.randrange(8), cplsleak=rng.randrange(8), **joint["fields"], restated=regions.get("cpl", ()))
+        kw[joint["kind"]] = fields["cpl"]
+        for ch in joint["channels"]:
+            channels[ch].update(joint["of"][ch])
+    if spx:
+        kw["spx"] = spx["fields"]
+        for ch, f in spx["of"].items():
+            channels[ch].update(f)
+    order = []
+    for ch in range(len(ends)):
+        order.append((ch, "fbw", 0, ends[ch], fields[ch]))
+        if joint and ch == joint["channels"][0]:
+            order.append(("cpl", joint["kind"], joint["first"], joint["end"], fields["cpl"]))
+    if lfe:
+        order.append(("lfe", "lfe", 0, 7, fields["lfe"]))
+    # exponents and pointers of every block
+    exps, baps = [], []
+    for b in range(6):
+        exps.append(dict(exps[-1]) if b else {})
+        baps.append(dict(baps[-1]) if b else {})
+        for key, kind, lo, hi, c in order:
+            new = c["later"].get(b) if b else c
+            if new:
+                e = exps[b][key] = r.exponents(kind, lo, hi-1, new["strategy"], new["absexp"], new["gexp"])["exp"]
+                leaks = dict(cplfleak=c["cplfleak"], cplsleak=c["cplsleak"]) if lo else {}
+                out = aht.bit_allocation(kind=kind, first=lo, last=hi-1, exp=e, fscod=0, **dict(zip(("sdcycod", "fdcycod", "sgaincod", "dbpbcod", "floorcod"), ba)),
+                                         csnroffst=csnr, fsnroffst=c["fsnr"], fgaincod=c["fgain"], **leaks,
+                                         block_fine=[x[4]["fsnr"] for x in order], additive_snr=True)
+                baps[b][key] = out["hebap" if key in modes else "bap"]
+                # where a band below 20 lies 256 above the one before, the decoder's
+                # low-frequency compensation sets the two apart (docs/eac3.md)
+                power = out["bndpsd"][:max(0, 21-out["first_band"])]
+                if kind == "ecpl" and any(x+256 == y for x, y in zip(power, power[1:])):
+                    return
+    # which channels a bit is sent for: the reference's word, and that of the frame
+    six = lambda key: [fields[key]["strategy"], *(fields[key]["later"].get(b, {"strategy": 0})["strategy"] for b in range(1, 6))]
+    more = {}
+    if joint:
+        more = dict(cplinu=[1]*6, cplstre=[int(b == 0 or b in regions.get("cpl", ())) for b in range(6)])
+    how = dict(chexpstr=[list(x) for x in zip(*map(six, range(len(ends))))], **({"cplexpstr": six("cpl")} if joint else {}))
+    if codes:
+        how = dict(frmchexpstr=[codes[ch] for ch in range(len(ends))], **({"frmcplexpstr": codes["cpl"]} if joint else {}))
+    sent = aht.eligibility(1, lfeexpstr=six("lfe") if lfe else None, **how, **more)["fields"]
+    label = {"cpl": "cplahtinu", "lfe": "lfeahtinu"}
+    sent = [key for key in ["cpl", *range(len(ends)), "lfe"] if label.get(key, f"chahtinu[{key}]") in sent]
+    assert sent == [key for key in ["cpl", *range(len(ends)), "lfe"] if key in fields and frames.once(fields[key], 6)] and set(modes) <= set(sent)
+    seen |= {("no bit", key if key in label else "channel") for key in keys if key not in sent}
+    seen.add(("frame strategies", bool(codes)))
+    seen |= {("bit of nought", key if key in label else "channel") for key in sent if key not in modes}
+    # the mantissas, and what the reference reads in them
+    text = []
+    for b in range(6):
+        held, bits = {1: 0, 2: 0, 4: 0}, []
+        for key, *_ in order:
+            if key not in modes:
+                bits.append(words.channel(baps[b][key], held, small))
+            elif b == 0:
+                bits.append(payload.take(baps[0][key], modes[key]))
+        text.append("".join(bits))
+    write = lambda size: frames.write(acmod, channels, lfe=fields.get("lfe"), remat=remat, ba=ba, csnr=csnr, mantissas=text, size=size, **kw)
+    data, starts = write(4096)
+    size = min(4096, (starts[-1]+len(text[-1])+7)//8//2*2+24)
+    data, starts = write(size)
+    yield f"frame {name} {size} {data.hex().rstrip('0')}"
+    blocks = []
+    for b in range(6):
+        now = {key: None if b and key in modes else {"first": lo, "exp": exps[b][key], "hebap" if key in modes else "bap": baps[b][key]} for key, _, lo, _, _ in order}
+        block = dict(fbw=[now[ch] for ch in range(len(ends))], chincpl=[int(bool(joint) and ch in joint["channels"]) for ch in range(len(ends))])
+        if joint:
+            block.update(cpl=now["cpl"], ecplinu=int(joint["kind"] == "ecpl"))
+        if lfe:
+            block["lfe"] = now["lfe"]
+        blocks.append(block)
+    whole = "".join(text)
+    got = aht.frame(int(whole.ljust(-(-len(whole)//8)*8, "0"), 2).to_bytes(-(-len(whole)//8), "big"), 0, blocks,
+                    [int(ch in modes) for ch in range(len(ends))], int("cpl" in modes), int("lfe" in modes))
+    assert got["end_bit"] == len(whole)
+    kinds = {key: kind for key, kind, *_ in order}
+    values = {}
+    for n, ((key, *_), c) in enumerate(zip(order, got["blocks"][0]["channels"])):
+        if key in modes:
+            values[key] = list(zip(*(across(row, h, g, e) for row, h, g, e in zip(c["bins"], baps[0][key], c["side"]["gains"], exps[0][key]))))
+            if any(c["open_groups"].values()):
+                seen.add(("a group open over", kinds[key]))
+            left = {int(p) for p, open_ in c["open_groups"].items() if open_}
+            if any(left & set(baps[0][x[0]]) for x in order[n+1:] if x[0] not in modes):
+                seen.add(("a group that goes on after", kinds[key]))
+            if len(modes) < len(order):
+                seen.add(("beside others", kinds[key]))
+            if 0 in baps[0][key] and key in dither or key == "cpl" and joint["kind"] == "cpl" and dither and 0 in baps[0][key]:
+                seen.add(("dither", kinds[key]))
+    seen |= {(what,) for what, on in (("rematrix", any(remat)), ("extension", spx)) if on}
+    written, at = {}, 0
+    for b, block in enumerate(got["blocks"]):
+        yield f"block {starts[b]+block['end_bit']-at}"
+        at = block["end_bit"]
+        value = {key: values[key][b] if key in modes else [x["coefficient"] for x in c["bins"]] for (key, *_), c in zip(order, block["channels"])}
+        value = {key: list(v) for key, v in value.items()}
+        held = {key: [Span(v) for v in value[key]] if key in modes else [mantissa(v, p, e) for v, p, e in zip(value[key], baps[b][key], exps[b][key])] for key in value}
+        yield from after(name, acmod, ends, order, exps[b], baps[b], value, held, {ch: int(ch in dither) for ch in range(len(ends))},
+                         joint, spx, remat, modes, written)
+
+
+def hybrid_frames():
+    rng = random.Random(1023662)
+    words, payload, seen = Words(rng), Payload(rng), set()
+
+    def make(name, *a, **k):
+        """Of 24 frames the one that has the most of what none has had. Nothing
+        comes of one whose enhanced coupling the decoder allocates otherwise."""
+        best = None
+        for _ in range(24):
+            had, new = set(payload.missing), set(seen)
+            lines = list(hybrid_lines(name, rng, words, payload, new, *a, **k))
+            if not lines:
+                continue
+            score = len(had-payload.missing)+len(new-seen), -sum(map(len, lines))
+            if best is None or score > best[0]:
+                best = score, lines, payload.missing, new
+            payload.missing = had
+        payload.missing = best[2]
+        seen.update(best[3])
+        return best[1]
+    def powers(j):
+        """Coordinates that are powers of two: a product has no more bits than the coefficient."""
+        for f in j["of"].values():
+            master, ex, ma = f["cplco"]
+            f["cplco"] = (master, [min(e, 5) for e in ex], [0]*len(ma))
+        return j
+    yield from make("hybrid-gains", 3, [73, 73, 73], {0: 1, 1: 2, 2: 3, "lfe": 0}, {0: 30, 1: 34, 2: 34}, 31, lfe=True)
+    yield from make("hybrid-long", 2, [73, 73], {0: 0, 1: 3}, {0: 38, 1: 18}, 44, remat=[0]*4, top=11)
+    yield from make("hybrid-vectors", 3, [73, 73, 73], {1: 2, "lfe": 3}, {0: 7, 1: 24, 2: 7}, 17, lfe=True, dither=[1],
+                    codes={0: 0, 1: 0, 2: 16}, top=24)
+    j = powers(coupled(rng, 0, 0, [0, 1], joins=(1, 0)))
+    yield from make("hybrid-coupling", 3, [37, 37, 73], {"cpl": 3}, {0: 7, 2: 7, "cpl": 20}, 26, lfe=True, joint=j, dither=[1], regions={"lfe": [3]})
+    j = powers(coupled(rng, 0, 0, [0, 1], joins=(1, 1)))
+    yield from make("hybrid-beside-coupling", 2, [37, 37], {1: 2}, {0: 7, 1: 12, "cpl": 6}, 24, joint=j, remat=[0, 0], regions={"cpl": [2]})
+    j = enhanced(0, 73)
+    yield from make("hybrid-enhanced", 2, [13, 13], {"cpl": 3}, {0: 8, 1: 5, "cpl": 20}, 24, joint=j, remat=[])
+    yield from make("hybrid-rematrix", 2, [73, 73], {0: 1, 1: 3}, {0: 17, 1: 17}, 25, remat=[1, 1, 0, 1], alike=True)
+    yield from make("hybrid-beside-rematrix", 2, [73, 73], {1: 2}, {0: 20, 1: 20}, 23, remat=[0, 1, 1, 0])
+    s = extension(rng, 0, 0, 0, [0], 2, joins=None)
+    yield from make("hybrid-extension", 1, [r.spx_begin(0)], {0: 0}, {0: 24}, 30, spx=s, top=8)
+    yield from make("hybrid-plain", 2, [73, 73], {0: 1, 1: 2}, {0: 14, 1: 14}, 38, remat=[0]*4)
+    wanted = {("no bit", k) for k in ("channel", "cpl", "lfe")} | {("frame strategies", v) for v in (False, True)}
+    wanted |= {(what, kind) for what in ("a group open over", "beside others") for kind in ("fbw", "cpl", "ecpl", "lfe")}
+    wanted |= {("a group that goes on after", kind) for kind in ("fbw", "cpl", "ecpl")}
+    wanted |= {("dither", "fbw"), ("dither", "cpl"), ("rematrix",), ("extension",)}
+    left = sorted(map(str, payload.missing | (wanted-seen)))
+    assert not left, left
+
+
 def reals(text):
     return struct.unpack(f">{len(text)//16}d", bytes.fromhex(text))
 
@@ -492,14 +909,18 @@ def reals(text):
 def same(old, new):
     """Whether two lines say the same, but for the C library's last bits."""
     a, b = old.split(" "), new.split(" ")
-    if a[0] != "transform" or a[:-1] != b[:-1] or len(a[-1]) != len(b[-1]):
+    if a[0] not in ("transform", "hybrid") or a[:-1] != b[:-1] or len(a[-1]) != len(b[-1]):
         return old == new
+    if a[0] == "hybrid":
+        near = 1e-15*max(1.0, sum(abs(int(v)) for v in a[3].split(","))/UNIT)
+        return all(abs(x-y) <= near for x, y in zip(reals(a[-1]), reals(b[-1])))
     near = 4*math.ulp(max(1.0, math.fsum(map(abs, reals(a[3])))))
     return all(abs(x-y) <= near for x, y in zip(reals(a[-1]), reals(b[-1])))
 
 
 def main():
-    lines = [*table_lines(), *allocation_lines(), *transform_lines(), *all_frames()]
+    lines = [*table_lines(), *allocation_lines(), *transform_lines(), *all_frames(),
+             *hybrid_table_lines(), *hybrid_allocation_lines(), *hybrid_transform_lines(), *hybrid_frames()]
     text = "\n".join(lines)+"\n"
     out = HERE/"selection.txt"
     if "--check" in sys.argv[1:]:
