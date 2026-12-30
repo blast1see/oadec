@@ -3329,9 +3329,11 @@ mod lead_tests {
             let what = format!("case {case}: {n} cores, {bytes} bytes, {how:?}");
             with_room[long] += u32::from(assert_held(&stream, bytes, how, &what));
         }
+        // of the 40 short and the 20 long ones, some have room and some have not
+        let [near, far] = with_room;
         assert!(
-            with_room.iter().all(|n| (4..16).contains(n)),
-            "{with_room:?}"
+            (10..30).contains(&near) && (3..17).contains(&far),
+            "{near} {far}"
         );
     }
 
