@@ -938,6 +938,22 @@ fn a_place_at_the_end_of_a_sampling_frequency_is_left() {
     assert!(left.missing.iter().all(|m| m.unfilled.is_some()));
 }
 
+/// Groups of the scene as programme `id`, with these sequence counters.
+fn programme(id: u8, counters: &[u16]) -> Vec<u8> {
+    let fixture = carrier::fixture(SCENE);
+    let at = bounds(&fixture);
+    let one = |(n, &seq): (usize, &u16)| {
+        let joc = write_joc(&PayloadSpec::selection(4, Quant::Coarse, 0, seq));
+        let container = carrier::emdf_container(&[(PAYLOAD_ID_JOC, &joc)]);
+        let group = &fixture[at[n]..at[n + 1]];
+        let mut group = carrier::with_containers(group, |_| Some(container.clone())).unwrap();
+        group[2] = group[2] & !0x38 | id << 3;
+        fix_crcs(&mut group).unwrap();
+        group
+    };
+    counters.iter().enumerate().flat_map(one).collect()
+}
+
 /// Keeps the bytes of each programme.
 #[derive(Default)]
 struct Lengths(std::collections::BTreeMap<u8, u64>);
@@ -964,20 +980,6 @@ impl EverySink for Lengths {
 /// makes no difference whether a place is come to in the stream or at its end.
 #[test]
 fn r20_p8_every_programme_draws_on_one_budget_of_silence() {
-    let fixture = carrier::fixture(SCENE);
-    let at = bounds(&fixture);
-    let programme = |id: u8, counters: &[u16]| -> Vec<u8> {
-        let one = |(n, &seq): (usize, &u16)| {
-            let joc = write_joc(&PayloadSpec::selection(4, Quant::Coarse, 0, seq));
-            let container = carrier::emdf_container(&[(PAYLOAD_ID_JOC, &joc)]);
-            let group = &fixture[at[n]..at[n + 1]];
-            let mut group = carrier::with_containers(group, |_| Some(container.clone())).unwrap();
-            group[2] = group[2] & !0x38 | id << 3;
-            fix_crcs(&mut group).unwrap();
-            group
-        };
-        counters.iter().enumerate().flat_map(one).collect()
-    };
     let too_much = "there would be more silence than sound";
     let ends: &[u16] = &[1, 2, 514, 515];
     let goes_on: &[u16] = &[1, 2, 514, 515, 516, 517, 518, 519];
@@ -1020,6 +1022,79 @@ fn r20_p8_every_programme_draws_on_one_budget_of_silence() {
                 (length, length * 6 * 4),
                 "case {n}, {id}"
             );
+        }
+    }
+}
+
+/// [`Lengths`] of which programme 0 fails at call `at` of its own.
+struct FailsAt {
+    lengths: Lengths,
+    calls: usize,
+    at: usize,
+}
+
+impl FailsAt {
+    fn call(&mut self, id: u8) -> anyhow::Result<()> {
+        self.calls += usize::from(id == 0);
+        anyhow::ensure!(id != 0 || self.calls != self.at, "no room");
+        Ok(())
+    }
+}
+
+impl EverySink for FailsAt {
+    fn open(&mut self, id: u8) -> anyhow::Result<()> {
+        self.lengths.open(id)
+    }
+
+    fn event(&mut self, id: u8, _: &StreamEvent) -> anyhow::Result<()> {
+        self.call(id)
+    }
+
+    fn pcm(&mut self, id: u8, frame: PcmFrame<'_>) -> anyhow::Result<()> {
+        self.call(id)?;
+        self.lengths.pcm(id, frame)
+    }
+}
+
+/// A programme whose output fails has spent what it filled, and those that
+/// are ended behind it have the rest: also where the place is filled only at
+/// the end of the stream, whether its silence or what is behind it fails.
+#[test]
+fn r20_p8_a_programme_that_fails_at_the_end_has_spent_its_silence() {
+    for counters in [&[1, 2, 514, 515][..], &[1, 2, 514, 515, 516]] {
+        let stream = [programme(1, &[1, 2, 514, 515]), programme(0, counters)].concat();
+        let run = |at: usize| {
+            let mut options = StreamOptions::new("programmes");
+            options.pcm.fill_missing = true;
+            options.pcm.decorrelate = true;
+            let mut sink = FailsAt {
+                lengths: Lengths::default(),
+                calls: 0,
+                at,
+            };
+            let from = Box::new(io::Cursor::new(stream.clone()));
+            let end = decode_reader_every(from, options, Every::Programmes, &mut sink).unwrap();
+            (end, sink)
+        };
+        let (end, sink) = run(usize::MAX);
+        assert_eq!(end.members.len(), 2);
+        assert!(matches!(end.members[0], (0, MemberEnd::Ended(_))));
+        // in the middle of the silence, and at the group behind it
+        let calls = sink.calls;
+        for at in [calls / 2, calls] {
+            let (end, sink) = run(at);
+            let whole = (counters.len() - 1 + 511) * GROUP * 6 * 4;
+            assert_eq!(sink.lengths.0[&0] == whole as u64, at == calls);
+            let [(0, MemberEnd::Failed { .. }), (1, MemberEnd::Ended(other))] = &end.members[..]
+            else {
+                panic!("{:?}", end.members);
+            };
+            let [place] = other.findings.missing() else {
+                panic!("{:?}", other.findings.missing());
+            };
+            let too_much = "there would be more silence than sound";
+            assert_eq!(place.unfilled, Some(too_much), "{at}: {place}");
+            assert_eq!(other.samples, 4 * GROUP as u64);
         }
     }
 }

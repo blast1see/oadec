@@ -261,19 +261,25 @@ impl<S: Target> Behind<S> {
     /// Says that `frames` pass in an output without audio: the events before
     /// them are before its end.
     pub(crate) fn pass_frames(&mut self, frames: u64) {
-        // one op for the frames of all the units nothing else came between
-        if let Some(Op::Frames {
-            elements: 0, rows, ..
-        }) = self.batch.ops.last_mut()
-        {
-            *rows += frames as usize;
-            return;
+        let mut left = frames;
+        while left > 0 {
+            let more = usize::try_from(left).unwrap_or(usize::MAX);
+            left -= more as u64;
+            // one op for the frames of all the units nothing else came between
+            if let Some(Op::Frames {
+                elements: 0, rows, ..
+            }) = self.batch.ops.last_mut()
+                && let Some(sum) = rows.checked_add(more)
+            {
+                *rows = sum;
+                continue;
+            }
+            self.batch.ops.push(Op::Frames {
+                elements: 0,
+                rows: more,
+                end: self.batch.samples.len(),
+            });
         }
-        self.batch.ops.push(Op::Frames {
-            elements: 0,
-            rows: frames as usize,
-            end: self.batch.samples.len(),
-        });
     }
 
     /// Writes an event on the original PCM clock.
@@ -817,6 +823,12 @@ mod tests {
         w.pass_frames(1);
         w.pass_frames(1);
         assert_eq!(w.batch.ops.len(), 3);
+        // as many as there can be do not wrap round
+        w.pass_frames(usize::MAX as u64);
+        let Some(Op::Frames { rows, .. }) = w.batch.ops.pop() else {
+            panic!("frames that pass");
+        };
+        assert_eq!((rows, w.batch.ops.len()), (usize::MAX, 3));
         // samples are not frames that pass
         w.write_frames([&[5][..]].into_iter(), 1);
         w.pass_frames(1);

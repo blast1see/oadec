@@ -437,52 +437,6 @@ fn startup_overflow_keeps_silence_and_leaves_another_programme_alone() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Damaged syncframes of eight bytes before the first sound one each say 1536
-/// samples: the output has the silence their bytes last at 32 kbit/s, and
-/// what is left out is said, in a decode of the channels and of the objects.
-#[test]
-fn r20_p8_a_few_damaged_bytes_do_not_begin_with_hours_of_silence() {
-    let dir = temp("short-beginning");
-    let source = std::fs::read(fixture(SCENE)).unwrap();
-    let sound = frames(&source);
-    let mut short = [0; 8];
-    short[..6].copy_from_slice(&sound[0].1[..6]);
-    short[2..4].copy_from_slice(&[0, 3]);
-    assert!(!crc_ok(&short, &FrameHeader::parse(&short).unwrap()));
-    for (count, silence, dropped) in [(62, 5952, 89_280), (1000, 96_000, 1_440_000)] {
-        let mut bytes = short.repeat(count);
-        bytes.extend([sound[0].1, sound[1].1].concat());
-        let input = dir.join("in.ec3");
-        let pcm = dir.join("out.pcm");
-        std::fs::write(&input, &bytes).unwrap();
-        let args = ["decode", path(&input), "--format", "pcm", "-o", path(&pcm)];
-        let said = status(&run(&args, None), 7);
-        let left_out =
-            format!("{dropped} samples of silence before the first sound frame left out");
-        assert!(said.contains(&left_out), "{said}");
-        let samples = std::fs::read(&pcm).unwrap();
-        assert_eq!(samples.len(), (silence + 2 * 1536) * 6 * 4);
-        assert!(samples[..silence * 6 * 4].iter().all(|&v| v == 0));
-
-        let base = dir.join("set");
-        let args = [
-            "decode",
-            path(&input),
-            "--format",
-            "damf",
-            "-o",
-            path(&base),
-        ];
-        let said = status(&run(&args, None), 7);
-        let too_few = format!("their bytes are too few for {dropped} of them");
-        assert!(said.contains(&too_few), "{said}");
-        let caf = std::fs::read(base.with_extension("atmos.audio")).unwrap();
-        let row = u32::from_be_bytes(caf[36..40].try_into().unwrap()) as usize;
-        assert_eq!((caf.len() - 68) / row, silence + 2 * 1536 - 256);
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 #[test]
 fn skipped_joc_dependents_do_not_report_an_emdf_failure() {
     let dir = temp("skipped-joc");

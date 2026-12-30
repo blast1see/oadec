@@ -1095,18 +1095,6 @@ unresolved starting cores without keeping their bytes. It writes that duration
 as silence when a trustworthy layout becomes available. A later unit can
 establish the layout if delivery has yet to open, or update it for outputs
 that follow layout changes. An entirely damaged stream can produce no audio.
-
-What a damaged header says of its duration cannot be checked: a syncframe of
-eight bytes can say 1536 samples, and a few kilobytes of them hours. The
-silence before the first sound frame of a programme is therefore never longer
-than the bytes of its damaged independent frames there last at 32 kbit/s, 12
-samples a byte at 48 kHz and in proportion at the other rates. A stream of 32
-kbit/s or more keeps its time. What goes over that is left out, counted in the
-decode's findings (`samples of silence before the first sound frame left out`;
-in an object output it is told as the first problem), and the run exits 7. The
-limit is for the beginning alone: a damaged frame behind a sound one takes the
-time its header says.
-
 If a 7.1 stream starts with healthy cores and more than two seconds of
 damaged dependents, a fixed-layout WAVE delivery stays at 5.1, while split
 delivery writes a second file when the 7.1 layout returns.

@@ -319,7 +319,7 @@ impl Emission {
     fn of(event: &Event) -> Self {
         if event.previous.is_none() {
             Self::First
-        } else if event.says_again(Some(&event.state)) {
+        } else if event.unasked() {
             Self::Changed
         } else {
             Self::Asked
@@ -669,7 +669,8 @@ impl DamfWriter {
         }
         if self.reached > 0 && self.held.len() >= MOST_HELD {
             let error = io::Error::other(format!(
-                "{MOST_HELD} events wait for the audio already, the first of them for sample {}",
+                "{} events wait for the audio already, the first of them for sample {}",
+                self.held.len(),
                 self.held[0].sample_pos
             ));
             return Err(crate::writing(&self.paths[1], error));
@@ -719,6 +720,9 @@ impl DamfWriter {
             .in_file
             .get(&event.id)
             .filter(|_| event.emission != Emission::First);
+        // After a restatement without timing, which is no event and sets the
+        // ramp in force to 0, the next update differs from the state before it
+        // by that ramp alone, and the file says it already.
         if event.emission == Emission::Changed
             && held.is_some_and(|(_, state)| *state == event.state)
         {
@@ -1275,6 +1279,10 @@ mod tests {
             w.push_event(&far(3)).unwrap();
         }
         assert_eq!(w.held.len(), MOST_HELD + 1);
+        w.write_frames(std::iter::once(&[][..]), 0).unwrap();
+        let e = w.push_event(&far(3)).unwrap_err().to_string();
+        let said = "1048577 events wait for the audio already, the first of them for sample 3";
+        assert!(e.ends_with(said), "{e}");
         drop(w);
         let mut w = DamfWriter::create(&dir, "t", &program, 48_000, &options).unwrap();
         let rows = |n: usize| std::iter::repeat_n(&[0; 11][..], n);
@@ -1353,6 +1361,42 @@ mod tests {
             .filter_map(|line| line.trim().strip_prefix("samplePos: "))
             .collect();
         assert_eq!(at, ["0", "1", "2", "4", "5"], "{at_once}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A state that is not equal to itself, for a number that is none in a
+    /// field DAMF does not have, is not a repetition that was asked for: the
+    /// file says it already, so it gets no event.
+    #[test]
+    fn r20_p8_a_state_with_no_number_in_it_is_not_asked_for() {
+        let dir = temp("no-number");
+        let mut object = object([0.0; 3], Gain::Db(0));
+        object.size = [0.5, f32::NAN, 0.5];
+        let state = ElementState::Object(object);
+        let options = DamfOptions::default();
+        for waits in [false, true] {
+            let mut w = DamfWriter::create(&dir, "t", &one_object(), 48_000, &options).unwrap();
+            let frames = || std::iter::repeat_n(&[0; 11][..], 8);
+            if !waits {
+                w.write_frames(frames(), 11).unwrap();
+            }
+            for (sample_pos, previous) in [(0, None), (2, Some(state.clone()))] {
+                w.push_event(&Event {
+                    id: 10,
+                    sample_pos,
+                    previous,
+                    state: state.clone(),
+                })
+                .unwrap();
+            }
+            if waits {
+                w.write_frames(frames(), 11).unwrap();
+            }
+            w.finish().unwrap();
+            let said = std::fs::read_to_string(dir.join("t.atmos.metadata")).unwrap();
+            let events = said.lines().filter(|l| l.contains("samplePos: "));
+            assert_eq!(events.count(), 1, "{waits}: {said}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

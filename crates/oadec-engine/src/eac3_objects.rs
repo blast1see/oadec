@@ -1791,11 +1791,6 @@ impl Tally {
             stats.missing_substream_frames,
             "substream frames that never came out of their decoder",
         );
-        f.note(
-            stats.leading_silence_dropped,
-            "samples of silence before the first sound frame left out, more than the bytes there \
-             last at 32 kbit/s",
-        );
         if self.rate_stop.is_some() {
             f.note(
                 1,
@@ -4491,24 +4486,6 @@ mod tests {
             pipeline.taken = taken;
             assert_eq!(pipeline.flushed_tail(), tail);
         }
-    }
-
-    /// The silence that damaged frames asked for and did not get is told in
-    /// the words of the decode to samples.
-    #[test]
-    fn r20_p7_leading_silence_that_is_left_out_is_a_finding() {
-        let stats = oadec_eac3::ProgramStats {
-            leading_silence_dropped: 768,
-            ..oadec_eac3::ProgramStats::default()
-        };
-        let found = Tally::default().findings(&stats, &LossLedger::default());
-        assert_eq!(found.verdict(), Verdict::Faulty);
-        let mut said = Vec::new();
-        found.report(&mut said).unwrap();
-        let said = String::from_utf8(said).unwrap();
-        let line = "768 samples of silence before the first sound frame left out, more than the \
-                    bytes there last at 32 kbit/s";
-        assert!(said.contains(line), "{said}");
     }
 
     /// A render goes on over channels that have a place among its beds, and

@@ -501,9 +501,7 @@ pub struct ProgramFrame {
     /// Byte offset of the independent syncframe, when supplied by the caller.
     pub offset: u64,
     /// Silent samples per channel reserved before this group's audio when
-    /// damaged initial syncframes exceeded the layout lookahead, or were too
-    /// short for what they said; at most what
-    /// [`ProgramStats::leading_silence_dropped`] says there may be.
+    /// damaged initial syncframes exceeded the layout lookahead.
     pub leading_silence: u64,
     /// Damaged independent syncframes represented by that silence.
     pub leading_crc_frames: u64,
@@ -695,10 +693,6 @@ pub struct ProgramStats {
     /// [`ProgramDecoder::pop`] drained after every [`ProgramDecoder::push`],
     /// never more than [`MAX_PENDING_GROUPS`].
     pub max_pending_groups: usize,
-    /// Samples of silence that damaged syncframes before the first sound one
-    /// asked for and did not get: together they stand for no more than a
-    /// stream of 32 kbit/s has in their bytes (12 samples a byte at 48 kHz).
-    pub leading_silence_dropped: u64,
     /// Decode errors per substream.
     pub decode_errors: BTreeMap<SubstreamKey, u64>,
     /// Dependent frames counted in `decode_errors` whose checksum fails as
@@ -720,7 +714,6 @@ impl ProgramStats {
             && self.duplicate_substream_frames == 0
             && self.stalled_substreams == 0
             && self.missing_substream_frames == 0
-            && self.leading_silence_dropped == 0
             && self.decode_errors.values().all(|&n| n == 0)
     }
 
@@ -847,12 +840,6 @@ impl TrustedHeader {
         effective.chanmap = self.chanmap;
         effective
     }
-}
-
-/// The bits of a damaged frame that says `rate`, times that rate: what
-/// [`LEAD_BIT_RATE`] divides to samples.
-fn lead_bits(input: &FrameInput<'_>, rate: u32) -> u64 {
-    input.bytes.len() as u64 * 8 * u64::from(rate)
 }
 
 fn same_format(a: &FrameHeader, b: &FrameHeader) -> bool {
@@ -1041,10 +1028,6 @@ struct Prefix {
 const PREFIX_MICROS: u64 = 2_001_000;
 const PREFIX_BYTES: usize = 16 * 1024 * 1024;
 const PREFIX_FRAMES: usize = 72 * 384;
-/// What the header of a damaged syncframe says of its length cannot be
-/// checked, and a few bytes could say hours. The silence before the first
-/// sound frame of a programme is no longer than its bytes last at this rate.
-const LEAD_BIT_RATE: u64 = 32_000;
 
 impl Prefix {
     fn push(&mut self, input: &FrameInput<'_>, damaged: bool) -> bool {
@@ -1183,13 +1166,6 @@ pub struct ProgramDecoder {
     pending: VecDeque<GroupSlot>,
     prefix_ready: VecDeque<ProgramFrame>,
     prefix_silence: u64,
-    /// The bits of the damaged independent frames before the first sound one,
-    /// each times the sampling frequency it says; and the samples of silence
-    /// that were given for them.
-    lead_bits: u64,
-    lead_given: u64,
-    /// A sound independent frame of the programme has come.
-    begun: bool,
     prefix_crc_frames: u64,
     prefix_exhausted: bool,
     next_group: u64,
@@ -1256,9 +1232,6 @@ impl ProgramDecoder {
             pending: VecDeque::new(),
             prefix_ready: VecDeque::new(),
             prefix_silence: 0,
-            lead_bits: 0,
-            lead_given: 0,
-            begun: false,
             prefix_crc_frames: 0,
             prefix_exhausted: false,
             next_group: 0,
@@ -1518,28 +1491,16 @@ impl ProgramDecoder {
             self.unit.previous = prefix.unit.previous;
         }
         let mut concealed_micros = 0;
-        let mut too_short = false;
         for frame in prefix.frames {
             let input = frame.input();
             let damaged = self.conceals_crc(&input);
             if damaged && let Some(h) = self.header_for(&input) {
-                let samples = h.samples() as u64;
-                if h.stream_type != StreamType::Dependent {
-                    too_short = false;
-                    if h.substream_id == self.config.programme.unwrap_or(0) {
-                        concealed_micros += samples * 1_000_000 / u64::from(h.sample_rate);
-                        if !self.begun {
-                            let bits = self.lead_bits + lead_bits(&input, h.sample_rate);
-                            let given = self.lead_given + samples;
-                            // behind one that was, the silence is in one place
-                            too_short = self.prefix_silence > 0 || given > bits / LEAD_BIT_RATE;
-                            if !too_short {
-                                (self.lead_bits, self.lead_given) = (bits, given);
-                            }
-                        }
-                    }
+                if h.stream_type != StreamType::Dependent
+                    && h.substream_id == self.config.programme.unwrap_or(0)
+                {
+                    concealed_micros += h.samples() as u64 * 1_000_000 / u64::from(h.sample_rate);
                 }
-                if too_short || concealed_micros >= PREFIX_MICROS * 2 {
+                if concealed_micros >= PREFIX_MICROS * 2 {
                     self.unbound_crc(&input)?;
                     continue;
                 }
@@ -1563,8 +1524,6 @@ impl ProgramDecoder {
             self.push_group(&effective)?;
             self.unit.record(&effective, true);
         } else {
-            self.begun |= input.header.stream_type != StreamType::Dependent
-                && input.header.substream_id == self.config.programme.unwrap_or(0);
             self.push_group(input)?;
             self.unit.record(input, false);
         }
@@ -1590,7 +1549,6 @@ impl ProgramDecoder {
             if raw.substream_id == wanted {
                 self.note_withheld(input);
                 self.prefix_silence += raw.samples() as u64;
-                self.lead_bits += lead_bits(input, raw.sample_rate);
                 self.prefix_crc_frames += 1;
             } else if self.config.programme.is_none() {
                 self.note_withheld(input);
@@ -1600,23 +1558,6 @@ impl ProgramDecoder {
         self.unit.damaged = true;
         self.unit.crc_failed = true;
         Ok(())
-    }
-
-    /// The silence of the unresolved frames so far, as long as it may be.
-    fn take_lead(&mut self) -> u64 {
-        let asked = std::mem::take(&mut self.prefix_silence);
-        let room = (self.lead_bits / LEAD_BIT_RATE).saturating_sub(self.lead_given);
-        let given = asked.min(room);
-        self.lead_given += given;
-        if given < asked {
-            let dropped = asked - given;
-            self.stats.leading_silence_dropped += dropped;
-            self.stats.note(format!(
-                "group {}: the damaged syncframes before it say {asked} samples, and their bytes are too few for {dropped} of them",
-                self.next_group
-            ));
-        }
-        given
     }
 
     /// The trusted identity of this frame, if its access unit is known.
@@ -1774,18 +1715,13 @@ impl ProgramDecoder {
         let slot = self.slot_for(key);
         if !dependent {
             self.close_open_group()?;
-            let leading_silence = if self.prefix_silence > 0 {
-                self.take_lead()
-            } else {
-                0
-            };
             self.open = Some(GroupSlot {
                 index: self.next_group,
                 offset: input.offset,
                 unresolved_crc: false,
                 undecoded_dependents: 0,
                 undecoded_carrier_crc: None,
-                leading_silence,
+                leading_silence: std::mem::take(&mut self.prefix_silence),
                 leading_crc_frames: std::mem::take(&mut self.prefix_crc_frames),
                 members: Vec::new(),
                 core: Some(slot),
@@ -2467,7 +2403,7 @@ mod tests {
         assert!(ProgramStats::default().is_clean(), "an empty pass is clean");
 
         type Set = fn(&mut ProgramStats);
-        let makes_it_unclean: [(&str, Set); 10] = [
+        let makes_it_unclean: [(&str, Set); 9] = [
             ("orphan_dependents", |s| s.orphan_dependents = 1),
             ("layout_changes", |s| s.layout_changes = 1),
             ("misaligned", |s| s.misaligned = 1),
@@ -2481,7 +2417,6 @@ mod tests {
             ("duplicate_substream_frames", |s| {
                 s.duplicate_substream_frames = 1
             }),
-            ("leading_silence_dropped", |s| s.leading_silence_dropped = 1),
         ];
         for (name, set) in makes_it_unclean {
             let mut stats = ProgramStats::default();
