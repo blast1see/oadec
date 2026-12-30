@@ -150,6 +150,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "master_damf"
+path = "fuzz_targets/master_damf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "master_adm"
+path = "fuzz_targets/master_adm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mkv_demux"
 path = "fuzz_targets/mkv_demux.rs"
 test = false

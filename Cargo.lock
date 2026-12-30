@@ -429,6 +429,7 @@ dependencies = [
  "oadec-engine",
  "oadec-joc",
  "oadec-mkv",
+ "oadec-spatial",
  "oadec-synth",
  "oadec-truehd",
 ]

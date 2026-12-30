@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "oadec master-check --json",
+  "description": "Fields, rules and names of unknowable things can be added: a reader passes over those it does not know. A file that is not checked has the document of a failed run instead, which exit-codes.md describes.",
+  "type": "object",
+  "required": ["file", "format", "master", "errors", "warnings", "rules", "findings", "unknowable", "verdict", "exit_code"],
+  "properties": {
+    "file": {"type": "string"},
+    "format": {"enum": ["damf", "adm"]},
+    "master": {
+      "description": "What the file holds",
+      "type": "object",
+      "required": ["sample_rate", "channels", "samples", "bed", "objects", "events", "fps", "rounded_ends"],
+      "properties": {
+        "sample_rate": {"description": "That of the audio, or of the metadata of a set without its audio", "type": ["integer", "null"], "minimum": 0},
+        "channels": {"description": "Audio columns", "type": ["integer", "null"], "minimum": 0},
+        "samples": {"description": "Samples of a column", "type": ["integer", "null"], "minimum": 0},
+        "bed": {"description": "The bed channels by the names the file has: in the order of the header, or of the audio columns of an ADM file", "type": "array", "items": {"type": "string"}},
+        "objects": {"type": "integer", "minimum": 0},
+        "events": {"description": "Events of a DAMF set, blocks of the objects of an ADM file", "type": "integer", "minimum": 0},
+        "fps": {"description": "The frame rate the header of a DAMF set says", "type": ["string", "null"]},
+        "rounded_ends": {"description": "ADM: ends of blocks that miss the next start by no more than 10 us, which is no fault", "type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "errors": {"description": "Findings of the class error, listed or not", "type": "integer", "minimum": 0},
+    "warnings": {"type": "integer", "minimum": 0},
+    "rules": {
+      "description": "Every rule with a finding, and how many it has",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rule", "class", "count"],
+        "properties": {
+          "rule": {"$ref": "#/$defs/rule"},
+          "class": {"$ref": "#/$defs/class"},
+          "count": {"type": "integer", "minimum": 1}
+        },
+        "additionalProperties": false
+      }
+    },
+    "findings": {
+      "description": "The first 20 findings of each rule, errors first",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["rule", "class", "part", "line", "element", "sample", "message"],
+        "properties": {
+          "rule": {"$ref": "#/$defs/rule"},
+          "class": {"$ref": "#/$defs/class"},
+          "part": {"description": "The file of a DAMF set, or the chunk of an ADM file", "enum": ["atmos", "metadata", "audio", "axml", "chna", "wave"]},
+          "line": {"description": "The line in it, from 1", "type": ["integer", "null"], "minimum": 1},
+          "element": {"description": "The DAMF or ADM id", "type": ["string", "null"]},
+          "sample": {"type": ["integer", "null"], "minimum": 0},
+          "message": {"type": "string"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "unknowable": {
+      "description": "What a check of a master alone cannot find, in every report",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "what"],
+        "properties": {
+          "id": {"type": "string"},
+          "what": {"type": "string"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "verdict": {"enum": ["clean", "non-conformant"]},
+    "exit_code": {"enum": [0, 7]}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "class": {"enum": ["error", "warning"]},
+    "rule": {
+      "enum": [
+        "file.syntax", "file.value", "id.duplicate", "column.missing", "column.extra",
+        "object.no_position", "event.conflict", "event.beyond_end", "event.unknown_id",
+        "rate.mismatch", "audio.format", "audio.size", "bed.order", "adm.chain", "adm.overlap",
+        "bed.not_712", "adm.gap", "adm.unreached", "column.unused", "adm.bed_order",
+        "event.order", "object.late_start", "object.inactive_sound", "fps.unlisted",
+        "audio.absent", "audio.little_endian", "audio.profile", "column.shared"
+      ]
+    }
+  }
+}
