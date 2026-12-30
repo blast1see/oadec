@@ -4,7 +4,7 @@
 
 use std::io::Read;
 
-use crate::boxes::{Fields, Kind, child, uint};
+use crate::boxes::{Fields, Kind, child, long, uint};
 use crate::error::{Error, Fault};
 use crate::fragments::Defaults;
 use crate::input::{Header, Inner, Input};
@@ -51,8 +51,7 @@ impl<R: Read> Reader<'_, R> {
             .checked_sub(size)
             .ok_or(Error::damaged(of.at, Fault::MetadataTooLarge))?;
         let mut data = Vec::new();
-        self.input
-            .pieces(size, |piece| data.extend_from_slice(piece))?;
+        self.input.collect(size, &mut data)?;
         Ok(data)
     }
 
@@ -60,6 +59,10 @@ impl<R: Read> Reader<'_, R> {
         self.load(of, u64::MAX)
     }
 }
+
+/// The most that is read of `mvhd`, `tkhd` and `mdhd`: no field that is used
+/// is behind it.
+const HEAD: u64 = 40;
 
 /// Keeps `value` where there is none yet; otherwise the box is there twice.
 fn keep<T>(slot: &mut Option<T>, value: T, again: &mut bool) {
@@ -87,7 +90,7 @@ pub(crate) fn movie<R: Read>(input: &mut Input<R>, header: &Header) -> Result<Mo
     while let Some(of) = reader.next(&moov)? {
         match &of.kind {
             b"mvhd" => {
-                let ticks = clock(&reader.whole(&of)?, &of)?.0;
+                let ticks = clock(&reader.load(&of, HEAD)?, &of)?.0;
                 if ticks == 0 {
                     return Err(Error::damaged(of.at, Fault::Timescale));
                 }
@@ -129,7 +132,7 @@ pub(crate) fn movie<R: Read>(input: &mut Input<R>, header: &Header) -> Result<Mo
 /// duration.
 fn clock<'a>(data: &'a [u8], of: &Inner) -> Result<(u32, Fields<'a>), Error> {
     let mut fields = Fields { data, at: of.at };
-    let long = fields.full()?.0 == 1;
+    let long = long(fields.full()?.0, of.at)?;
     fields.time(long)?;
     fields.time(long)?;
     let timescale = fields.u32()?;
@@ -178,7 +181,8 @@ struct Draft {
     name: Option<String>,
     /// The timescale, and the language.
     clock: Option<(u32, String)>,
-    language: Option<String>,
+    /// What `elng` says, which may be nothing.
+    language: Option<Option<String>>,
     lists: Option<()>,
     edits: Option<Edits>,
     information: Option<()>,
@@ -191,6 +195,8 @@ struct Draft {
     offsets: Option<Table>,
     chunks: Option<Table>,
     times: Option<Table>,
+    /// What is wrong with a table that came before the kind of the track.
+    fault: Option<Error>,
 }
 
 /// What an `stsd` says.
@@ -221,14 +227,15 @@ fn track<R: Read>(
     while let Some(of) = reader.next(trak)? {
         match &of.kind {
             b"tkhd" => {
-                let data = reader.whole(&of)?;
+                let data = reader.load(&of, HEAD)?;
                 let mut fields = Fields {
                     data: &data,
                     at: of.at,
                 };
                 let (version, flags) = fields.full()?;
-                fields.time(version == 1)?;
-                fields.time(version == 1)?;
+                let long = long(version, of.at)?;
+                fields.time(long)?;
+                fields.time(long)?;
                 let head = (fields.u32()?, flags & 1 != 0);
                 keep(&mut draft.head, head, &mut draft.again);
             }
@@ -259,7 +266,7 @@ fn track<R: Read>(
 /// `elst` (8.6.6).
 fn edits<R: Read>(reader: &mut Reader<'_, R>, of: &Inner) -> Result<Edits, Error> {
     let head: [u8; 8] = reader.input.fields(of)?;
-    let long = head[0] == 1;
+    let long = long(head[0], of.at)?;
     let count = uint(&head[4..]) as u32;
     let size = if long { 20 } else { 12 };
     if u64::from(count) * size != of.end - reader.input.offset() {
@@ -294,7 +301,7 @@ fn media<R: Read>(
     while let Some(of) = reader.next(mdia)? {
         match &of.kind {
             b"mdhd" => {
-                let data = reader.whole(&of)?;
+                let data = reader.load(&of, HEAD)?;
                 let (timescale, mut fields) = clock(&data, &of)?;
                 let clock = (timescale, language(fields.u16()?));
                 keep(&mut draft.clock, clock, &mut draft.again);
@@ -313,17 +320,19 @@ fn media<R: Read>(
                     other => TrackKind::Other(std::array::from_fn(|i| other[i])),
                 };
                 fields.take(12)?;
+                if draft.kind.is_none() {
+                    draft.name = name(fields.data);
+                }
                 keep(&mut draft.kind, kind, &mut draft.again);
-                draft.name = name(fields.data);
             }
             b"elng" => {
-                let data = reader.load(&of, 4 + limits::NAME as u64)?;
+                let data = reader.load(&of, 4 + limits::LANGUAGE as u64)?;
                 let mut fields = Fields {
                     data: &data,
                     at: of.at,
                 };
                 fields.full()?;
-                let language = name(fields.data).unwrap_or_default();
+                let language = text(fields.data, limits::LANGUAGE);
                 keep(&mut draft.language, language, &mut draft.again);
             }
             b"minf" => {
@@ -347,15 +356,24 @@ fn language(code: u16) -> String {
     }
 }
 
-/// A string that ends at a zero byte, or one of the older kind that begins
-/// with its length.
+/// The name of a track: a string that ends at a zero byte, or one of the
+/// older kind that begins with its length and has no zero.
 fn name(data: &[u8]) -> Option<String> {
     let data = match data.split_first() {
-        Some((&len, rest)) if usize::from(len) == rest.len() => rest,
+        Some((&len, rest)) if usize::from(len) == rest.len() && !rest.contains(&0) => rest,
         _ => data,
     };
+    text(data, limits::NAME)
+}
+
+/// A string that ends at a zero byte, or with `data`; `None` for an empty
+/// one. What is no text in it becomes longer, and `most` bytes are kept.
+fn text(data: &[u8], most: usize) -> Option<String> {
     let text = data.split(|&b| b == 0).next().unwrap_or_default();
-    (!text.is_empty()).then(|| String::from_utf8_lossy(text).into_owned())
+    let mut text = String::from_utf8_lossy(text).into_owned();
+    text.truncate(text.floor_char_boundary(most));
+    text.shrink_to_fit();
+    (!text.is_empty()).then_some(text)
 }
 
 /// `minf` (8.4.4).
@@ -418,53 +436,66 @@ fn samples<R: Read>(
 ) -> Result<(), Error> {
     while let Some(of) = reader.next(stbl)? {
         let read = draft.may_be_read();
-        match &of.kind {
-            b"stsd" => {
-                let data = reader.whole(&of)?;
-                let entries = entries(&data, &of, read)?;
-                keep(&mut draft.entries, entries, &mut draft.again);
-            }
-            b"stsz" if read => {
-                let head: [u8; 12] = reader.input.fields(&of)?;
-                let size = uint(&head[4..8]) as u32;
-                let count = uint(&head[8..]) as u32;
-                let each = if size == 0 { (count, 32) } else { (0, 32) };
-                let table = table(reader, &of, each)?;
-                let sizes = if size == 0 {
-                    Sizes::Each(table)
-                } else {
-                    Sizes::One { size, count }
-                };
-                keep(&mut draft.sizes, sizes, &mut draft.again);
-            }
-            b"stz2" if read => {
-                let head: [u8; 12] = reader.input.fields(&of)?;
-                let bits = u32::from(head[7]);
-                if !matches!(bits, 4 | 8 | 16) {
-                    return Err(Error::damaged(of.at, Fault::SampleTables));
+        if &of.kind == b"stsd" {
+            let data = reader.whole(&of)?;
+            let entries = entries(&data, &of, read)?;
+            keep(&mut draft.entries, entries, &mut draft.again);
+        } else if read {
+            match table(reader, &of, draft) {
+                // whether it matters is known with the kind of the track
+                Err(error @ Error::Damaged { .. }) if draft.kind.is_none() => {
+                    draft.fault.get_or_insert(error);
                 }
-                let table = table(reader, &of, (uint(&head[8..]) as u32, bits))?;
-                keep(&mut draft.sizes, Sizes::Each(table), &mut draft.again);
+                done => done?,
             }
-            b"stco" | b"co64" | b"stsc" | b"stts" if read => {
-                let head: [u8; 8] = reader.input.fields(&of)?;
-                let (slot, bits) = match &of.kind {
-                    b"stco" => (&mut draft.offsets, 32),
-                    b"co64" => (&mut draft.offsets, 64),
-                    b"stsc" => (&mut draft.chunks, 96),
-                    _ => (&mut draft.times, 64),
-                };
-                let table = table(reader, &of, (uint(&head[4..]) as u32, bits))?;
-                keep(slot, table, &mut draft.again);
-            }
-            _ => {}
         }
         reader.pass(&of)?;
     }
     Ok(())
 }
 
-fn table<R: Read>(
+/// A table of the samples, if `of` is one.
+fn table<R: Read>(reader: &mut Reader<'_, R>, of: &Inner, draft: &mut Draft) -> Result<(), Error> {
+    match &of.kind {
+        b"stsz" => {
+            let head: [u8; 12] = reader.input.fields(of)?;
+            let size = uint(&head[4..8]) as u32;
+            let count = uint(&head[8..]) as u32;
+            let each = if size == 0 { (count, 32) } else { (0, 32) };
+            let table = held(reader, of, each)?;
+            let sizes = if size == 0 {
+                Sizes::Each(table)
+            } else {
+                Sizes::One { size, count }
+            };
+            keep(&mut draft.sizes, sizes, &mut draft.again);
+        }
+        b"stz2" => {
+            let head: [u8; 12] = reader.input.fields(of)?;
+            let bits = u32::from(head[7]);
+            if !matches!(bits, 4 | 8 | 16) {
+                return Err(Error::damaged(of.at, Fault::SampleTables));
+            }
+            let table = held(reader, of, (uint(&head[8..]) as u32, bits))?;
+            keep(&mut draft.sizes, Sizes::Each(table), &mut draft.again);
+        }
+        b"stco" | b"co64" | b"stsc" | b"stts" => {
+            let head: [u8; 8] = reader.input.fields(of)?;
+            let (slot, bits) = match &of.kind {
+                b"stco" => (&mut draft.offsets, 32),
+                b"co64" => (&mut draft.offsets, 64),
+                b"stsc" => (&mut draft.chunks, 96),
+                _ => (&mut draft.times, 64),
+            };
+            let table = held(reader, of, (uint(&head[4..]) as u32, bits))?;
+            keep(slot, table, &mut draft.again);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn held<R: Read>(
     reader: &mut Reader<'_, R>,
     of: &Inner,
     entries: (u32, u32),
@@ -532,6 +563,7 @@ fn entries(data: &[u8], stsd: &Inner, read: bool) -> Result<Entries, Error> {
     }
     let known = of.first.and_then(Codec::of);
     broken |= found != of.count || found == 0;
+    broken |= next != data.len();
     of.refused = if encrypted {
         Some(Unsupported::Encrypted)
     } else if known.is_none() && of.first.is_some() {
@@ -551,6 +583,11 @@ fn finish(draft: Draft, trak: &Inner) -> Result<(Track, Option<Tables>), Error> 
         return Err(Error::damaged(trak.at, Fault::TrackId));
     }
     let kind = draft.kind.unwrap_or(TrackKind::Other([0; 4]));
+    if let Some(error) = draft.fault
+        && kind == TrackKind::Audio
+    {
+        return Err(error);
+    }
     let entries = draft.entries.unwrap_or_default();
     let codec = entries.first.and_then(Codec::of);
     let (timescale, language) = draft.clock.unwrap_or((0, "und".into()));
@@ -592,7 +629,7 @@ fn finish(draft: Draft, trak: &Inner) -> Result<(Track, Option<Tables>), Error> 
     let track = Track {
         id,
         kind,
-        language: draft.language.unwrap_or(language),
+        language: draft.language.flatten().unwrap_or(language),
         name: draft.name,
         codec_id: entries
             .first
@@ -605,5 +642,6 @@ fn finish(draft: Draft, trak: &Inner) -> Result<(Track, Option<Tables>), Error> 
         unsupported,
         entries: entries.count,
     };
-    Ok((track, tables.filter(|_| unsupported.is_none())))
+    let tables = tables.filter(|_| unsupported.is_none());
+    Ok((track, tables.map(Tables::whole_or_none)))
 }

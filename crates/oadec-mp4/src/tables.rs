@@ -1,4 +1,4 @@
-//! The samples a `moov` lists (ISO/IEC 14496-12, 8.6.1.2 and 8.7): where
+//! The samples a `moov` lists (ISO/IEC 14496-12, 8.6.1 and 8.7): where
 //! each of them is, how large and when, out of five tables that are read a
 //! page at a time.
 
@@ -69,7 +69,8 @@ impl Table {
                     let page = match pages.last_mut() {
                         Some(page) if page.len() < limits::PAGE => page,
                         _ => {
-                            let long = bytes.min(limits::PAGE as u64) as usize;
+                            let left = bytes - (pages.len() * limits::PAGE) as u64;
+                            let long = left.min(limits::PAGE as u64) as usize;
                             pages.push(Vec::with_capacity(long));
                             continue;
                         }
@@ -224,6 +225,22 @@ impl Tables {
         self.all().map(Table::held).sum()
     }
 
+    /// The tables without what is held of them where that is not all: they
+    /// cannot be read, and what they hold is room for others.
+    pub fn whole_or_none(mut self) -> Self {
+        if self.passed() {
+            let sizes = match &mut self.sizes {
+                Sizes::Each(table) => Some(table),
+                Sizes::One { .. } => None,
+            };
+            [&mut self.offsets, &mut self.chunks, &mut self.times]
+                .into_iter()
+                .chain(sizes)
+                .for_each(|table| table.place = Place::Passed);
+        }
+        self
+    }
+
     /// Whether one of them was too large to be held.
     pub fn passed(&self) -> bool {
         self.all().any(|table| matches!(table.place, Place::Passed))
@@ -366,6 +383,8 @@ impl MovieSamples {
             self.time = self
                 .time
                 .and_then(|time| time.checked_add(u64::from(self.duration)));
+        } else {
+            self.time = None;
         }
         let place = self.place;
         // beyond the end of any input, which is found where it is looked for

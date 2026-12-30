@@ -330,6 +330,79 @@ fn a_box_that_is_there_twice_refuses_its_track_or_the_file() {
     }
 }
 
+/// Which fields a box of another version has is not known.
+#[test]
+fn a_version_that_is_not_known_is_refused() {
+    let of = |kind: &[u8; 4], version: u8| {
+        let mut trak = trak();
+        trak.edts = bx(b"edts", &full(b"elst", 0, 0, &words(&[0])));
+        let mut file = first(&[trak], &[], &media());
+        let at = file.windows(4).position(|of| of == kind).unwrap();
+        file[at + 4] = version;
+        file
+    };
+    for kind in [b"mvhd", b"tkhd", b"mdhd", b"elst"] {
+        for version in [2, 255] {
+            assert_eq!(fault_of(&of(kind, version)), Fault::Version, "{kind:?}");
+        }
+    }
+}
+
+/// What stands in an `stsd` behind the entries it says it has.
+#[test]
+fn what_follows_the_sample_entries_refuses_the_track() {
+    let entry = bx(b"mlpa", &sound(0, 1, &[]));
+    for behind in [sized(b"enca", 900, &[0; 20]), vec![1], entry.clone()] {
+        let data = [words(&[1]), entry.clone(), behind].concat();
+        let file = with(|t| t.stsd = full(b"stsd", 0, 0, &data));
+        assert_eq!(unsupported(&file), Unsupported::SampleEntry);
+    }
+}
+
+/// What kind of track it is may be said behind its tables.
+#[test]
+fn the_tables_of_a_track_that_is_no_audio_are_no_matter_in_any_order() {
+    let long = [&words(&[0, 9])[..], &[0; 4]].concat();
+    let bad: [fn(&mut Trak, &[u8]); 4] = [
+        |t, long| t.sizes = full(b"stsz", 0, 0, long),
+        |t, _| t.sizes = full(b"stz2", 0, 0, &words(&[5, 0])),
+        |t, _| t.stsc = bx(b"stsc", &[0; 5]),
+        |t, _| t.stts = table(b"stts", 2, &[1, 1]),
+    ];
+    for (i, change) in bad.iter().enumerate() {
+        for behind in [false, true] {
+            let of = |id, codec| {
+                let mut trak = Trak::new(id, codec, &[8; 4], 1);
+                change(&mut trak, &long);
+                if behind {
+                    trak.in_mdia = std::mem::take(&mut trak.hdlr);
+                }
+                trak
+            };
+            let ours = other_id(trak(), 2);
+            let file = first(&[of(1, b"avc1"), ours.clone()], &[], &media());
+            assert_eq!(read(&file, 2).bytes, media(), "{i} {behind}");
+            // of audio they refuse the file as ever
+            let why = fault_of(&first(&[of(1, b"mlpa"), ours], &[], &media()));
+            let expected = [
+                Fault::Count,
+                Fault::SampleTables,
+                Fault::Short,
+                Fault::Count,
+            ];
+            assert_eq!(why, expected[i], "{i} {behind}");
+        }
+    }
+    // and a track that is sound is read whichever way round
+    let file = with(|t| t.in_mdia = std::mem::take(&mut t.hdlr));
+    assert_eq!(read(&file, 1).bytes, media());
+}
+
+fn other_id(mut trak: Trak, id: u32) -> Trak {
+    trak.tkhd = tkhd(id);
+    trak
+}
+
 #[test]
 fn a_track_without_its_tables_is_not_read() {
     let without: [fn(&mut Trak); 3] = [
@@ -445,7 +518,7 @@ fn a_fragment_that_breaks_the_format_gives_nothing() {
     let of = sizes(&units());
     let run = |base| trun(&of, Some(0), base);
     type Traf<'a> = Box<dyn Fn(i64) -> Vec<u8> + 'a>;
-    let bad: [(Traf<'_>, Fault); 10] = [
+    let bad: [(Traf<'_>, Fault); 13] = [
         (Box::new(run), Fault::Short),
         (
             Box::new(|b| [tfhd(1, 0x1_0000, &[]), run(b)].concat()),
@@ -462,6 +535,24 @@ fn a_fragment_that_breaks_the_format_gives_nothing() {
         (
             Box::new(|b| [tfhd(1, 0x10, &[]), run(b)].concat()),
             Fault::Short,
+        ),
+        (
+            // flags of the samples, which are not used and are not there
+            Box::new(|b| [tfhd(1, 0x20, &[]), run(b)].concat()),
+            Fault::Short,
+        ),
+        (
+            // flags of the first sample, and of each
+            Box::new(|b| {
+                let data = words(&[1, b as u32, 0, 40, 0]);
+                let run = full(b"trun", 0, SIZE | 0x405, &data);
+                [tfhd(1, FROM_MOOF, &[]), run].concat()
+            }),
+            Fault::Flags,
+        ),
+        (
+            Box::new(|b| [traf(b), full(b"tfdt", 2, 0, &[0; 8])].concat()),
+            Fault::Version,
         ),
         (
             Box::new(|b| [traf(b), full(b"senc", 0, 0, &[0; 4])].concat()),
@@ -519,13 +610,17 @@ fn a_track_that_is_not_said_to_have_fragments_has_none() {
 }
 
 /// What a fragment without a base of its own counts from is behind the
-/// samples of the one before, and those are of a track nothing is known of.
+/// samples of the one before, and how large those are nothing says.
 #[test]
 fn a_base_that_cannot_be_known_is_damage() {
     let of = sizes(&units());
     let trafs = |base: i64| {
         vec![
-            [tfhd(9, 0, &[]), trun(&[4], Some(0), base)].concat(),
+            [
+                tfhd(9, 0, &[]),
+                full(b"trun", 0, 1, &words(&[1, base as u32])),
+            ]
+            .concat(),
             [tfhd(1, 0, &[]), trun(&of, None, 0)].concat(),
         ]
     };
@@ -645,8 +740,10 @@ fn a_list_of_tracks_that_is_compressed_or_elsewhere_is_refused() {
         let file = [ftyp(), bx(b"moov", &bx(kind, &[0; 50]))].concat();
         assert_eq!(fault_of(&file), why);
     }
-    let file = [ftyp(), bx(b"!mov", &[0; 50])].concat();
-    assert_eq!(fault_of(&file), Fault::CompressedMovie);
+    for kind in [b"!mov", b"!mof"] {
+        let file = [ftyp(), bx(kind, &[0; 50])].concat();
+        assert_eq!(fault_of(&file), Fault::CompressedMovie);
+    }
     let file = [
         fragmented(|b| vec![traf(b)], &media()),
         bx(b"!mof", &[0; 50]),
@@ -713,6 +810,21 @@ fn there_are_only_so_many_entries() {
     }
 }
 
+/// What a byte that is no text becomes is longer than it.
+#[test]
+fn a_name_and_a_language_are_only_so_long_whatever_is_in_them() {
+    let file = with(|t| {
+        t.hdlr = hdlr(b"soun", &[0xff; 5000]);
+        t.in_mdia = full(b"elng", 0, 0, &[0xff; 5000]);
+    });
+    let demux = Demux::probe(&file[..]).unwrap();
+    let track = &demux.tracks()[0];
+    let name = track.name.as_deref().unwrap();
+    // three bytes each
+    assert_eq!(name, "\u{fffd}".repeat(limits::NAME / 3));
+    assert_eq!(track.language, "\u{fffd}".repeat(limits::LANGUAGE / 3));
+}
+
 // 9: time
 
 #[test]
@@ -773,6 +885,23 @@ fn times_change_nothing_about_the_sound() {
     let told = read(&first(&[trak], &[], &samples.concat()), 1);
     assert_eq!(told.timing.anomaly_count, 1000);
     assert_eq!(told.timing.anomalies.len(), limits::ANOMALIES);
+}
+
+/// Samples without a time leave none to go on from.
+#[test]
+fn a_time_that_was_lost_is_not_made_up() {
+    let of = sizes(&units());
+    for (times, missing) in [(&[][..], 7), (&[3, 40], 4), (&[4, 40], 0)] {
+        let mut trak = Trak::new(1, b"mlpa", &of[..4], 2);
+        trak.stts = table(b"stts", times.len() / 2, times);
+        let init = first(&[trak], &mvex(&[[1, 1, 40, 0]]), &units()[..4].concat());
+        let run = |base| vec![[tfhd(1, FROM_MOOF, &[]), trun(&of[4..], Some(0), base)].concat()];
+        let told = read(&[init, fragment(run, &units()[4..].concat())].concat(), 1);
+        assert_eq!((told.faults(), told.bytes), (vec![], media()));
+        assert_eq!(told.timing.anomaly_count, missing);
+        let known = (missing == 0).then_some(160);
+        assert_eq!(told.marks.last().unwrap().time, known);
+    }
 }
 
 // 10: inputs that are cut
@@ -845,6 +974,21 @@ fn a_file_that_is_cut_in_a_fragment_says_so() {
     }
     // between two fragments nothing says that there was another
     assert!(read(&init, 1).clean);
+}
+
+/// The place an input is cut at is where the reader stands, whether it read
+/// or seeked to it.
+#[test]
+fn a_cut_behind_the_sound_is_at_the_end_of_the_file() {
+    let sound = with(|_| ());
+    for len in [100, limits::BUFFER, 3 * limits::BUFFER] {
+        let file = [&sound[..], &sized(b"free", 1 << 20, &vec![0; len])].concat();
+        let told = read(&file, 1);
+        assert!(told.clean && told.bytes == media());
+        let end = file.len() as u64;
+        assert!(matches!(told.summary.tail, Some(Error::Cut { offset }) if offset == end));
+        assert_eq!(told.place, end);
+    }
 }
 
 #[test]
@@ -955,7 +1099,13 @@ fn metadata_is_only_so_large() {
         fault_of(&first(&[one, two], &[], &[])),
         Fault::MetadataTooLarge
     );
-    // what is not used may be of any size, and is not kept
+    // what is not used may be of any size, and is not kept, also behind the
+    // fields that are
+    let file = with(|t| {
+        let more = [words(&[0, 0, 48_000, 0, 0]), vec![0; 9 << 20]].concat();
+        t.mdhd = full(b"mdhd", 0, 0, &more);
+    });
+    assert_eq!(read(&file, 1).bytes, media());
     let file = with(|t| t.in_trak = bx(b"udta", &vec![0; 9 << 20]));
     assert_eq!(read(&file, 1).bytes, media());
 }

@@ -272,8 +272,7 @@ impl<R: Read> TrackReader<R> {
         }
         self.input.enter(header);
         let data = self.fragment.renew(header.at, header.data);
-        self.input
-            .pieces(size, |piece| data.extend_from_slice(piece))?;
+        self.input.collect(size, data)?;
         self.summary.fragments += u64::from(self.fragment.check(&self.of)?);
         Ok(())
     }

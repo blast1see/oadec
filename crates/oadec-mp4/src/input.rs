@@ -310,6 +310,25 @@ impl<R: Read> Input<R> {
         Ok(())
     }
 
+    /// The next `size` bytes into `data`, which is empty. It grows as they
+    /// arrive, and to no more than `size`: twice as large each time, and to
+    /// all of it once [`limits::AHEAD`] are there, so that little is held
+    /// twice while it moves.
+    pub fn collect(&mut self, size: u64, data: &mut Vec<u8>) -> Result<(), Error> {
+        self.pieces(size, |piece| {
+            let need = data.len() + piece.len();
+            if data.capacity() < need {
+                let room = if need < limits::AHEAD {
+                    size.min(2 * need as u64) as usize
+                } else {
+                    size as usize
+                };
+                data.reserve_exact(room - data.len());
+            }
+            data.extend_from_slice(piece);
+        })
+    }
+
     /// Goes forward to `target`, over the bytes before it.
     pub fn skip_to(&mut self, target: u64) -> Result<(), Error> {
         loop {
@@ -325,7 +344,10 @@ impl<R: Read> Input<R> {
                 && let Some(seeker) = &self.seeker
             {
                 if target > seeker.len {
-                    return Err(Error::Cut { offset: seeker.len });
+                    // a file may have grown since it was opened
+                    let offset = seeker.len.max(self.offset);
+                    self.jump(offset);
+                    return Err(Error::Cut { offset });
                 }
                 self.jump(target);
                 return Ok(());
@@ -345,5 +367,32 @@ impl<R: Read> Input<R> {
         self.start = 0;
         self.end = 0;
         self.offset = target;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// However the bytes of a box arrive, and however many it says there are.
+    #[test]
+    fn memory_for_a_box_is_set_aside_as_it_arrives() {
+        let size = limits::FRAGMENT as usize - 5;
+        let bytes = vec![7; size];
+        for (there, most) in [
+            (0, 0),
+            (1, 2),
+            (1000, 2000),
+            (limits::AHEAD - 1, 2 * limits::AHEAD),
+            (limits::AHEAD, size),
+            (size, size),
+        ] {
+            let mut data = Vec::new();
+            let mut input = Input::forward(&bytes[..there]);
+            let done = input.collect(size as u64, &mut data);
+            assert_eq!(done.is_ok(), there == size);
+            assert_eq!(data.len(), there);
+            assert!(data.capacity() <= most, "{there}: {}", data.capacity());
+        }
     }
 }

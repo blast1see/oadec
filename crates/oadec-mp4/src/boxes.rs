@@ -1,4 +1,4 @@
-//! Boxes (ISO/IEC 14496-12, 4.2), and the fields in them.
+//! Boxes (ISO/IEC 14496-12), and the fields in them.
 
 use crate::error::{Error, Fault};
 
@@ -148,6 +148,16 @@ impl<'a> Fields<'a> {
     pub fn full(&mut self) -> Result<(u8, u32), Error> {
         let word = self.u32()?;
         Ok(((word >> 24) as u8, word & 0xff_ffff))
+    }
+}
+
+/// Whether the times in the box at `at` have 64 bits, as in version 1, and not
+/// 32, as in version 0. What any other `version` has is not known.
+pub(crate) fn long(version: u8, at: u64) -> Result<bool, Error> {
+    match version {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(Error::damaged(at, Fault::Version)),
     }
 }
 

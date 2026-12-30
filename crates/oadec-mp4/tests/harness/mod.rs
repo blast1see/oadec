@@ -31,6 +31,8 @@ pub struct Told {
     pub summary: Summary,
     pub timing: Timing,
     pub marks: Vec<Mark>,
+    /// How far into the file the reader has come.
+    pub place: u64,
 }
 
 impl Told {
@@ -87,6 +89,7 @@ pub fn drain<R: Read>(reader: &mut TrackReader<R>, size: usize) -> Told {
         summary: reader.summary().clone(),
         timing: reader.timing().clone(),
         marks: reader.take_marks().collect(),
+        place: reader.input_offset(),
     }
 }
 

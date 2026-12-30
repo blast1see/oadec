@@ -9,11 +9,10 @@
 //! This is not a general MP4 library. It reads three codecs, plain files and
 //! fragmented ones, and never holds media data or, of a file that seeks, a
 //! sample table in memory. The input is not trusted: every size is checked
-//! against the box around it before it is used, no buffer is sized by a
-//! number the file states, nothing here recurses, and [`limits`] bounds the
-//! rest. The boxes are those of ISO/IEC 14496-12, the samples those of
-//! annex F of ETSI TS 102 366, and `docs/mp4.md` says what is done where a
-//! file breaks them.
+//! against the box around it before it is used, memory is taken as the bytes
+//! for it arrive, nothing here recurses, and [`limits`] bounds the rest. The
+//! boxes are those of ISO/IEC 14496-12, the samples those of annex F of ETSI
+//! TS 102 366, and `docs/mp4.md` says what is done where a file breaks them.
 //!
 //! ```no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -66,8 +65,10 @@ pub mod limits {
     pub const ENTRIES: usize = 64;
     /// One sample. It is passed on as it arrives and not collected.
     pub const SAMPLE: u32 = 16 << 20;
-    /// The bytes of a track's name.
+    /// The bytes of a track's name, as they are given.
     pub const NAME: usize = 4 << 10;
+    /// The bytes of the language of `elng`, a tag of BCP 47.
+    pub const LANGUAGE: usize = 256;
     /// Entries of an edit list that are kept; all are counted.
     pub const EDITS: usize = 64;
     /// Timestamp anomalies that are kept one by one; all are counted.
@@ -78,6 +79,9 @@ pub mod limits {
     pub const BUFFER: usize = 64 << 10;
     /// The part of a table of sizes or of offsets that is read at a time.
     pub const PAGE: usize = 64 << 10;
+    /// The bytes of a box that have to be there before memory is set aside
+    /// for all of it.
+    pub const AHEAD: usize = 512 << 10;
     /// The part of a table of runs that is read at a time.
     pub const SMALL_PAGE: usize = 16 << 10;
 }

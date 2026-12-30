@@ -1,6 +1,6 @@
 //! The samples a `moof` lists (ISO/IEC 14496-12, 8.8).
 
-use crate::boxes::{Child, Fields, child, uint};
+use crate::boxes::{Child, Fields, child, long, uint};
 use crate::error::{Error, Fault};
 use crate::tables::Sample;
 
@@ -37,6 +37,8 @@ struct Traf {
     /// It is of the track that is read.
     ours: bool,
     defaults: Defaults,
+    /// Its samples have a size where a run states none.
+    sized: bool,
     empty: bool,
     /// Where offsets count from, and where the run before ended; `None`
     /// where another track does not let it be known.
@@ -186,7 +188,8 @@ impl Fragment {
                 b"tfhd" => head.replace(child).is_some(),
                 b"tfdt" => {
                     let (version, _) = fields.full()?;
-                    starts.replace(fields.time(version == 1)?).is_some()
+                    let long = long(version, child.at)?;
+                    starts.replace(fields.time(long)?).is_some()
                 }
                 b"senc" => {
                     encrypted = true;
@@ -229,12 +232,13 @@ impl Fragment {
         if let Some(duration) = optional(0x8, false)? {
             defaults.duration = duration as u32;
         }
-        if let Some(size) = optional(0x10, false)? {
+        let size = optional(0x10, false)?;
+        if let Some(size) = size {
             defaults.size = size as u32;
         }
+        // the flags of its samples
+        optional(0x20, false)?;
         let base = match (stated, self.walk.before) {
-            // how large its samples are is not known, nor where they end
-            _ if known.is_none() => None,
             (Some(base), _) => Some(base),
             // default-base-is-moof, or the first of the fragment
             (None, _) if flags & 0x2_0000 != 0 => Some(self.at),
@@ -254,6 +258,7 @@ impl Fragment {
             end: traf.end(),
             ours,
             defaults,
+            sized: known.is_some() || size.is_some(),
             empty: flags & 0x1_0000 != 0,
             base,
             reached: base,
@@ -279,6 +284,10 @@ impl Fragment {
             traf.reached
         };
         if flags & 0x4 != 0 {
+            // of the first sample, where none has flags of its own (8.8.8)
+            if traf.ours && flags & 0x400 != 0 {
+                return Err(damaged(Fault::Flags));
+            }
             fields.u32()?;
         }
         let Fields { data, .. } = fields;
@@ -297,7 +306,10 @@ impl Fragment {
                 bytes += u64::from(size);
             }
         }
-        let end = place.and_then(|place| place.checked_add(bytes));
+        let known = traf.sized || flags & SIZE != 0 || count == 0;
+        let end = place
+            .filter(|_| known)
+            .and_then(|place| place.checked_add(bytes));
         traf.reached = end;
         if !traf.ours || count == 0 {
             return Ok(None);

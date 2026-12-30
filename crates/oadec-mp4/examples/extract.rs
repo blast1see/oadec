@@ -50,7 +50,10 @@ fn run<R: Read>(demux: Demux<R>, rest: &[String]) -> Result<ExitCode, Box<dyn Er
             Ok(n) => out.write_all(&buf[..n])?,
             Err(e) => {
                 errors += 1;
-                eprintln!("{e}");
+                // there may be one for every sample
+                if errors <= 8 {
+                    eprintln!("{e}");
+                }
                 if !matches!(Stop::of(&e), Some(Stop::Damaged { resumes: true, .. })) {
                     break;
                 }
@@ -58,6 +61,9 @@ fn run<R: Read>(demux: Demux<R>, rest: &[String]) -> Result<ExitCode, Box<dyn Er
         }
     }
     let took = started.elapsed().as_secs_f64();
+    if errors > 8 {
+        eprintln!("and {} more errors", errors - 8);
+    }
     eprintln!("{:?} in {took:.3} s", reader.summary());
     eprintln!("{:?}", reader.timing());
     let whole = errors == 0 && matches!(reader.ending(), Some(Ending::Clean));

@@ -66,6 +66,8 @@ pub enum Fault {
     PastParent,
     /// A box that ends before its fields do.
     Short,
+    /// A box of a version whose fields are not known.
+    Version,
     /// A table whose number of entries is not what its box holds.
     Count,
     /// A box twice that may be there once, outside of a track.
@@ -106,6 +108,8 @@ pub enum Fault {
     NotEmpty,
     /// A fragment of a sample entry the track does not have.
     SampleEntry,
+    /// A track run with flags that may not be there together.
+    Flags,
     /// A fragment that is encrypted.
     Encrypted,
     /// A sample whose size is not that of the frames in it.
@@ -120,6 +124,7 @@ impl fmt::Display for Fault {
             Self::Size => "a box size that is not valid",
             Self::PastParent => "a box that goes on past the box it is in",
             Self::Short => "a box that ends before its fields do",
+            Self::Version => "a box of a version that is not known",
             Self::Count => "a table whose number of entries is not what its box holds",
             Self::Repeated => "a box that may be there once and is there twice",
             Self::MetadataTooLarge => "more metadata than the 8 MiB that are read",
@@ -140,6 +145,7 @@ impl fmt::Display for Fault {
             Self::NoDefaults => "a fragment of a track that is not said to have any",
             Self::NotEmpty => "a fragment that says it is empty and has samples",
             Self::SampleEntry => "a fragment of a sample entry the track does not have",
+            Self::Flags => "a fragment with flags that may not be there together",
             Self::Encrypted => "a fragment that is encrypted",
             Self::SampleSize => "a sample whose size is not that of the frames in it",
             Self::NoMajorSync => "a TrueHD track that does not begin with a major sync",

@@ -116,7 +116,7 @@ impl<R: Read> Demux<R> {
                         media,
                     });
                 }
-                b"!mov" => return Err(Error::damaged(at, Fault::CompressedMovie)),
+                b"!mov" | b"!mof" => return Err(Error::damaged(at, Fault::CompressedMovie)),
                 b"moof" => return Err(none),
                 b"mdat" if !input.seekable() => return Err(Error::MovieAfterMedia),
                 b"mdat" => _ = media.get_or_insert(at),

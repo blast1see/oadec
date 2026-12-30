@@ -319,6 +319,39 @@ fn the_list_says_what_is_in_the_file() {
     assert!(matches!(demux.select(key), Err(Error::NoSuchTrack(k)) if k == key));
 }
 
+/// A name that begins with its length has no zero behind it, and one that
+/// ends at a zero may begin with any letter.
+#[test]
+fn a_name_keeps_its_first_letter() {
+    let long = "English (Dolby TrueHD 7.1 Atmos, Director's Cut - 48 kHz 24-bit Main)";
+    assert_eq!(usize::from(long.as_bytes()[0]), long.len());
+    let of = |change: &dyn Fn(&mut Trak)| {
+        let mut trak = Trak::new(1, b"mlpa", &[], 1);
+        change(&mut trak);
+        let file = first(&[trak], &[], &[]);
+        Demux::probe(&file[..]).unwrap().tracks()[0].clone()
+    };
+    let name = of(&|t| t.hdlr = hdlr(b"soun", &[long.as_bytes(), &[0]].concat())).name;
+    assert_eq!(name.as_deref(), Some(long));
+    let name = of(&|t| t.hdlr = hdlr(b"soun", &[&[69], long.as_bytes()].concat())).name;
+    assert_eq!(name.as_deref(), Some(long));
+    // of two the first, as with every other box of a track that is not read
+    let two = of(&|t| {
+        t.hdlr = hdlr(b"vide", b"one\0");
+        t.in_mdia = hdlr(b"soun", b"two\0");
+    });
+    assert_eq!(
+        (two.kind, two.name.as_deref()),
+        (TrackKind::Video, Some("one"))
+    );
+    // a language that is none leaves that of `mdhd`, and is always a string
+    // that ends at a zero
+    for (tag, language) in [(&b"\0"[..], "eng"), (b"", "eng"), (b"\x02tr", "\u{2}tr")] {
+        let track = of(&|t| t.in_mdia = full(b"elng", 0, 0, tag));
+        assert_eq!(track.language, language);
+    }
+}
+
 /// An edit of 64 bits, and more of them than are kept.
 #[test]
 fn a_long_edit_list_is_counted() {
@@ -490,7 +523,7 @@ fn defaults_are_those_of_the_nearest_box_that_has_them() {
     };
     // each names 128 as the size and 7 as the duration in another place
     type Traf = Box<dyn Fn(i64) -> Vec<Vec<u8>>>;
-    let cases: [([u32; 4], Traf); 4] = [
+    let cases: [([u32; 4], Traf); 5] = [
         (
             [1, 1, 7, 128],
             Box::new(move |base| vec![[tfhd(1, 0, &[]), run(base, 3, 0, &[])].concat()]),
@@ -518,9 +551,17 @@ fn defaults_are_those_of_the_nearest_box_that_has_them() {
         (
             [1, 1, 7, 2],
             Box::new(move |base| {
-                // and the flags of the first sample, of each, and an offset
-                let entries = [0, 128, 0, 1, 128, 0, 1, 128, 0, 1];
-                vec![[tfhd(1, 0, &[]), run(base, 3, 0xe04, &entries)].concat()]
+                // and the flags of each, and an offset
+                let entries = [128, 0, 1].repeat(3);
+                vec![[tfhd(1, 0, &[]), run(base, 3, 0xe00, &entries)].concat()]
+            }),
+        ),
+        (
+            [1, 1, 7, 2],
+            Box::new(move |base| {
+                // or those of the first sample, before the entries
+                let entries = [0, 128, 128, 128];
+                vec![[tfhd(1, 0, &[]), run(base, 3, 0x204, &entries)].concat()]
             }),
         ),
     ];
@@ -534,6 +575,44 @@ fn defaults_are_those_of_the_nearest_box_that_has_them() {
         assert_eq!(told.summary.fragments, 2);
         assert_eq!(told.timing.end, Some(42), "{trex:?}");
         assert_eq!(told.summary.unknown_boxes, 0);
+    }
+}
+
+/// A track that has no `trex` and says all of its fragment itself: where the
+/// one behind it begins is known.
+#[test]
+fn a_track_without_defaults_does_not_hide_the_one_behind_it() {
+    let samples = units();
+    let media = [vec![0xee; 500], samples.concat()].concat();
+    let tracks = [Trak::new(1, b"avc1", &[], 1), Trak::new(2, b"mlpa", &[], 1)];
+    let init = first(&tracks, &mvex(&[[2, 1, 40, 0]]), &[]);
+    let run = |base: i64| full(b"trun", 0, 1, &words(&[1, base as u32]));
+    let ours = [tfhd(2, 0, &[]), trun(&sizes(&samples), None, 0)].concat();
+    type Traf<'a> = &'a dyn Fn(i64) -> Vec<u8>;
+    let cases: [Traf; 5] = [
+        &|base| [tfhd(1, FROM_MOOF, &[]), trun(&[500], Some(0), base)].concat(),
+        &|base| {
+            let head = tfhd(1, 1, &(init.len() as u64).to_be_bytes());
+            [head, trun(&[500], Some(0), base)].concat()
+        },
+        &|base| [tfhd(1, 0x10, &words(&[500])), run(base)].concat(),
+        // flags that are damage in a fragment of the track that is read
+        &|base| {
+            let data = words(&[1, base as u32, 0, 500, 0]);
+            let run = full(b"trun", 0, SIZE | 0x405, &data);
+            [tfhd(1, 0, &[]), run].concat()
+        },
+        // a run of nothing, whose size would not be known
+        &|base| {
+            let none = full(b"trun", 0, 0, &words(&[0]));
+            [tfhd(1, 0, &[]), trun(&[500], Some(0), base), none].concat()
+        },
+    ];
+    for (i, video) in cases.iter().enumerate() {
+        let file = fragment(|base| vec![video(base), ours.clone()], &media);
+        let told = read(&[&init[..], &file].concat(), 2);
+        assert_eq!(told.faults(), [], "{i}");
+        assert!(told.bytes == samples.concat(), "{i}");
     }
 }
 
@@ -649,6 +728,29 @@ fn a_pipe_holds_only_so_much_of_the_tables() {
         let demux = Demux::probe_seekable(Cursor::new(&file)).unwrap();
         assert!(demux.select(track.key()).is_ok());
     }
+}
+
+/// A track of whose tables one is too large takes no room from the others.
+#[test]
+fn tables_that_are_not_all_held_take_no_room() {
+    let count = 10 << 18;
+    let sizes_of = |count: usize| stsz(&vec![8; count]);
+    let mut large = Trak::new(1, b"mlpa", &[], 1);
+    large.sizes = sizes_of(count);
+    large.offsets = vec![0; count];
+    let mut one = Trak::new(2, b"mlpa", &[], 1);
+    one.sizes = sizes_of(8 << 18);
+    let samples = units();
+    let ours = Trak::new(3, b"mlpa", &sizes(&samples), 2);
+    let file = first(&[large, one, ours], &[], &samples.concat());
+    let selected = |index: usize| {
+        let demux = Demux::probe(&file[..]).unwrap();
+        let key = demux.tracks()[index].key();
+        demux.select(key).map(|_| ()).unwrap_err()
+    };
+    assert!(matches!(selected(0), Error::TablesTooLarge { track: 1 }));
+    // held, and then found to contradict each other
+    assert_eq!(harness::fault(&selected(1)), Fault::SampleTables);
 }
 
 fn other_id(mut trak: Trak, id: u32) -> Trak {

@@ -17,7 +17,8 @@ pub(crate) fn length(codec: Codec, head: &[u8]) -> Option<u32> {
     if codec == Codec::TrueHd {
         // access_unit_length, in words of 16 bits
         let words = u16::from_be_bytes(*head.first_chunk()?) & 0xfff;
-        return Some(u32::from(words) * 2).filter(|&bytes| bytes > 0);
+        // the first two words of any are its length and its timing
+        return Some(u32::from(words) * 2).filter(|&bytes| bytes >= 4);
     }
     let mut head = *head.first_chunk::<6>()?;
     if head[..2] == [0x77, 0x0b] {
@@ -97,6 +98,9 @@ mod tests {
         assert_eq!(length(Codec::Eac3, &[0x0b, 0x76, 0, 0, 0, 0x40]), None);
         assert_eq!(length(Codec::Eac3, &eac3[..5]), None);
         assert_eq!(length(Codec::TrueHd, &[0xf1, 0x2c]), Some(0x12c * 2));
+        // the length and the timing alone are two words
+        assert_eq!(length(Codec::TrueHd, &[0xf0, 2]), Some(4));
+        assert_eq!(length(Codec::TrueHd, &[0xf0, 1]), None);
         assert_eq!(length(Codec::TrueHd, &[0xf0, 0]), None);
         assert!(major_sync(&[0, 0, 0, 0, 0xf8, 0x72, 0x6f, 0xbb]));
         assert!(!major_sync(&[0, 0, 0, 0, 0xf8, 0x72, 0x6f, 0xbc]));
