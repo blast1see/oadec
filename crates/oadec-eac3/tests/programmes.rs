@@ -1334,6 +1334,15 @@ fn r20_p8_the_beginning_of_a_programme_is_its_own() {
         assert_eq!(with_the_lead(&r), (40 * 128 + 3 * 1536, 40 * 128));
         assert_eq!(r.stats.leading_silence_dropped, 40 * 1408);
     }
+    // a frame whose checksum is right ends it, though it does not decode
+    for first in [undecodable(&scene[0]), scene[0].clone()] {
+        let mut frames = vec![shortest.clone(), first];
+        frames.extend(vec![shortest.clone(); 10]);
+        frames.extend_from_slice(&scene[1..3]);
+        let r = run(&frames, None);
+        assert_eq!(with_the_lead(&r).0, 128 + 13 * 1536);
+        assert_eq!(r.stats.leading_silence_dropped, 1408);
+    }
     let mut frames = vec![scene[0].clone()];
     frames.extend(vec![shortest; 10]);
     frames.extend_from_slice(&scene[1..3]);
@@ -1499,6 +1508,34 @@ fn r20_p8_damage_behind_a_sound_frame_keeps_its_time() {
     }
 }
 
+/// A short damaged core behind a sound one is concealed in its place, and a
+/// sound dependent frame behind it is heard; so it is at the beginning where
+/// there is room.
+#[test]
+fn r20_p8_a_sound_dependent_behind_a_short_core_is_kept() {
+    let tones = tones();
+    let bad = |bytes| vec![short(&tones[0][0], 0, bytes), tones[1][1].clone()];
+    for (first, at) in [(vec![tones[0].clone(), bad(8)], 1), (vec![bad(96)], 0)] {
+        let frames = flatten(&[first, tones[2..5].to_vec()].concat());
+        for config in [None, follow(None)] {
+            let r = run(&frames, config);
+            assert_eq!(r.groups.len(), at + 4);
+            assert!(r.groups.iter().all(|g| g.leading_silence == 0));
+            let g = &r.groups[at];
+            assert!(g.core().crc_concealed);
+            assert_eq!(g.layout.channels, SEVEN_ONE);
+            let dependent = &g.parts[1].decoded;
+            assert!(!dependent.crc_concealed);
+            assert!(
+                dependent
+                    .pcm
+                    .iter()
+                    .all(|ch| ch.iter().any(|v| v.abs() > 0.01))
+            );
+        }
+    }
+}
+
 /// The frame with `strmtyp` made independent, or the codes of its sampling
 /// frequency and block count set, and its checksum left failing.
 fn saying(frame: &[u8], strmtyp: u8, rates: u8) -> Vec<u8> {
@@ -1523,24 +1560,29 @@ fn r20_p8_the_beginning_goes_by_what_the_sound_frames_say() {
     let whole = short(&sound[0], 0, 256);
     let slow = saying(&whole, 0, 0b1110);
     assert_eq!(header(&slow).sample_rate, 16_000);
-    // one block each, and more than twice the lookahead with all six
+    // one block each: for twice the lookahead, 125 frames of the six blocks
+    // the sound ones have, they are concealed each in its place, and those
+    // behind that have the one block they say
     let one = saying(&whole, 0, 0b0000);
     assert_eq!(header(&one).samples(), 256);
-    for (count, frame) in [(70, slow), (200, one)] {
+    for (count, frame, lead) in [
+        (70, slow, 70 * 1536),
+        (125, one.clone(), 125 * 1536),
+        (200, one, 125 * 1536 + 75 * 256),
+    ] {
         let frames = [vec![frame; count], sound.to_vec()].concat();
         let r = run(&frames, None);
-        let lead = count as u64 * 1536;
         assert_eq!(with_the_lead(&r), (lead + 3 * 1536, lead), "{count}");
         assert!(r.stats.is_clean(), "{count}: {:?}", r.stats);
     }
-    // The first frame that is over twice the lookahead has its bytes counted
-    // once: here it is the longest, and behind frames that take all the room.
+    // with no room for that, all have the time the sound frames say, and the
+    // first behind twice the lookahead, here the longest, is counted once
     let of_one_block = |bytes| saying(&short(&sound[0], 0, bytes), 0, 0b0000);
-    let mut frames = vec![of_one_block(96); 125];
+    let mut frames = vec![of_one_block(80); 125];
     frames.push(of_one_block(1000));
     frames.extend(vec![of_one_block(32); 20]);
     frames.extend_from_slice(sound);
-    let (asked, room) = (146 * 1536, 16 * (125 * 96 + 1000 + 20 * 32));
+    let (asked, room) = (146 * 1536, 16 * (125 * 80 + 1000 + 20 * 32));
     let r = run(&frames, None);
     assert_eq!(with_the_lead(&r), (room + 3 * 1536, room));
     assert_eq!(r.stats.leading_silence_dropped, asked - room);

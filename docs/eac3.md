@@ -1098,16 +1098,20 @@ that follow layout changes. An entirely damaged stream can produce no audio.
 
 What a damaged header says of its duration cannot be checked: a syncframe of
 eight bytes can say 1536 samples, and a few kilobytes of them hours. The
-silence before the first sound frame of a programme is therefore at most 16
-samples for each byte of its damaged independent frames there, whatever the
-sampling frequency: 24 kbit/s at 48 kHz, 12 kbit/s at 24 kHz. Dependent frames
-and other programmes add neither time nor bytes to it. A stream of 32 kbit/s
-or more keeps its time, with frames of one, two, three or six blocks. What goes
-over the limit is left out, counted in the decode's findings (`samples of
-silence before the first sound frame left out, more than 16 for each byte
-there`; in an object output it is told as the first problem), and the run exits
-7. The limit ends with the first sound independent frame: a damaged frame
-behind it takes the time its header says.
+silence at the beginning of a programme is therefore at most 16 samples for
+each byte of its damaged independent frames there, whatever the sampling
+frequency: 24 kbit/s at 48 kHz, 12 kbit/s at 24 kHz. Dependent frames and other
+programmes add neither time nor bytes to it. A stream of 32 kbit/s or more
+keeps its time, with frames of one, two, three or six blocks. Where all the
+damaged frames of the beginning together keep to the limit, each is concealed
+as a damaged frame in the middle of the stream is. Where they do not, they are
+one silence as long as the limit, and what goes over it is left out, counted in
+the decode's findings (`samples of silence at the beginning left out, more than
+16 for each byte of its damaged syncframes`; in an object output it is told as
+the first problem), and the run exits 7. The beginning ends with the first
+independent frame of the programme whose checksum is right, whether that frame
+decodes or not. The silence behind it is not limited: a damaged frame there, or
+one that does not decode, takes the time its header says.
 
 If a 7.1 stream starts with healthy cores and more than two seconds of
 damaged dependents, a fixed-layout WAVE delivery stays at 5.1, while split
