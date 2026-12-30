@@ -1322,6 +1322,45 @@ fn r20_p7_a_substream_that_is_lost_inside_a_part_is_a_fault() {
     }
 }
 
+/// A part ends as well where the objects become others without channels alone
+/// between them, by their JOC layout or by their programme alone: a substream
+/// that leaves there is no fault.
+#[test]
+fn r20_p7_a_substream_can_leave_where_the_objects_become_others() {
+    let high = carrier::fixture(DEPENDENT);
+    let joc = carrier::first_payloads(&high, PAYLOAD_ID_JOC);
+    let oamd = metadata(10);
+    let programme = carrier::with_containers(&high, |g| {
+        let payloads = [
+            (PAYLOAD_ID_OAMD, &oamd[..]),
+            (PAYLOAD_ID_JOC, joc[g].as_ref()?),
+        ];
+        Some(carrier::emdf_container(&payloads))
+    });
+    for (what, first, then) in [
+        ("the JOC layout changed", high.clone(), stream(&[Back; 12])),
+        (
+            "the object programme changed",
+            three_substreams(true, 0..0),
+            programme.unwrap(),
+        ),
+    ] {
+        let bytes = [first, then].concat();
+        let (parts, _) = sets("become-others", &bytes, &split());
+        assert_eq!(parts.len(), 2, "{what}: {}", parts[0].said);
+        parts[0].says(what);
+        assert_eq!(
+            parts[0].verdict,
+            Verdict::Clean,
+            "{what}: {}",
+            parts[0].said
+        );
+        let (rules, _) = told(&bytes);
+        let stalls = rules.iter().any(|(r, _)| r == "program.stalled_substream");
+        assert!(stalls, "{what}: {rules:?}");
+    }
+}
+
 /// Which dependent substream a channel comes in is not what the programme is,
 /// in a part of other channels than the stream began with too.
 #[test]
