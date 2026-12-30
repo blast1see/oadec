@@ -82,7 +82,11 @@ taking its first bytes.
 A pipe is read forward, so a file whose `Tracks` comes after its clusters is
 refused there (exit 2) and has to be given by its name. A command that reads
 its file more than once opens it anew each time and looks for the track with
-the same number and UID; a file in which that has changed is an error.
+the same number and UID; a file in which that has changed is an error. A render
+of an E-AC-3 track that begins with channels alone is one of these commands; of
+a pipe it holds the track up to the first objects instead, 64 MiB of its own
+bytes at most, whatever the file has beside them
+([`joc.md`](joc.md#where-the-objects-end)).
 
 ### A file that is cut or damaged
 

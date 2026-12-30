@@ -551,7 +551,7 @@ carries no trim element. An initial bed target starts with its selected row.
 A playing bed moves from its current gains when the flag changes, using a
 gain ramp of at least 64 samples. This transition length is a renderer choice.
 `--no-bed-conform` is an object export option. `--start` and
-`--on-layout-change` are options of the channel decode. The render uses the
+`--on-layout-change` are not options of a render. The render uses the
 time-stamped OAMD flag directly.
 
 ### Other presentations of the same stream

@@ -764,13 +764,15 @@ ahead of the first that declares JOC are channels alone, and owe no container.
 | | The objects end | They begin again | The downmix configuration, the channels, the number of objects or the programme of the metadata change |
 |---|---|---|---|
 | `--format damf`, with `--metadata-only` too, and `adm` | ends, partial, exit 7 | -- | ends, partial, exit 7 |
+| the same with `--on-layout-change split` | the set ends, whole | the next set begins | the set ends, whole, and the next begins |
 | `--render` | goes on with the channels | goes on with the objects | ends, partial, exit 7 |
 | a decode to samples | the channels, as ever | the same | the same |
 | `verify` | `joc.program_change`, exit 7 | `joc.program_change`, exit 7 | `joc.program_change`, exit 7; where the programme of the metadata alone changes, `oamd.unusable`, exit 7 |
 
 A file of objects has one programme, and its columns have no place for
 channels, so it ends as it does at every change of layout
-([`output.md`](output.md#when-output-files-open)). No sample is written to a
+([`output.md`](output.md#when-output-files-open)), or, under
+`--on-layout-change split`, goes on in another. No sample is written to a
 column that is not its own.
 
 A render has loudspeakers. In a part without objects each channel plays at the
@@ -818,6 +820,7 @@ refused it up to 0.22.0) has the outputs of one whose objects begin again:
 |---|---|
 | `--render` | play, each at its own loudspeaker and from the first sample on; exit 0 where nothing else is wrong |
 | `--format damf`, with `--metadata-only` too, and `adm` | are not written: their time is silent, the objects follow at their place in the stream, and the run says so and exits 7 |
+| the same with `--on-layout-change split` | are in no set: the first begins with the objects, and says where that is; exit 0 where nothing else is wrong ([`streaming.md`](streaming.md#the-parts-of-an-e-ac-3-programme)) |
 | a decode to samples | the channels, as ever |
 | `verify` | `joc.program_change`, exit 7 |
 
@@ -840,7 +843,8 @@ first objects, for a render and for a set alike; one that begins with objects is
 read once. Of a stream read as it arrives, a render holds at most 64 MiB for it,
 14 minutes at 640 kbit/s, and lets go of them as it plays them; one with more
 channels ahead than that is refused (exit 2), and the same stream given by its
-name is not. A set of a stream read as it arrives is not held up: nothing is
+name is not. Of a track of a Matroska file it is the bytes of the track that
+count, not those of the file. A set of a stream read as it arrives is not held up: nothing is
 read ahead of it and nothing held.
 
 A file can change between the two readings. A render ends before first objects

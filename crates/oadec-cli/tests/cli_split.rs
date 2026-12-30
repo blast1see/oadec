@@ -655,9 +655,9 @@ fn r19_p2_the_loss_reports_of_the_parts_take_their_names_once_all_are_on_the_dis
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Split of an object output is for a TrueHD stream: the object output of
-/// an E-AC-3 programme and a render refuse it, and an object output still
-/// refuses stop and fixed.
+/// A render refuses split, and so does an object output with the tap of the
+/// JOC decode, which is of one output; an object output refuses stop and
+/// fixed.
 #[test]
 fn object_split_is_refused_where_it_has_no_sets_to_write() {
     let dir = temp("damf-refused");
@@ -665,8 +665,20 @@ fn object_split_is_refused_where_it_has_no_sets_to_write() {
     for (stream, args, words) in [
         (
             "authored-scene.ec3",
-            vec!["--format", "damf", "--on-layout-change", "split"],
-            "the object output of an E-AC-3 programme takes no --on-layout-change",
+            vec![
+                "--format",
+                "damf",
+                "--on-layout-change",
+                "split",
+                "--joc-tap",
+                "tap",
+            ],
+            "--joc-tap reads the objects of one output",
+        ),
+        (
+            "authored-scene.ec3",
+            vec!["--render", "2.0", "--on-layout-change", "split"],
+            "--on-layout-change and --start are of a decode of channels",
         ),
         (
             "authored-scene.mlp",

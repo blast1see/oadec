@@ -868,10 +868,11 @@ pub struct Options {
     /// Render the programme to a loudspeaker layout instead of writing it
     /// (`--render`); `None`, the default, writes the object output.
     pub render: Option<crate::render::RenderTo>,
-    /// TrueHD: follow a change of the configuration, or of the channels of
-    /// the presentation, and write what comes after it to a set of its own
-    /// (`--on-layout-change split`, round 11; `Sets`). `false`, the
-    /// default, ends the output at the change. A render refuses it.
+    /// Follow a change and write what comes after it to a set of its own
+    /// (`--on-layout-change split`; `Sets`): of TrueHD, a change of the
+    /// configuration or of the channels of the presentation; of E-AC-3, one
+    /// of the objects, whose parts of channels alone are in no set. `false`,
+    /// the default, ends the output at the change. A render refuses it.
     pub split: bool,
     /// TrueHD: the threads the decode runs on, the calling one among them
     /// ([`crate::threads`]); `None`, the default, for that one alone. An
@@ -2123,15 +2124,10 @@ pub(crate) fn set_path(path: &Path, k: usize) -> PathBuf {
     }
 }
 
-/// What an E-AC-3 stream is told when `--on-layout-change split` is asked
-/// of its object output.
-pub const SPLIT_IS_TRUEHD: &str = "--on-layout-change split with --format damf or adm writes a \
-     set for each configuration of a TrueHD stream; the object output of an E-AC-3 programme \
-     takes no --on-layout-change (--format wav or pcm splits its samples)";
-
 /// What a render is told when `--on-layout-change split` is asked of it.
 pub const SPLIT_IS_OBJECTS: &str = "--on-layout-change split writes a DAMF set or an ADM BWF file \
-     for each configuration of a TrueHD stream; a render takes no --on-layout-change";
+     for each configuration of a TrueHD stream or each part of an E-AC-3 programme that has \
+     objects; a render takes no --on-layout-change";
 
 /// One set of an object output, closed: what its sink and its timeline
 /// came to.
