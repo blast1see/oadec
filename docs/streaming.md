@@ -347,7 +347,9 @@ the stream, so with it standard input is still taken whole.
 ## A render from standard input
 
 *Round 11.* `decode --render LAYOUT -` reads standard input once, as it
-arrives, and writes the file a render of the file writes:
+arrives, and writes the file a render of the file writes (an E-AC-3 stream
+that begins with channels alone is held up to its first objects, 64 MiB of it at
+most: [`joc.md`](joc.md#where-the-objects-end)):
 
 ```text
 mkvextract tracks input.mkv 1:/dev/stdout | oadec decode - --render 7.1.4 -o film-714.wav
@@ -425,9 +427,8 @@ A decode to a file does what it always did when the option is absent: a
 TrueHD stream ends its output at the change, and an E-AC-3 one keeps its
 layout. Since round 19 an AC-3 family stream ends its output, of samples or of
 objects, where its sampling frequency changes, exit 7 ([`eac3.md`](eac3.md)).
-An object output takes `split` alone, and of a TrueHD stream alone
-(below); `stop` and `fixed` with it, and `split` with the object output of an
-E-AC-3 programme or with `--render`, are refused (exit 2).
+An object output takes `split` alone (below); `stop` and `fixed` with it, and
+any of the three with `--render`, are refused (exit 2).
 
 ### An object output that splits
 
@@ -485,6 +486,46 @@ the decode takes them after it. The verdict is the one `split` gives samples:
 a change the decode followed is not a fault by itself, and every other rule
 still counts ([`exit-codes.md`](exit-codes.md#a-decode-to-standard-output)).
 Without the option the object output ends at the change, as it always did.
+
+#### The parts of an E-AC-3 programme
+
+`--format damf` or `adm` of an E-AC-3 stream with `--on-layout-change split`
+(round 20; refused before, exit 2) writes a set for each part of the programme
+that has objects, named as above:
+
+```text
+oadec decode in.ec3 --format damf --on-layout-change split -o out
+```
+
+A set begins where objects begin, or become others ([`joc.md`](joc.md#where-the-objects-end)
+says what makes them others), and ends where they end. A part of channels
+alone is in no set: it has no objects to write, the run says how many frame
+groups that were, and `--render` or a decode to samples has their sound. Each
+set begins at its own time 0. Where that is in the stream is said with the
+summary of the set, and is in the report as `stream_start` of each of
+`object_output.sets`: the frame group, the byte it begins at, and the sample.
+
+```text
+DAMF: 12032 frames x 25 channels (0:00:00.251) in out.atmos.audio
+the set begins at frame group 3 (byte 4608), sample 4608 of the stream (0:00:00.096)
+split at frame group 11 (byte 18944): the JOC objects end, and the channels go on alone
+```
+
+A set is what its own frames alone decode to, but for its first 1,215 samples,
+which can hold what the filter banks had of the part before it, and for the
+sequence of the dither, which runs on. The parts are laid out one by one as
+they come and nothing is held, so a file, a pipe and a track of a Matroska file
+give the same sets. A pipe is not read ahead. A file that begins with channels
+alone is read a second time up to its first objects, for its metadata alone, so
+that one without any is refused before anything is decoded
+([`joc.md`](joc.md#where-the-objects-end)). The loss reports are named as those
+of a TrueHD stream are. A stream in which one set of objects lasts from its
+first frame to its last gives the one set it gives without the option.
+
+A change that was followed is no fault by itself, and neither are the channels
+in no set: exit 0 where nothing else is wrong. A change of the sampling
+frequency ends the output, as without the option: partial, exit 7. The hidden
+`--joc-tap` is of one output and is refused with it (exit 2).
 
 A TrueHD decoder that follows a change decodes the unit of the change once,
 with the new configuration, and starts every substream again there, as at

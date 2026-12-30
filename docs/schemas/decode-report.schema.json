@@ -208,7 +208,23 @@
                   "parts": {"type": "array", "items": {"type": "string"}},
                   "samples": {"type": "integer", "minimum": 0},
                   "channels": {"type": "integer", "minimum": 0},
-                  "rate": {"type": "integer", "minimum": 0}
+                  "rate": {"type": "integer", "minimum": 0},
+                  "stream_start": {
+                    "description": "Of an E-AC-3 stream whose parts have a set each: where in the stream the set begins, as its first frame group, the byte that begins at and the sample of the core it begins with. The samples of the set count from there",
+                    "type": "object",
+                    "required": ["unit", "byte", "sample"],
+                    "properties": {
+                      "unit": {"type": "integer", "minimum": 0},
+                      "byte": {"type": "integer", "minimum": 0},
+                      "sample": {"type": "integer", "minimum": 0}
+                    },
+                    "additionalProperties": false
+                  },
+                  "flushed_tail_samples": {
+                    "description": "Of the same sets: the samples at the end of the set that are made with silence after its last frame, as length.flushed_tail_samples of a delivery",
+                    "type": "integer",
+                    "minimum": 1
+                  }
                 },
                 "additionalProperties": false
               }

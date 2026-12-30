@@ -88,7 +88,11 @@ Anything that makes the delivered output untrustworthy:
   with its independent one, or a channel layout that changed mid-stream;
 - a substream frame repeated inside one frame group, or a substream that
   stopped supplying frames and was flushed so that the groups after it could
-  be delivered, leaving a group without its frame.
+  be delivered, leaving a group without its frame. To the object outputs and
+  `--render` one that stops with all its frames given is none where a part
+  ends: where JOC objects end, begin or are others, since a programme of other
+  substreams can follow there (from round 20). Between two groups of one part
+  it is one, whatever the substream carried.
 
 Three things are deliberately **not** faults. A second programme in the bit
 stream is legal (clause E.2.8.3) and skipping it is what a decoder should do,
@@ -239,7 +243,8 @@ follow from it.
   Muted samples exit 7; a place where nothing was muted changes no exit code.
 - `length.flushed_tail_samples` is on the audio outputs that end in JOC
   objects: their last 1,217 samples are reconstructed with silence after the
-  end of the stream ([`joc.md`](joc.md)). A render that ends in channels alone
+  end of the stream ([`joc.md`](joc.md)), or all of them where it is shorter
+  than that. A render that ends in channels alone
   does not have the field, and one whose objects begin again within those
   samples has the number from there on.
 - `length.dropped_delay_samples` is there where `--drop-decoder-delay` left
@@ -395,8 +400,12 @@ followed. At a new sampling rate the timing starts again, so no branch is
 judged there; a unit that was late before it is a warning,
 `timing.missed_output`. `verify` itself is not
 told what a decode followed, and calls such a stream non-conformant as it
-always did. An object output of a TrueHD stream that splits (round 11; a set
-for each configuration) is judged the same way.
+always did. An object output that splits (a set for each configuration of a
+TrueHD stream, round 11, and for each part of an E-AC-3 programme that has
+objects, round 20) is judged the same way: objects that end, begin or become
+others are followed, exit 0, where the one output without the option ends at
+the first of them or has silence ahead of its objects, exit 7. The parts of
+channels alone are in no set, which is said and is no fault either.
 
 A valid TrueHD branch with an output timing jump at the same peak data rate
 raises `timing.same_rate_jump`. `timing.missed_output` reports a late unit
@@ -496,7 +505,7 @@ output; [`output.md`](output.md#damf-metadata-only) has its list.
 | `--core-only`, `--no-dither`, `--no-tpnp`, `--ecpl-spec` (`decode`, `compare`) | an AC-3 or E-AC-3 stream | a TrueHD stream; `--core-only` also with an object output and `--render` |
 | `--drop-decoder-delay` (`decode`) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output and `--render` |
 | `--no-clip-gain`, `--flat-quadrature`, `--sparse-as-printed`, `--steep-as-printed`, and the hidden `--joc-lag`, `--joc-low-band`, `--joc-low-fir`, `--joc-phase` | the object decode of an E-AC-3 stream: `--format damf` or `adm`, and `--render` | a TrueHD stream, and the channel decode of an E-AC-3 one |
-| `--joc-tap` (hidden) | the object decode of an E-AC-3 stream to `--format damf` or `adm` | a TrueHD stream, a sample output, `--render` and `--metadata-only` |
+| `--joc-tap` (hidden) | the object decode of an E-AC-3 stream to `--format damf` or `adm` | a TrueHD stream, a sample output, `--render`, `--metadata-only` and `--on-layout-change split` |
 | `--joc-compat` (`decode`) | the object decode of an E-AC-3 stream, `--render` too; elsewhere it changes nothing (above) | `--metadata-only`, of either codec |
 | `--aht-coupling-fill` (`decode`) | an AC-3 or E-AC-3 stream decoded with dither; elsewhere it changes nothing (above) | `--metadata-only`, of either codec |
 | `-p`, `--presentation` (`decode` to samples, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, which has programmes (`--programme`) and no presentations (`--core-only` writes the channels of an independent substream alone) |
@@ -521,7 +530,7 @@ output; [`output.md`](output.md#damf-metadata-only) has its list.
 | `--events` (`decode`, `verify`) | every output | `--events -` with `--json`, `-o -` or `--report -`; a file the run also reads or writes, or one inside the `--joc-tap` directory. A log that cannot be written makes a successful run exit 2 |
 | `--on-layout-change stop`, `fixed` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`) | an object output and `--render` |
 | `--on-layout-change fixed` | an AC-3 or E-AC-3 stream | a TrueHD stream, whose decoder has no layout to keep |
-| `--on-layout-change split` | a sample output to a file, with `--split-mono` too, and the object output of a TrueHD stream | `-o -`, `--render`, and the object output of an E-AC-3 programme |
+| `--on-layout-change split` | a sample output to a file, with `--split-mono` too, and an object output | `-o -`, `--render`, and the hidden `--joc-tap` |
 | `--sample-format`, `--split-mono` (`decode`) | a sample output (`--format pcm`, `wav`, `caf` or `w64`), and `--render` | an object output |
 | `--split-mono` | a sample output to a file, with `--on-layout-change split` too | `-o -` |
 | `--bext` (`decode`) | a WAVE file (`--format wav`, the default), of `--render` too | `--format pcm`, `caf` or `w64`, an object output, and `-o -` |

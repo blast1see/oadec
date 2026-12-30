@@ -6,10 +6,11 @@ in the one asked for, as one file of every channel or as a mono file of each.
 The object outputs (`--format damf`, `--format adm`) are of another kind and
 are described in the [README](../README.md) and
 [`dolby-tools.md`](dolby-tools.md); none of what follows applies to them, and
-`--sample-format` and `--split-mono` with either are refused (exit 2). Of a
-TrueHD stream they take `--on-layout-change split`, which writes a set for
-each configuration (`OUT.atmos`, `OUT.002.atmos`, ...; `OUT.wav`,
-`OUT.002.wav`, ... for ADM), named as the parts of a sample output are
+`--sample-format` and `--split-mono` with either are refused (exit 2). They
+take `--on-layout-change split`, which writes a set for each configuration of
+a TrueHD stream and for each part of an E-AC-3 programme that has objects
+(`OUT.atmos`, `OUT.002.atmos`, ...; `OUT.wav`, `OUT.002.wav`, ... for ADM),
+named as the parts of a sample output are
 ([`streaming.md`](streaming.md#an-object-output-that-splits)).
 
 `--render-timing stream|player` requires `--render`. TrueHD renders use the
@@ -94,7 +95,7 @@ Use [`oadec verify`](exit-codes.md)
 for more thorough stream checks.
 
 On E-AC-3, the set ends where a complete one does, at a change of the sampling
-frequency or of the objects, and is partial then too. A concealed carrier uses the duration of its position in the
+frequency or, without `--on-layout-change split`, of the objects, and is partial then too. A concealed carrier uses the duration of its position in the
 trustworthy access unit on the metadata clock without adding events.
 `--on-crc-error decode` selects the checksum
 handling of 0.19.0 for this output too. See [E-AC-3 CRC handling](eac3.md#a-frame-with-a-failed-crc).
@@ -104,7 +105,8 @@ handling of 0.19.0 for this output too. See [E-AC-3 CRC handling](eac3.md#a-fram
 | Named input or stdin (`-`) | Both accepted |
 | Named output base | Required. `-o -` is refused |
 | `--no-bed-conform`, `--warp-mode`, `--trim-mode`, `--fps`, `--all-events`, `--isf` | Apply to the header and events as in a complete set |
-| `--on-layout-change split`, `--keep-duplicates` | TrueHD only, as for a complete set |
+| `--on-layout-change split` | A set of metadata for each complete one the option gives |
+| `--keep-duplicates` | TrueHD only, as for a complete set |
 | `--sparse-as-printed` | E-AC-3 JOC metadata parsing |
 | `--on-crc-error conceal\|decode` | E-AC-3 only. Concealment is the default |
 | ADM, other sample formats, `--render`, `--render-timing`, `--split-mono`, `--start` | Refused |

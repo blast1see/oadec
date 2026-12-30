@@ -590,10 +590,12 @@ enum Command {
         /// fault by itself. No layout holds two sampling frequencies: an AC-3
         /// or E-AC-3 stream whose sampling frequency changes ends there under
         /// fixed, and when this is absent, too (exit 7). With --core-only the
-        /// channels are those of the core. DAMF/ADM: the object output of
-        /// a TrueHD stream takes split alone, and writes a set for each
-        /// configuration (OUT.atmos, OUT.002.atmos, ...; OUT.wav, OUT.002.wav,
-        /// ... for ADM); an E-AC-3 programme and --render refuse it.
+        /// channels are those of the core. DAMF/ADM: an object output takes
+        /// split alone, and writes a set for each configuration of a TrueHD
+        /// stream, or for each part of an E-AC-3 programme that has objects
+        /// (OUT.atmos, OUT.002.atmos, ...; OUT.wav, OUT.002.wav, ... for ADM);
+        /// the parts of such a programme that are channels alone are in no
+        /// set. --render refuses it.
         #[arg(long, value_enum, value_name = "POLICY")]
         on_layout_change: Option<LayoutChangeArg>,
         /// The report of the decode as JSON, instead of the
@@ -888,6 +890,11 @@ const JOC_TAP_IS_EAC3_OBJECTS: &str = "--joc-tap reads the JOC object decode: it
 /// own, of the frames that are there.
 const TAP_IS_NOT_FILLED: &str = "--joc-tap writes what the frames of the stream give, without \
      silence for those that are missing, so it cannot be combined with --fill-missing";
+
+/// What `--joc-tap` beside `--on-layout-change split` is told: the tap is of
+/// one output, and ends with the first objects.
+const JOC_TAP_IS_ONE_OUTPUT: &str = "--joc-tap reads the objects of one output, up to where \
+     they end, so it cannot be combined with --on-layout-change split";
 
 /// Exit code when a verification finds non-conformance.
 const EXIT_NONCONFORMANT: u8 = 7;
@@ -2202,8 +2209,11 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 } else if eac3::is_eac3(&source).unwrap_or(false)
                     && matches!(format, Format::Damf | Format::Adm)
                 {
-                    if on_layout_change.is_some() {
-                        Err(anyhow::anyhow!(damf::SPLIT_IS_TRUEHD))
+                    let split = on_layout_change == Some(LayoutChange::Split);
+                    if split && joc_tap.is_some() {
+                        // it is a decode of its own, up to the end of the
+                        // first objects
+                        Err(anyhow::anyhow!(JOC_TAP_IS_ONE_OUTPUT))
                     } else if core_only {
                         // The object programme is the whole programme and the JOC
                         // downmix needs every channel of it, so the two cannot be
@@ -2252,8 +2262,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                             on_burst: None,
                             fill_missing,
                             render: None,
-                            // refused below for E-AC-3
-                            split: false,
+                            split,
                             // changes nothing, and is said to
                             threads,
                         };

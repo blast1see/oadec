@@ -105,8 +105,8 @@ pub(crate) fn check(asked: &Asked<'_>) -> anyhow::Result<()> {
              samples: name a file, or use --json, which writes it to standard error"
         );
     }
-    // a TrueHD object output takes split (round 11), which writes a set of
-    // each configuration; it has no other way to go on past a change
+    // an object output takes split, which writes a set of each configuration
+    // or of each part with objects; it has no other way to go on past a change
     if objects.is_some()
         && asked
             .on_layout_change
