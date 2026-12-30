@@ -48,3 +48,5 @@ pub use rules::RuleId;
 
 #[cfg(test)]
 mod platform_bits;
+#[cfg(test)]
+mod reference_tests;

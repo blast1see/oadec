@@ -261,11 +261,25 @@ impl<S: Target> Behind<S> {
     /// Says that `frames` pass in an output without audio: the events before
     /// them are before its end.
     pub(crate) fn pass_frames(&mut self, frames: u64) {
-        self.batch.ops.push(Op::Frames {
-            elements: 0,
-            rows: frames as usize,
-            end: self.batch.samples.len(),
-        });
+        let mut left = frames;
+        while left > 0 {
+            let more = usize::try_from(left).unwrap_or(usize::MAX);
+            left -= more as u64;
+            // one op for the frames of all the units nothing else came between
+            if let Some(Op::Frames {
+                elements: 0, rows, ..
+            }) = self.batch.ops.last_mut()
+                && let Some(sum) = rows.checked_add(more)
+            {
+                *rows = sum;
+                continue;
+            }
+            self.batch.ops.push(Op::Frames {
+                elements: 0,
+                rows: more,
+                end: self.batch.samples.len(),
+            });
+        }
     }
 
     /// Writes an event on the original PCM clock.
@@ -788,6 +802,48 @@ mod tests {
         assert!(matches!(w.writer, Some(Writer::Here(_))));
         let w = Behind::start(kept(), 1);
         assert!(matches!(w.writer, Some(Writer::Thread(_))));
+    }
+
+    /// The frames that pass between two events are one write, however many
+    /// units they are of, and no event is before frames it came behind.
+    #[test]
+    fn r20_p8_frames_that_pass_are_put_together() {
+        let sink = Kept {
+            log: Arc::default(),
+            calls: 0,
+            fail_at: usize::MAX,
+            discarded: Arc::default(),
+        };
+        let log = Arc::clone(&sink.log);
+        let mut w = Behind::start(sink, 64);
+        for _ in 0..3 {
+            w.pass_frames(1);
+        }
+        w.push_event(&event(1));
+        w.pass_frames(1);
+        w.pass_frames(1);
+        assert_eq!(w.batch.ops.len(), 3);
+        // as many as there can be do not wrap round
+        w.pass_frames(usize::MAX as u64);
+        let Some(Op::Frames { rows, .. }) = w.batch.ops.pop() else {
+            panic!("frames that pass");
+        };
+        assert_eq!((rows, w.batch.ops.len()), (usize::MAX, 3));
+        // samples are not frames that pass
+        w.write_frames([&[5][..]].into_iter(), 1);
+        w.pass_frames(1);
+        w.join(&mut Heard::default()).unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(
+            *log,
+            [
+                "frames 0 [[], [], []]",
+                "event 1 7",
+                "frames 0 [[], []]",
+                "frames 1 [[5]]",
+                "frames 0 [[]]",
+            ]
+        );
     }
 
     /// After a write that failed the sink is written to no more, on a thread

@@ -433,6 +433,23 @@ impl ProgramLayout {
         out
     }
 
+    /// Puts the channels in the order of `before`, if they are the same ones
+    /// in another order, each still taken from where it is.
+    fn keep_order(&mut self, before: &Self) {
+        if self.channels == before.channels || self.channels.len() != before.channels.len() {
+            return;
+        }
+        // no channel is twice in a layout
+        let places = before.channels.iter().map(|loc| {
+            let i = self.channels.iter().position(|c| c == loc)?;
+            Some(self.sources[i])
+        });
+        if let Some(sources) = places.collect() {
+            self.sources = sources;
+            self.channels.clone_from(&before.channels);
+        }
+    }
+
     /// Number of programme channels.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -488,7 +505,9 @@ pub struct ProgramFrame {
     pub leading_silence: u64,
     /// Damaged independent syncframes represented by that silence.
     pub leading_crc_frames: u64,
-    /// The programme's channels and where each is taken from.
+    /// The programme's channels and where each is taken from. A group that
+    /// carries the channels of the one before it in another order has them in
+    /// the order of that one.
     pub layout: ProgramLayout,
     /// The substreams of this group in bitstream order; `parts[0]` is the
     /// independent one.
@@ -2134,6 +2153,10 @@ impl ProgramDecoder {
                     .zip(&core.decoded.pcm)
                     .filter_map(|(&loc, pcm)| pcm.last().map(|&sample| (loc, sample))),
             );
+        }
+        // which substream a channel comes in is not what the programme is
+        if let Some(before) = &self.layout {
+            layout.keep_order(before);
         }
         if self.config.layout == LayoutPolicy::Follow || (self.layout.is_none() && g.unresolved_crc)
         {

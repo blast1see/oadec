@@ -6,6 +6,79 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+- `oadec_engine::source::Source::named`, `stdin` and `stdin_once` take the
+  number of the wanted track, and return `anyhow::Result`.
+- `oadec_engine::source::Reader` has the variant `Track`, and is
+  `#[non_exhaustive]`: a `match` on it needs a wildcard arm.
+- `oadec_engine::Metadata` has a private field and cannot be built outside the
+  crate. Its `clean` is of the Matroska file as well.
+- `oadec_engine::object_stream`: the variants of `ObjectFinding` that have
+  fields (`Branch`, `Duplicate`, `MissedOutput`, `Gap`, `CarrierCrc`,
+  `Damaged`) and `ObjectEnd::Stopped` are `#[non_exhaustive]`, so that a field
+  can be added to one later without breaking a receiver. Another crate matches
+  them with `..`: `ObjectEnd::Stopped { stats, change, .. }`. It can no longer
+  build one by its fields.
+
+### Added
+
+- **The commands read Matroska.** `oadec decode film.mkv --format damf -o film`
+  and the other commands that read a stream take the TrueHD, AC-3 or E-AC-3
+  track out of an MKV or MKA file themselves, by its name or from a pipe. What
+  they write is what they write of the extracted track. `--track N` names the
+  track by its `TrackNumber`; without it the only readable track is read, or
+  the only default one of several ([`docs/matroska.md`](docs/matroska.md)).
+- `oadec info FILE --tracks` lists the tracks of a Matroska file, and which of
+  them can be read.
+- Reports on a track of a Matroska file have `track`, with what the file came
+  to in `container`. A file that is cut or damaged ends the run with exit 7.
+- `oadec master-check FILE [--json]` checks a finished DAMF set or ADM BWF
+  file by itself, without the stream it came from. It exits with 7 when the
+  file breaks a rule of its format and with 0 when there are only warnings.
+  [`docs/master-check.md`](docs/master-check.md) lists the rules and what no
+  such check can know.
+- `docs/streaming.md` says what a receiver of `oadec_engine::object_stream`
+  can rely on: when it is called, in which order, on which axis the samples and
+  the payloads lie, where a gap lies (for JOC the `first_sample` of a `Gap` is
+  behind its place, which is the `base_sample` of the metadata of the unit it
+  names), that damage is told and not muted, that a call delivers one section,
+  and what is kept, what can be added and how a breaking change comes. The
+  module stays experimental, and what it delivers has not changed.
+- `tools/eac3_reference` works out the stages of an AC-3 and E-AC-3 decode from
+  the text of the standard alone. The tests hold the decoder to it
+  ([`docs/eac3.md`](docs/eac3.md)).
+- The arithmetic of the render is held by tests to bounds derived from its
+  formats, and [`docs/render.md`](docs/render.md) says what each step costs.
+- `tools/joc_qmf_reference.py --payloads` checks the whole JOC chain from the
+  transmitted symbols, with matrices worked out by `tools/joc_reference.py`
+  instead of taken from a dump.
+
+### Changed
+
+- A path that is no regular file, a named pipe for example, is read once:
+  `decode` to samples reads it as it arrives, and the other commands that read
+  Matroska hold what they read of it in memory.
+- The `duration` of an ADM block is the difference of the written times, so the
+  blocks of an object no longer overlap or leave a gap of 10 µs. Start times are
+  unchanged.
+- An E-AC-3 programme whose dependent substreams change places, so that the
+  same channels come in another order, is no change of layout any more: the
+  output is neither cut nor split, and `verify` finds nothing.
+- The programmes of `--programme all` have one limit between them on the
+  silence `--fill-missing` puts in, instead of one each.
+
+### Fixed
+
+- A DAMF set holds no more than 1 048 576 events that wait for the audio, of
+  at most 64 bytes each. A stream that places more ahead of it ends the run
+  with exit 2, and no set is left.
+- An ADM file whose `axml` chunk would pass the 32 bits of its size field is
+  refused by name (exit 2) before the text is too long. It was written with a
+  wrong size.
+- `tools/object_audit.py` reads a CAF file of open size, checks the byte order
+  of its samples, and checks that the blocks of an ADM object join.
+
 ## [0.22.0] - 2026-12-29
 
 ### Breaking

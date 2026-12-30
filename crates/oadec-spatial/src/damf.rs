@@ -298,6 +298,57 @@ pub struct DamfSummary {
     pub losses: LossLedger,
 }
 
+/// The most events that wait for the audio at a time. A stream says how far
+/// off an event is, 87 seconds in TrueHD, and could say any number of them
+/// before the audio is there.
+const MOST_HELD: usize = 1 << 20;
+
+/// Why an event is one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Emission {
+    /// It is the first of its element, and written in full.
+    First,
+    /// It differs from the state before it, and is left out where the file
+    /// says its state already.
+    Changed,
+    /// It repeats the state before it, as was asked for (`--all-events`).
+    Asked,
+}
+
+impl Emission {
+    fn of(event: &Event) -> Self {
+        if event.previous.is_none() {
+            Self::First
+        } else if event.unasked() {
+            Self::Changed
+        } else {
+            Self::Asked
+        }
+    }
+}
+
+/// What is kept of an [`Event`] that waits: all that it takes to write it.
+#[derive(Debug)]
+struct Held {
+    sample_pos: u64,
+    state: ElementState,
+    id: u32,
+    emission: Emission,
+}
+
+const _: () = assert!(size_of::<Held>() <= 64);
+
+impl Held {
+    fn of(event: &Event) -> Self {
+        Self {
+            sample_pos: event.sample_pos,
+            state: event.state.clone(),
+            id: event.id,
+            emission: Emission::of(event),
+        }
+    }
+}
+
 /// Streaming DAMF writer. The files are written beside their names
 /// ([`Staged`]) and take them once the set is whole; a writer that is dropped
 /// leaves nothing, and the set that was there as it was.
@@ -319,7 +370,7 @@ pub struct DamfWriter {
     /// declared) and the state a reader of the file holds.
     in_file: BTreeMap<u32, (u64, ElementState)>,
     /// Events not known to be before the end of the audio yet, as they came.
-    held: VecDeque<Event>,
+    held: VecDeque<Held>,
     /// Every event before this sample is before the end.
     reached: u64,
     /// The end, of a set without audio that was told it.
@@ -606,11 +657,25 @@ impl DamfWriter {
     /// after the end. A set without audio writes them all unless it is told
     /// its end ([`DamfWriter::ends_at`]), and holds them until it is closed
     /// unless it is told its frames as they pass ([`DamfWriter::write_frames`]).
+    ///
+    /// # Errors
+    /// When the metadata cannot be written, and where 1 048 576 events wait
+    /// for the audio and it has begun. A set told of no frame yet holds as
+    /// many as it is given.
     pub fn push_event(&mut self, event: &Event) -> io::Result<()> {
+        let event = Held::of(event);
         if self.held.is_empty() && event.sample_pos < self.reached {
-            return self.write_event(event);
+            return self.write_event(&event);
         }
-        self.held.push_back(event.clone());
+        if self.reached > 0 && self.held.len() >= MOST_HELD {
+            let error = io::Error::other(format!(
+                "{} events wait for the audio already, the first of them for sample {}",
+                self.held.len(),
+                self.held[0].sample_pos
+            ));
+            return Err(crate::writing(&self.paths[1], error));
+        }
+        self.held.push_back(event);
         Ok(())
     }
 
@@ -650,12 +715,17 @@ impl DamfWriter {
     /// fields that are not what the file says afterwards. An update the file
     /// has no field for is not written, but for one that repeats the state
     /// before it, which comes only where every update is asked for.
-    fn write_event(&mut self, event: &Event) -> io::Result<()> {
+    fn write_event(&mut self, event: &Held) -> io::Result<()> {
         let held = self
             .in_file
             .get(&event.id)
-            .filter(|_| event.previous.is_some());
-        if event.says_again(held.map(|(_, state)| state)) {
+            .filter(|_| event.emission != Emission::First);
+        // After a restatement without timing, which is no event and sets the
+        // ramp in force to 0, the next update differs from the state before it
+        // by that ramp alone, and the file says it already.
+        if event.emission == Emission::Changed
+            && held.is_some_and(|(_, state)| *state == event.state)
+        {
             return Ok(());
         }
         let mut text = format!(
@@ -680,7 +750,7 @@ impl DamfWriter {
                 .note(LossKind::SizeAxesCollapsed, event.id, event.sample_pos);
         }
         let last = self.in_file.get(&event.id).map(|(at, _)| *at);
-        if text.len() == head && event.previous.as_ref() != Some(&event.state) {
+        if text.len() == head && event.emission != Emission::Asked {
             let at = last.unwrap_or(event.sample_pos);
             self.in_file.insert(event.id, (at, event.state.clone()));
             return Ok(());
@@ -1185,6 +1255,148 @@ mod tests {
         w.ends_at(40_000);
         let summary = w.finish().unwrap();
         assert_eq!(summary.losses.count(LossKind::EventBeyondEndDropped), 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Once the audio has begun, no more events wait for it than the writer
+    /// has room for: the next is an error that names the file, and nothing
+    /// of the set is left. Room comes with the audio. A set that was told of
+    /// no frame holds what it is given.
+    #[test]
+    fn r20_p8_events_wait_for_the_audio_up_to_a_number() {
+        let dir = temp("most-held");
+        let program = one_object();
+        let state = ElementState::Object(object([0.0; 3], Gain::Db(0)));
+        let far = |sample_pos| Event {
+            id: 10,
+            sample_pos,
+            previous: None,
+            state: state.clone(),
+        };
+        let options = DamfOptions::default();
+        let mut w = DamfWriter::create_metadata(&dir, "t", &program, 48_000, &options).unwrap();
+        for _ in 0..=MOST_HELD {
+            w.push_event(&far(3)).unwrap();
+        }
+        assert_eq!(w.held.len(), MOST_HELD + 1);
+        w.write_frames(std::iter::once(&[][..]), 0).unwrap();
+        let e = w.push_event(&far(3)).unwrap_err().to_string();
+        let said = "1048577 events wait for the audio already, the first of them for sample 3";
+        assert!(e.ends_with(said), "{e}");
+        drop(w);
+        let mut w = DamfWriter::create(&dir, "t", &program, 48_000, &options).unwrap();
+        let rows = |n: usize| std::iter::repeat_n(&[0; 11][..], n);
+        w.write_frames(rows(1), 11).unwrap();
+        w.push_event(&far(1)).unwrap();
+        for _ in 1..MOST_HELD {
+            w.push_event(&far(3)).unwrap();
+        }
+        let e = w.push_event(&far(4)).unwrap_err().to_string();
+        let said = "1048576 events wait for the audio already, the first of them for sample 1";
+        assert!(e.contains("t.atmos.metadata") && e.ends_with(said), "{e}");
+        assert_eq!(w.held.len(), MOST_HELD);
+        w.write_frames(rows(1), 11).unwrap();
+        w.push_event(&far(4)).unwrap();
+        w.push_event(&far(4)).unwrap_err();
+        drop(w);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// What is kept of an event that waits writes what the event would: the
+    /// first of an element in full, one that says what the file says not at
+    /// all, and a repetition that was asked for each time.
+    #[test]
+    fn r20_p8_an_event_that_waited_is_written_as_one_that_did_not() {
+        let dir = temp("waited");
+        let program = one_object();
+        let state = |x, ramp| {
+            let mut object = object([x, 0.0, 0.0], Gain::Db(0));
+            object.ramp = ramp;
+            object.size = [x, 0.0, 0.0];
+            ElementState::Object(object)
+        };
+        let (a, b, c) = (state(0.0, 0), state(1.0, 0), state(1.0, 64));
+        let event = |sample_pos, previous: Option<&ElementState>, state: &ElementState| Event {
+            id: 10,
+            sample_pos,
+            previous: previous.cloned(),
+            state: state.clone(),
+        };
+        let events = [
+            event(0, None, &a),
+            event(1, Some(&a), &b),
+            // asked for: it repeats the state before it
+            event(2, Some(&b), &b),
+            // it differs from the state before it, and not from the file
+            event(3, Some(&c), &b),
+            event(4, Some(&b), &a),
+            // the first of an element again
+            event(5, None, &a),
+        ];
+        let written = |name: &str, waits: bool| {
+            let options = DamfOptions::default();
+            let mut w = DamfWriter::create(&dir, name, &program, 48_000, &options).unwrap();
+            let mut frames = || w.write_frames(std::iter::repeat_n(&[0; 11][..], 8), 11);
+            if !waits {
+                frames().unwrap();
+            }
+            for event in &events {
+                w.push_event(event).unwrap();
+            }
+            assert_eq!(w.held.len(), if waits { events.len() } else { 0 });
+            if waits {
+                w.write_frames(std::iter::repeat_n(&[0; 11][..], 8), 11)
+                    .unwrap();
+            }
+            let losses = w.finish().unwrap().losses;
+            // of the two at samples 1 and 2: the third says nothing new
+            assert_eq!(losses.count(LossKind::SizeAxesCollapsed), 2, "{name}");
+            std::fs::read_to_string(dir.join(format!("{name}.atmos.metadata"))).unwrap()
+        };
+        let at_once = written("one", false);
+        assert_eq!(written("two", true), at_once);
+        let at: Vec<_> = at_once
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("samplePos: "))
+            .collect();
+        assert_eq!(at, ["0", "1", "2", "4", "5"], "{at_once}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A state that is not equal to itself, for a number that is none in a
+    /// field DAMF does not have, is not a repetition that was asked for: the
+    /// file says it already, so it gets no event.
+    #[test]
+    fn r20_p8_a_state_with_no_number_in_it_is_not_asked_for() {
+        let dir = temp("no-number");
+        let mut object = object([0.0; 3], Gain::Db(0));
+        object.size = [0.5, f32::NAN, 0.5];
+        let state = ElementState::Object(object);
+        let options = DamfOptions::default();
+        for waits in [false, true] {
+            let mut w = DamfWriter::create(&dir, "t", &one_object(), 48_000, &options).unwrap();
+            let frames = || std::iter::repeat_n(&[0; 11][..], 8);
+            if !waits {
+                w.write_frames(frames(), 11).unwrap();
+            }
+            for (sample_pos, previous) in [(0, None), (2, Some(state.clone()))] {
+                w.push_event(&Event {
+                    id: 10,
+                    sample_pos,
+                    previous,
+                    state: state.clone(),
+                })
+                .unwrap();
+            }
+            if waits {
+                w.write_frames(frames(), 11).unwrap();
+            }
+            w.finish().unwrap();
+            let said = std::fs::read_to_string(dir.join("t.atmos.metadata")).unwrap();
+            let events = said.lines().filter(|l| l.contains("samplePos: "));
+            assert_eq!(events.count(), 1, "{waits}: {said}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

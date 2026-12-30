@@ -200,13 +200,13 @@
    "source": "OAMD `sample_offset` + 32 x `block_offset_factor` + frame base",
    "internal": "`Event.sample_pos` (integer)",
    "damf": "`samplePos`",
-   "adm": "`rtime` hh:mm:ss.fffff (10 us), `duration` rounded independently",
+   "adm": "`rtime` hh:mm:ss.fffff (10 us), `duration` the difference of the written times (since round 20)",
    "evidence": "adm-event-timing.json, adm-long-duration.json",
    "cls": "MEASURED",
    "structural": "PASS",
    "semantic": "PASS",
    "classification": "sample-exact recovery",
-   "note": "Every ADM rtime decodes (nearest sample) to the DAMF samplePos: 0 time mismatches on 25 inputs incl. the whole film (30576 matched, 0 defects). 0 of 73014 timecodes fail to re-encode to the identical string. Blocks tile without gaps in the sample domain; rtime and duration are rounded independently (10-us `tile_dec` histogram all 0 on real material)."
+   "note": "Every ADM rtime decodes (nearest sample) to the DAMF samplePos: 0 time mismatches on 25 inputs incl. the whole film (30576 matched, 0 defects). 0 of 73014 timecodes fail to re-encode to the identical string. Blocks tile without gaps in the sample domain; since round 20 in the written text too: a `duration` is the difference of the two written times, and the last block ends at the written end of the programme. In the measurement above rtime and duration were still rounded independently (10-us `tile_dec` histogram all 0 on that material)."
   },
   {
    "feature": "32 x block_offset_factor term",

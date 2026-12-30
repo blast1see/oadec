@@ -16,6 +16,10 @@ the codecs apart, and what the checks of a TrueHD stream have still to look
 at. The first samples are on standard output as soon as the first units have
 decoded, long before the stream has ended.
 
+A Matroska file can be piped in as it is (`oadec decode - < film.mkv`): what is
+read of it is one audio track, chosen as [`matroska.md`](matroska.md) says, and
+nothing else of the file is held. Below, the stream is then that track.
+
 ## Which decode takes which path
 
 | `decode --format pcm\|wav\|caf\|w64` | Path |
@@ -327,6 +331,15 @@ ADM BWF), and in the counts of `warp-mode-dropped` and
 `trim-config-dropped` that the loss report gives against it. Neither kind is
 a declared loss, so the exit code is the same (`docs/exit-codes.md`); the
 audio and the events are the same too.
+
+The metadata events of a DAMF set wait until the audio has come to them, so
+that one past the end can be left out. A payload can place its events up to 87
+seconds ahead, and any number of them, so no more than 1 048 576 events wait at
+a time, of at most 64 bytes each. A stream that goes over that ends the run as
+a failed write of the `.atmos.metadata` file does (exit 2, the set taken back;
+[`output.md`](output.md)), and the error says how many wait and for which
+sample. A library caller that never tells `DamfWriter` of its frames is not
+held to it: its events wait until the set is closed.
 
 `--joc-tap` (hidden, a measurement of the JOC decode) runs a second decode of
 the stream, so with it standard input is still taken whole.
