@@ -1108,3 +1108,83 @@ fn r18_p1_the_checksum_of_a_dependent_frame_is_counted_once() {
     assert_eq!(counts(&dec.stats().decode_errors), [2]);
     assert_eq!(counts(&dec.stats().undecoded_crc_failures), [1]);
 }
+
+/// `frame` of a dependent substream with its channel map set to `map` and
+/// its CRC put right: the same audio, said to be other channels.
+fn mapped(frame: &[u8], map: u16) -> Vec<u8> {
+    // the map follows compre, compr where there is one, and chanmape
+    let bit = |at: usize| frame[at / 8] >> (7 - at % 8) & 1;
+    let at = if bit(50) == 1 { 60 } else { 52 };
+    assert_eq!(bit(at - 1), 1, "a frame with a channel map");
+    let mut out = frame.to_vec();
+    for k in 0..16 {
+        let (byte, shift) = ((at + k) / 8, 7 - (at + k) % 8);
+        out[byte] = out[byte] & !(1 << shift) | ((map >> (15 - k) & 1) as u8) << shift;
+    }
+    repair::fix_crcs(&mut out).expect("a whole syncframe");
+    out
+}
+
+/// Forty groups of twelve channels: the core of the 7.1 fixture, its
+/// dependent frame (Ls, Rs, Lrs, Rrs), and the same frame as Vhl, Vhr, Lts and
+/// Rts. In the groups `swapped` the second comes before the first.
+fn twelve_channels(swapped: std::ops::Range<usize>) -> Vec<Vec<u8>> {
+    let groups = tones().into_iter().enumerate();
+    groups
+        .flat_map(|(n, group)| {
+            let mut dependents = [group[1].clone(), mapped(&group[1], 0x0014)];
+            if swapped.contains(&n) {
+                dependents.reverse();
+            }
+            let [first, second] = dependents;
+            [
+                group[0].clone(),
+                renumbered(&first, 0),
+                renumbered(&second, 1),
+            ]
+        })
+        .collect()
+}
+
+/// A programme whose dependent substreams change places has the same channels
+/// as before, and is the same programme: every channel goes on where it was,
+/// with its own samples, and nothing is a change of layout.
+#[test]
+fn r20_p8_channels_in_another_order_are_the_same_programme() {
+    use ChannelLoc::{Lts, Rts, Vhl, Vhr};
+    // the dither of a substream goes on in the one that takes its number
+    let opts = Options {
+        dither: false,
+        ..Options::default()
+    };
+    let t = tones();
+    let core = decode_alone_with(opts, t.iter().map(|g| &g[0]));
+    let rear = decode_alone_with(opts, t.iter().map(|g| &g[1]));
+    let channels = [&SEVEN_ONE[..], &[Vhl, Vhr, Lts, Rts]].concat();
+    for config in [None, choose(None), follow(None)] {
+        for swapped in [0..0, 20..40, 10..30] {
+            let what = format!("{config:?}, {swapped:?}");
+            let r = run_with(opts, &twelve_channels(swapped.clone()), config);
+            assert_eq!((r.end, r.groups.len()), (Ok(()), 40), "{what}");
+            assert!(r.stats.is_clean(), "{what}: {:?}", r.stats);
+            assert_eq!(r.stats.layout_follows, 0, "{what}");
+            for (n, g) in r.groups.iter().enumerate() {
+                assert_eq!(g.layout.channels, channels, "{what}: group {n}");
+                assert!(!g.layout_changed, "{what}: group {n}");
+                if n > 0 && [swapped.start, swapped.end].contains(&n) {
+                    // the overlap of the one that had the number before
+                    continue;
+                }
+                let (core, rear) = (&core[n], &rear[n]);
+                let want = [
+                    &core[0], &core[1], &core[2], &rear[0], &rear[1], &core[5], &rear[2], &rear[3],
+                    &rear[0], &rear[1], &rear[2], &rear[3],
+                ];
+                for (ch, want) in want.into_iter().enumerate() {
+                    let name = channels[ch].name();
+                    assert!(g.channel(ch) == want, "{what}: group {n}, {name}");
+                }
+            }
+        }
+    }
+}

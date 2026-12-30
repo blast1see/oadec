@@ -589,7 +589,10 @@ extend it. Four clauses settle everything a decoder needs.
   out with its own channels, flagged where they change and counted in
   `layout_follows`, which is not a fault; a substream that leaves the programme
   is flushed at the group it is missing from, so its last frame is delivered
-  without waiting for the pending window. On the command line
+  without waiting for the pending window. A group that carries the same
+  channels in another order is no change under either policy: dependent
+  substreams that change places name the same channels, and the group is put in
+  the order of the one before it. On the command line
   `decode --on-layout-change split` decodes with `Follow` and writes each
   layout to a file of its own (`docs/streaming.md`); `fixed`, and a decode to
   a file without the option, decode with `Fixed`. Under `--core-only` it is

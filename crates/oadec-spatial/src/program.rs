@@ -387,14 +387,6 @@ pub struct Event {
 }
 
 impl Event {
-    /// Whether the event says what an output that holds `held` of the element
-    /// already says. After a restatement without timing, which is no event
-    /// and sets the ramp in force to 0, the next update differs from the state
-    /// before it by that ramp alone.
-    pub(crate) fn says_again(&self, held: Option<&ElementState>) -> bool {
-        held == Some(&self.state) && self.unasked()
-    }
-
     /// Whether the event is one for differing from the state before it alone.
     /// The first of an element is one whatever it says, and a repetition of
     /// the state before it comes only where every update is asked for
