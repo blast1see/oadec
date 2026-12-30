@@ -392,11 +392,10 @@ impl JocWatch {
         self
     }
 
-    /// One of a stream that begins with channels alone, before objects made
-    /// of `channels`.
-    pub(crate) fn behind_channels(mut self, channels: Option<Vec<ChannelLoc>>) -> Self {
-        self.channels = channels;
-        self
+    /// The stream begins with channels alone, before objects made of
+    /// `channels`.
+    pub(crate) fn behind_channels(&mut self, channels: Option<&[ChannelLoc]>) {
+        self.channels = channels.map(<[_]>::to_vec);
     }
 
     /// Takes the next frame group if its payloads, by their first fields, are
@@ -445,9 +444,9 @@ impl JocWatch {
     ) -> (JocGroup, Option<JocChange>, Option<Stop>) {
         let seen = JocSeen::with(frame, payloads);
         let sound = seen.sound;
+        let ahead = self.channels_play && self.channels.is_some() && seen.is_channels();
         let (group, change) = self.part.take(seen);
         let own = self.channels.as_deref().unwrap_or(&frame.layout.channels);
-        let ahead = self.channels_play && self.channels.is_some();
         let mut stop = match change {
             Some(change @ JocChange::Layout(..)) => Some(Stop::Layout(change.to_string())),
             Some(change @ JocChange::Ends) if !self.channels_play || !all_play(frame, own) => {

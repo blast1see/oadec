@@ -805,11 +805,13 @@ from there on a set has those of their own frames alone, sample for sample. A
 render has them once the objects have come in and reached their first place,
 which takes a stream that begins with them a ramp from silence.
 
-A render has to know the objects before it writes its first sample. A file is
-read twice for that, the first time for its metadata alone and up to the first
-objects. Of a stream read as it arrives, at most 64 MiB are held for it, 14
-minutes at 640 kbit/s; a render of one with more channels ahead than that is
-refused (exit 2). A set needs none of it and holds nothing.
+A render has to know the objects before it writes its first sample. A file that
+begins with channels alone is read a second time for that, for its metadata
+alone and up to the first objects; one that begins with objects is read once.
+Of a stream read as it arrives, at most 64 MiB are held for it, 14 minutes at
+640 kbit/s; a render of one with more channels ahead than that is refused (exit
+2), and the same stream given by its name is not. A set needs none of it and
+holds nothing.
 
 A stream in which no objects come is refused (exit 2) as before: a file before
 anything is decoded, and for a set a stream read as it arrives once it has

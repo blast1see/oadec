@@ -4,7 +4,9 @@
 //! it has to know the objects before it writes its first row; and a stream in
 //! which none come is refused before anything is decoded. The frames are read
 //! for their metadata alone, up to the first objects. A stream that begins
-//! with objects is left at its first frame group.
+//! with objects is left at its first frame group, and one that can be read
+//! again is not read ahead at all unless its decode meets channels alone
+//! before any objects ([`Opening`]).
 
 use std::io::{self, Cursor, Read};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,7 +17,7 @@ use oadec_eac3::{ChannelLoc, OnCrcError, ProgramDecoder, ProgramFrame};
 use oadec_emdf::joc::{Joc, JocHeader, SparseReading};
 use oadec_emdf::oamd::Oamd;
 
-use super::{core_config, programme_payloads};
+use super::{FramePayloads, core_config, programme_payloads};
 use crate::damf::Options;
 use crate::eac3::{Cut, Rate, for_each_cut};
 use crate::joc_part::{JocSeen, JocWatch, Stop};
@@ -23,7 +25,8 @@ use crate::source::{Reader, Source, Walk, Watcher};
 
 /// How much of a stream read once, as it arrives, is held while its first
 /// objects are looked for: the read-ahead of a TrueHD stream holds as much.
-const HELD: usize = 64 << 20;
+/// The unit tests come to the end of less.
+const HELD: usize = if cfg!(test) { 1 << 19 } else { 64 << 20 };
 
 /// What an output of objects opens with: the first payloads that are used.
 #[derive(Debug)]
@@ -62,14 +65,80 @@ pub(super) fn own_channels(frame: &ProgramFrame) -> Vec<ChannelLoc> {
     own.channels
 }
 
-/// Reads `source` up to its first objects, if it begins with channels alone.
-/// Gives as well what is to be read in its place where it can be read once.
+/// What the first frame groups of a stream say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opening {
+    /// Nothing: they are damaged.
+    Unsaid,
+    /// It begins with channels alone.
+    Channels,
+    /// It begins with objects, or is refused where they should be.
+    Objects,
+}
+
+impl Opening {
+    /// What `frame` says; `leading` where there was something before it.
+    fn of(frame: &ProgramFrame, payloads: &FramePayloads, leading: bool) -> Self {
+        if JocSeen::with(frame, payloads).is_channels() {
+            Self::Channels
+        } else if payloads.wait_for_programme(frame, leading) {
+            Self::Unsaid
+        } else {
+            Self::Objects
+        }
+    }
+}
+
+/// How a stream that can be read again begins, asked on the thread that
+/// decodes it, where channels alone come before any objects.
+#[derive(Debug)]
+pub(super) struct Asking {
+    opening: Opening,
+    groups: u64,
+}
+
+impl Asking {
+    /// Asks nothing where the stream is not `at_hand`.
+    pub(super) fn new(at_hand: bool) -> Self {
+        let opening = if at_hand {
+            Opening::Unsaid
+        } else {
+            Opening::Objects
+        };
+        Self { opening, groups: 0 }
+    }
+
+    /// Takes the next frame group; how the stream begins, at the first of
+    /// channels alone.
+    pub(super) fn take(
+        &mut self,
+        frame: &ProgramFrame,
+        source: &Source,
+        policy: OnCrcError,
+        opts: &Options,
+        sparse: SparseReading,
+    ) -> Option<Begins> {
+        if self.opening != Opening::Unsaid {
+            return None;
+        }
+        let leading = self.groups > 0 || frame.leading_silence > 0;
+        self.groups += 1;
+        self.opening = Opening::of(frame, &programme_payloads(frame, sparse), leading);
+        (self.opening == Opening::Channels).then(|| {
+            let quiet = source.clone().watched(Arc::new(Quiet));
+            begins(&quiet, policy, opts, sparse)
+        })
+    }
+}
+
+/// Reads `source`, which can be read once, up to its first objects if it
+/// begins with channels alone. Gives as well what is to be read in its place.
 pub(super) fn look_ahead(
     source: &Source,
     policy: OnCrcError,
     opts: &Options,
     sparse: SparseReading,
-) -> io::Result<(Begins, Option<Source>)> {
+) -> io::Result<(Begins, Source)> {
     look_ahead_of(source, policy, opts, sparse, HELD)
 }
 
@@ -79,14 +148,7 @@ fn look_ahead_of(
     opts: &Options,
     sparse: SparseReading,
     held: usize,
-) -> io::Result<(Begins, Option<Source>)> {
-    if source.is_at_hand() {
-        let quiet = source.clone().watched(Arc::new(Quiet));
-        return Ok((begins(&quiet, policy, opts, sparse), None));
-    }
-    if !source.is_once() {
-        return Ok((Begins::Otherwise, None));
-    }
+) -> io::Result<(Begins, Source)> {
     let kept = Arc::new(Mutex::new(Kept {
         from: Some(source.open()?),
         bytes: Vec::new(),
@@ -105,7 +167,7 @@ fn look_ahead_of(
     if let Some(watcher) = source.watcher() {
         again = again.watched(Arc::clone(watcher));
     }
-    Ok((found, Some(again)))
+    Ok((found, again))
 }
 
 /// What a stream read once has given, for another to read it again.
@@ -213,10 +275,10 @@ impl Look {
         let payloads = programme_payloads(frame, self.sparse);
         let leading = self.groups > 0 || frame.leading_silence > 0;
         if self.channels.is_none() {
-            if JocSeen::with(frame, &payloads).is_channels() {
-                self.channels = Some(self.groups);
-            } else if !payloads.wait_for_programme(frame, leading) {
-                return true;
+            match Opening::of(frame, &payloads, leading) {
+                Opening::Channels => self.channels = Some(self.groups),
+                Opening::Objects => return true,
+                Opening::Unsaid => {}
             }
         }
         self.groups += 1;
@@ -301,20 +363,56 @@ mod tests {
             )
             .unwrap();
             assert!(format!("{found:?}").starts_with(begins), "{found:?}");
-            assert!(whole(&again.expect("a stream read once")) == *bytes);
+            assert!(whole(&again) == *bytes);
         }
-        // one that is at hand is read again, and what comes is the same
-        let found = look_ahead(
+        // what comes of one that is at hand is the same
+        let found = begins(
             &Source::memory("memory", both),
             OnCrcError::Conceal,
             &Options::default(),
             SparseReading::Measured,
-        )
-        .unwrap();
-        let (Begins::Before(first), None) = found else {
+        );
+        let Begins::Before(first) = found else {
             panic!("{found:?}");
         };
         // the objects are made of the channels their own group has
         assert_eq!((first.header.num_channels, first.channels.len()), (7, 8));
+    }
+
+    /// A render of a pipe with more channels ahead than are held is refused,
+    /// and told what does it; the same bytes at hand are rendered.
+    #[test]
+    fn r20_p7_a_pipe_with_too_much_ahead_is_told_of_the_file() {
+        let five = fixture("eac3-51-hybrid-coupled.ec3");
+        let mut bytes = five.repeat(HELD / five.len() + 1);
+        bytes.extend(fixture("joc-512-tones.ec3"));
+        let layout = oadec_render::layout("5.1").unwrap();
+        let form = crate::output::PcmForm::of(crate::output::Container::Pcm);
+        let options = Options {
+            render: Some(crate::render::RenderTo::speakers(layout, form)),
+            ..Options::default()
+        };
+        let dir = std::env::temp_dir().join(format!("oadec-r20-p7-pipe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |source: &Source| {
+            let compat = super::super::JocCompat::default();
+            super::super::write_with(
+                source,
+                &dir.join("a.pcm"),
+                &options,
+                compat,
+                &mut io::sink(),
+            )
+        };
+        let pipe = Source::once("pipe", Pipe(Cursor::new(bytes.clone()))).unwrap();
+        let why = format!("{:#}", write(&pipe).unwrap_err());
+        assert!(
+            why.ends_with("; the same stream given by its name is read up to them"),
+            "{why}"
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        write(&Source::memory("memory", bytes)).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

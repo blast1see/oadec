@@ -15,7 +15,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{Builder, JoinHandle};
 use std::time::Instant;
 
@@ -55,7 +55,7 @@ use crate::source::{Walk, Watcher};
 
 mod ahead;
 mod tap;
-use ahead::{Begins, First, look_ahead, own_channels};
+use ahead::{Asking, Begins, First, look_ahead, own_channels};
 pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
 pub use tap::{
     ClipGainStart, JocTap, TapOptions, TapSlot, TapStart, check_tap_dir, tap_args, tap_to_dir,
@@ -2869,25 +2869,30 @@ pub fn write_as(
     // Channels alone can come before the first objects. A render plays them
     // beside those; any other output is of the objects, and leaves the time of
     // the channels silent, or out where every part has a set of its own. Such
-    // an output is not held up by a stream read as it arrives.
-    let looks = channels_play || source.is_at_hand();
-    let (begins, again) = if looks {
-        look_ahead(source, policy, opts, sparse)?
-    } else {
-        (Begins::Unknown, None)
-    };
-    let stream = again.as_ref().unwrap_or(source);
-    let (mut first, may_begin_alone) = match begins {
-        Begins::Alone => return Err(refuse(NO_JOC.to_string())),
-        Begins::Unknown if looks => {
-            return Err(refuse(format!(
-                "{NO_JOC}, and no objects come in the first 64 MiB of a stream read as it arrives"
-            )));
+    // an output is not held up by a stream read as it arrives. One that can be
+    // read again is looked into where its decode comes to channels alone.
+    let opening = |begins: Begins| -> Result<Option<Box<First>>> {
+        match begins {
+            Begins::Alone => Err(refuse(NO_JOC.to_string())),
+            Begins::Unknown => Err(refuse(format!(
+                "{NO_JOC}, and no objects come in the first 64 MiB of a stream read as it \
+                 arrives; the same stream given by its name is read up to them"
+            ))),
+            Begins::Before(first) => Ok(channels_play.then_some(first)),
+            Begins::Otherwise => Ok(None),
         }
-        Begins::Unknown => (None, true),
-        Begins::Before(first) => (channels_play.then_some(first), true),
-        Begins::Otherwise => (None, false),
     };
+    let (mut first, mut may_begin_alone) = (None, !channels_play && !source.is_at_hand());
+    let mut again = None;
+    if channels_play && source.is_once() {
+        let (begins, whole) = look_ahead(source, policy, opts, sparse)?;
+        may_begin_alone = matches!(begins, Begins::Before(_));
+        first = opening(begins)?;
+        again = Some(whole);
+    }
+    let stream = again.as_ref().unwrap_or(source);
+    let mut asking = Asking::new(source.is_at_hand());
+    let beginning: Mutex<Option<Begins>> = Mutex::new(None);
     let mut decoder = ProgramDecoder::with_config(core, core_config(opts))
         .with_crc_policy(policy)
         .keeping_seams(opts.fill_missing);
@@ -2898,11 +2903,10 @@ pub fn write_as(
     let mut core_samples: u64 = 0;
     let mut tally = Tally::default();
     let mut joc_counter = JocCounter::default();
-    let heard = first.as_ref().map(|first| first.channels.clone());
     let watching = || {
-        JocWatch::new(channels_play)
-            .behind_channels(heard.clone())
-            .following(opts.split)
+        let mut watch = JocWatch::new(channels_play).following(opts.split);
+        watch.behind_channels(first.as_deref().map(|first| &first.channels[..]));
+        watch
     };
     let (mut watch, mut ahead) = (watching(), watching());
     let mut frames_without_joc: u64 = 0;
@@ -2951,6 +2955,16 @@ pub fn write_as(
         }
         let carrier = &frame.metadata_part().decoded;
         let payloads = programme_payloads(frame, sparse);
+        if program.is_none()
+            && let Some(begins) = beginning
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        {
+            may_begin_alone = matches!(begins, Begins::Before(_));
+            first = opening(begins)?;
+            watch.behind_channels(first.as_deref().map(|first| &first.channels[..]));
+        }
         let (group, change, stop) = watch.take(frame, &payloads);
         let seen = JocSeen::with(frame, &payloads);
         // channels alone before the first objects, or between two sets
@@ -3392,6 +3406,12 @@ pub fn write_as(
         &mut decoder,
         &mut frame_bytes,
         &mut |frame| {
+            if let Some(begins) = asking.take(frame, source, policy, opts, sparse) {
+                if let (Begins::Before(first), true) = (&begins, channels_play) {
+                    ahead.behind_channels(Some(&first.channels));
+                }
+                *beginning.lock().unwrap_or_else(PoisonError::into_inner) = Some(begins);
+            }
             // the matrices are read once, where they are used, and under
             // split nothing ends the pass
             if opts.split || ahead.goes_on(frame) {
