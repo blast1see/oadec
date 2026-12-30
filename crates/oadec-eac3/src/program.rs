@@ -3675,15 +3675,22 @@ mod tests {
             ..silence(StreamType::Independent)
         };
         let mut dec = r21_p1_limited(2000, false, LayoutPolicy::Fixed);
+        // the second hands on what it was handed, once
         assert!(r21_p1_group_of(&mut dec, 0, 3072, vec![bad()]).is_none());
-        assert_eq!(dec.stats().silence_left_out, 1536, "the output has no rate");
+        assert!(r21_p1_group_of(&mut dec, 0, 0, vec![bad()]).is_none());
+        let groups = 2 * 1536;
+        assert_eq!(
+            dec.stats().silence_left_out,
+            groups,
+            "the output has no rate"
+        );
         let left = |dec: &R21P1| dec.silence_allowance().unwrap().fits(48_000);
         assert_eq!(left(&dec), 2000);
         let first = r21_p1_group(&mut dec, 0, &[true]).expect("a sound group");
         assert_eq!((first.index, first.leading_silence), (0, 2000));
-        assert_eq!((first.leading_crc_frames, first.groups_left_out), (2, 1));
-        assert_eq!(first.silence_left_out, 1072 + 1536);
-        assert_eq!(dec.stats().silence_left_out, 1072 + 1536);
+        assert_eq!((first.leading_crc_frames, first.groups_left_out), (2, 2));
+        assert_eq!(first.silence_left_out, 1072 + groups);
+        assert_eq!(dec.stats().silence_left_out, 1072 + groups);
         assert_eq!(left(&dec), 0);
 
         // what the bytes of groups left out give is the next decoder's too
