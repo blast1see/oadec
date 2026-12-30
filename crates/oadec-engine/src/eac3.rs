@@ -3193,7 +3193,6 @@ fn add_stats(all: &mut oadec_eac3::ProgramStats, more: &oadec_eac3::ProgramStats
     all.duplicate_substream_frames += more.duplicate_substream_frames;
     all.stalled_substreams += more.stalled_substreams;
     all.missing_substream_frames += more.missing_substream_frames;
-    all.leading_silence_dropped += more.leading_silence_dropped;
     all.max_pending_groups = all.max_pending_groups.max(more.max_pending_groups);
     for (key, n) in &more.decode_errors {
         *all.decode_errors.entry(*key).or_default() += n;
@@ -4443,10 +4442,6 @@ fn findings(p: &Pass, sync_errors: u64, skipped: u64) -> Findings {
         "E-AC-3 syncframes concealed after CRC failure",
     );
     f.note(p.headers_lost, HEADERS_LOST);
-    f.note(
-        p.program.leading_silence_dropped,
-        "samples of silence at the beginning left out, more than 16 for each byte of its damaged syncframes",
-    );
     f.first_problem(p.first_fault.as_deref());
     f.note(p.missing.filled(), "gaps filled with silence");
     p.missing.tell(&mut f);
