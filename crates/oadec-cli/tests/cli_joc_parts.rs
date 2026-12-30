@@ -459,8 +459,9 @@ fn r20_p7_the_limit_of_a_pipe_is_of_the_bytes_of_the_stream() {
         oadec(&["decode", input, "--render", "5.1", "-o", &out], bytes)
     };
     let small = [plain(FIVE, 4), scene(0, 4)].concat();
-    let film_of = film(&small, 3 * HELD / 2 / 4);
-    assert!(film_of.len() > HELD + HELD / 2);
+    // five pictures are ahead of the first objects
+    let film_of = film(&small, HELD / 4);
+    assert!(film_of.len() > 2 * HELD);
     let ran = render("-", Some(&film_of));
     assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
     assert_eq!(into.names(), ["o.wav"]);
