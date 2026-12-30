@@ -887,11 +887,10 @@ impl SilenceAllowance {
 struct LeftOut {
     groups: u64,
     samples: u64,
-    /// Silence before a group left out: what of it fits, once the output has
-    /// a rate, and until then all of it.
+    /// Until the output has a rate, the silence before the groups left out
+    /// and what they give: [`GroupSlot::leading_silence`],
+    /// [`GroupSlot::leading_bytes`] and [`GroupSlot::core_bytes`].
     leading: u64,
-    /// Until then, what the groups left out give: [`GroupSlot::leading_bytes`]
-    /// and [`GroupSlot::core_bytes`].
     leading_bytes: u64,
     core_bytes: u64,
     crc_frames: u64,
@@ -2292,9 +2291,7 @@ impl ProgramDecoder {
         let core = &merged.parts[0].decoded;
         let rate = self.rate.unwrap_or(core.header.sample_rate);
         let left_out = &mut self.left_out;
-        if self.rate.is_none() {
-            g.leading_silence += std::mem::take(&mut left_out.leading);
-        }
+        g.leading_silence += std::mem::take(&mut left_out.leading);
         left_out.leading_bytes += g.leading_bytes;
         allowance.earn(left_out.leading_bytes);
         let leading = allowance.spend(g.leading_silence, rate);
@@ -2473,7 +2470,6 @@ impl ProgramDecoder {
         let Merged { parts, mut layout } = merged;
         let left_out = std::mem::take(&mut self.left_out);
         let index = g.index - self.groups_left_out;
-        let leading_silence = g.leading_silence + left_out.leading;
         let leading_crc_frames = g.leading_crc_frames + left_out.crc_frames;
         // which substream a channel comes in is not what the programme is
         if let Some(before) = &self.layout {
@@ -2496,7 +2492,7 @@ impl ProgramDecoder {
             return ProgramFrame {
                 index,
                 offset: g.offset,
-                leading_silence,
+                leading_silence: g.leading_silence,
                 leading_crc_frames,
                 layout,
                 parts,
@@ -2555,7 +2551,7 @@ impl ProgramDecoder {
         ProgramFrame {
             index,
             offset: g.offset,
-            leading_silence,
+            leading_silence: g.leading_silence,
             leading_crc_frames,
             layout,
             parts,
@@ -3471,29 +3467,31 @@ mod tests {
     /// are keep one row of numbers, and the next one says what is missing.
     #[test]
     fn r21_p1_silence_past_the_allowance_is_left_out() {
-        let mut dec = r21_p1_limited(3 * 1536, false, LayoutPolicy::Fixed);
-        assert!(r21_p1_group(&mut dec, 0, &[true]).is_some());
-        let kept: Vec<bool> = (0..30)
-            .map(|_| r21_p1_group(&mut dec, 8, &[false]).is_some())
-            .collect();
-        // three from the reserve, and one for each 1536 samples of 128
-        let of_bytes = |n: usize| (n + 1) * 8 * 16 / 1536;
-        let want: Vec<bool> = (0..30)
-            .map(|n| n < 3 || of_bytes(n) > of_bytes(n - 1))
-            .collect();
-        assert_eq!(kept, want);
-        assert_eq!(kept.iter().filter(|kept| **kept).count(), 5);
-        let last = r21_p1_group(&mut dec, 2000, &[true]).expect("a sound group");
-        assert_eq!(last.index, 6, "the groups delivered are numbered on");
-        assert_eq!((last.groups_left_out, last.silence_left_out), (6, 6 * 1536));
-        // of its own, and of the group right before it
-        assert_eq!((last.departed_substreams, last.departed_left_out), (1, 1));
-        assert_eq!(dec.stats().silence_left_out, 25 * 1536);
-        assert_eq!(dec.stats().groups, 7);
-        assert!(!dec.stats().is_clean());
-        let after = r21_p1_group(&mut dec, 2000, &[true]).expect("a sound group");
-        assert_eq!((after.index, after.groups_left_out), (7, 0));
-        assert_eq!((after.silence_left_out, after.departed_left_out), (0, 0));
+        for layout in [LayoutPolicy::Fixed, LayoutPolicy::Follow] {
+            let mut dec = r21_p1_limited(3 * 1536, false, layout);
+            assert!(r21_p1_group(&mut dec, 0, &[true]).is_some());
+            let kept: Vec<bool> = (0..30)
+                .map(|_| r21_p1_group(&mut dec, 8, &[false]).is_some())
+                .collect();
+            // three from the reserve, and one for each 1536 samples of 128
+            let of_bytes = |n: usize| (n + 1) * 8 * 16 / 1536;
+            let want: Vec<bool> = (0..30)
+                .map(|n| n < 3 || of_bytes(n) > of_bytes(n - 1))
+                .collect();
+            assert_eq!(kept, want);
+            assert_eq!(kept.iter().filter(|kept| **kept).count(), 5);
+            let last = r21_p1_group(&mut dec, 2000, &[true]).expect("a sound group");
+            assert_eq!(last.index, 6, "the groups delivered are numbered on");
+            assert_eq!((last.groups_left_out, last.silence_left_out), (6, 6 * 1536));
+            // of its own, and of the group right before it
+            assert_eq!((last.departed_substreams, last.departed_left_out), (1, 1));
+            assert_eq!(dec.stats().silence_left_out, 25 * 1536);
+            assert_eq!(dec.stats().groups, 7);
+            assert!(!dec.stats().is_clean());
+            let after = r21_p1_group(&mut dec, 2000, &[true]).expect("a sound group");
+            assert_eq!((after.index, after.groups_left_out), (7, 0));
+            assert_eq!((after.silence_left_out, after.departed_left_out), (0, 0));
+        }
     }
 
     /// Without an allowance every group comes out.
