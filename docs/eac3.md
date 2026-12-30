@@ -1531,14 +1531,18 @@ Most of what the sections above say was found against other decoders, and a
 test written by the author of the code it tests repeats the author's reading.
 `tools/eac3_reference` is a second reading: a program that works out the
 stages of a decode from the text of TS 102 366 V1.4.1 alone, written without
-sight of this decoder and frozen before the two were compared.
-`crates/oadec-eac3/src/reference_tests.rs` holds the decoder to it.
+sight of this decoder and frozen before the two were compared. Its first part
+has the stages every channel goes through; `hybrid/aht.py` was written a round
+later, in the same way, for the adaptive hybrid transform.
+`crates/oadec-eac3/src/reference_tests.rs` holds the decoder to both.
 
 **What is verified this way.** The tables of the allocation, the frame
 strategies, the sub-bands and default structures and the notch are compared
 row by row, and the window with table 6.33. The stages are compared on chosen
 cases, which visit a part of the rows of some tables: 249 of the 256 of
-`latab`, all 64 of `baptab`, and two of the 32 notches.
+`latab`, all 64 of `baptab`, and two of the 32 notches. Of the hybrid transform
+the pointer table, the widths, the constants of table E.2.6 and all 956 vectors
+of clause E.3 are compared.
 
 | Stage | Clause | Agreement |
 |---|---|---|
@@ -1550,6 +1554,10 @@ cases, which visit a part of the rows of some tables: 249 of the 256 of
 | Inverse transform, long and short, and the overlap | 6.9.4, steps 1 to 6 without the saturation | within 1e-12 of the sum of the coefficients, with this decoder's window |
 | The window | table 6.33 | within 6e-6, of five decimals printed |
 | Spectral extension, with its notch | E.2.6 | within 1e-12 of the sum of what it is made from |
+| Hybrid transform: which channels send a bit for it, and in which order | E.1.2.3, E.2.4.2 | exact |
+| Its pointers | E.2.4.3 | exact |
+| Its gains, codes and vectors, and where a payload lies among the mantissas of the other channels | E.1.2.4, E.2.4.2, E.2.4.4 | exact, every bit position |
+| Its mantissas and the transform across the six blocks | E.2.4.4, E.2.4.5 | as far as the 2^-15 a mantissa is cut to, cosines of 13 bits and the 15 bits of a coefficient allow; with those three cuts applied to the reference, equal |
 
 The dither and the noise of the extension are the decoder's own in these
 tests: the standard leaves them open, and the reference takes them as given.
@@ -1566,6 +1574,33 @@ the decoder would then have been misread for both. The order of the stages was
 the decoder's as well: that rematrixing comes before the extension rests on
 the measurement against Dolby's decoder above, and is not shown by this
 comparison.
+
+**Frames with the hybrid transform** were left out of that and compared a round
+later: all 25 305 in 13 files, 25 273 by content, of which 15 036 have spectral
+extension and 2 493 enhanced coupling. The bits that say which channels have the
+transform, the exponents, the pointers, the gains, every code and the end of
+every channel and block were read by the reference out of the bits of the frame
+and are the same, and the 49,5 million coefficients behind the transform are
+those of the table above. What the reference was told is as before. On 51 of the
+frames, the first, the middle and the last of each kind in each file, the
+reference was followed further, through coupling, rematrixing, extension and the
+inverse transform to the samples, and nothing but the precision of the
+coefficients lies between the two.
+
+In a frame with enhanced coupling that goes as far as the reference does. The
+exponents, pointers, gains, codes and the six coefficients of the enhanced
+coupling channel itself are compared, and the channels that are not coupled. What
+the coupled channels get out of it, and the extension and the samples made from
+that, are not: the synthesis is not in the reference.
+
+Two things the first comparison had left open were looked at on the same frames.
+The coefficients an extension copies from are those the reference names, for each
+of 15,7 million copied. And the low-frequency compensation of an enhanced
+coupling channel, below, is all that sets the two allocations apart: of 14 958
+the 12 785 in which none of the bands up to 20 lies 256 above the one before are
+the same at every step. In the other 2 173 the excitation differs below band 22,
+by no more than the compensation that step sets off, and nothing differs from
+there on.
 
 Where the two differ, the difference is one this page describes:
 
@@ -1587,6 +1622,21 @@ Where the two differ, the difference is one this page describes:
   The tests compare such a channel from band 22 on.
 - A mantissa code above its range is read as the highest of the range; the
   standard gives it no value.
+- A composite gain of the hybrid transform of 27 to 31 has a first digit the
+  standard gives no gain. The length of the codes behind it is then unknown, and
+  the decoder refuses the frame; the reference stops there as well. None of the
+  25 305 frames has one.
+- The lowest code of the hybrid transform's plain quantizer has no value in the
+  standard. The decoder gives it what the formula of the others would. It is in
+  none of those frames.
+- A large code below nought is the mirror of the one above it here, where table
+  E.2.6 prints a rounded constant for each side: less than 1,25 units of 2^-15
+  apart.
+- The dither of a channel with the hybrid transform goes in behind the transform,
+  block by block, which the reference has as its second reading, and a coupling
+  channel's behind the coupling. Both were measured on Dolby's decoder.
+- Left and right of a rematrixed channel with the hybrid transform are rounded by
+  the exponents the coefficients come out with, not by those of the stream.
 - The clause saturates its output. This decoder hands out what the transform
   gives.
 - Exponents come in groups of three, and the last group of a channel can reach
@@ -1599,10 +1649,11 @@ Where the two differ, the difference is one this page describes:
 reason above, and in the tests because their frames come from a writer that
 knows the syntax as the decoder does (`tools/eac3_reference/frames.py`). A
 field that writer and decoder both take for another would not show. Neither do
-the adaptive hybrid transform and its pointers, the synthesis of enhanced
-coupling, in either profile, transient pre-noise processing, and the generators
-of the dither and the noise. The sign of a phase flag has been compared on
-written frames only: no stream at hand has one set.
+the synthesis of enhanced coupling, in either profile, transient pre-noise
+processing, and the generators of the dither and the noise. What the coefficients
+without bits of a hybrid-transform coupling channel get is measured, not in the
+standard, and the reference says only which they are. The sign of a phase flag
+has been compared on written frames only: no stream at hand has one set.
 
 ## Delta bit allocation, on frames written for it
 

@@ -2,10 +2,15 @@
 
 Not part of the independent reference: written with the decoder at hand, from
 the syntax of ETSI TS 102 366 V1.4.1 clauses E.1.2.1 to E.1.2.4. A frame is an
-independent substream of one block, or of two where the second sends nothing
-but its mantissas and reuses the rest. The error check is left at nought: the
-frames are for a parser of frames, not for a decoder of streams.
+independent substream of one, two or six blocks. The blocks after the first
+send their mantissas and reuse the rest, but that a channel of six blocks may
+send new exponents and the coupling strategy may be said again: a channel that
+does neither may be coded with the adaptive hybrid transform. The error check
+is left at nought: the frames are for a parser of frames, not for a decoder of
+streams.
 """
+
+NUMBLKSCOD = {1: 0, 2: 1, 6: 3}
 
 
 def write(acmod, channels, lfe=None, fscod=0, cpl=None, ecpl=None, spx=None, remat=(),
@@ -17,9 +22,16 @@ def write(acmod, channels, lfe=None, fscod=0, cpl=None, ecpl=None, spx=None, rem
     channel, its leaks and its strategy; `spx` the strategy of the extension.
     `mantissas` has the bits of each block, "0" and "1". Gives the frame and
     the bit at which the mantissas of each block begin.
+
+    In a frame of six blocks `dithflag` may be a list of six, `later` has the
+    exponents sent after the first block (`strategy`, `absexp` and `gexp` by
+    block), and `aht` says that a channel is coded with the hybrid transform.
+    `restated` of a coupling channel are the blocks that say its strategy
+    again. With `code` in every channel but the LFE the strategies of the
+    exponents go as the codes of a frame, and it is the caller who has them
+    mean the same.
     """
     blocks = len(mantissas)
-    assert blocks in (1, 2)
     starts = []
     bits = []
 
@@ -30,12 +42,19 @@ def write(acmod, channels, lfe=None, fscod=0, cpl=None, ecpl=None, spx=None, rem
         bits.append(f"{value:0{width}b}")
 
     joint = cpl or ecpl
+
+    def strategy(c, blk):
+        return c["strategy"] if blk == 0 else c.get("later", {}).get(blk, {"strategy": 0})["strategy"]
+
+    def restated(blk):
+        return blk == 0 or blk in joint.get("restated", ())
+
     # E.1.2.1 and E.1.2.2
     put(0x0b77, 16)
     put(0, 2+3)
     put(size//2-1, 11)
     put(fscod, 2)
-    put(blocks-1, 2)            # numblkscod
+    put(NUMBLKSCOD[blocks], 2)
     put(acmod, 3)
     put(int(lfe is not None), 1)
     put(16, 5)
@@ -45,37 +64,55 @@ def write(acmod, channels, lfe=None, fscod=0, cpl=None, ecpl=None, spx=None, rem
         put(31, 5)
         put(0, 1)
     put(0, 1+1)                 # mixmdate, infomdate
-    put(0, 1)                   # convsync
+    put(0, int(blocks != 6))    # convsync
     put(0, 1)                   # addbsie
     # E.1.2.3
+    hybrid = [c for c in ([joint] if joint else [])+list(channels)+([lfe] if lfe is not None else [])
+              if once(c, blocks)]
+    framed = "code" in channels[0]
+    if blocks == 6:
+        put(int(not framed), 1)  # expstre
+        put(int(any(c.get("aht") for c in hybrid)), 1)
     put(2, 2)                   # snroffststr: an offset for every channel
     put(0, 1)                   # transproce
     put(0b1111111, 7)           # blkswe, dithflage, bamode, frmfgaincode, dbaflde, skipflde,
     if acmod > 1:               # spxattene
         put(int(joint is not None), 1)
-        put(0, blocks-1)        # cplstre
-    for again in range(blocks):
+        for b in range(1, blocks):
+            put(int(joint is not None and restated(b)), 1)      # cplstre
+            if joint and restated(b):
+                put(1, 1)
+    for b in range(blocks):
+        if framed:
+            break
         if joint:
-            put(0 if again else joint["strategy"], 2)
+            put(strategy(joint, b), 2)
         for c in channels:
-            put(0 if again else c["strategy"], 2)
+            put(strategy(c, b), 2)
+    if framed:
+        for c in ([joint] if joint else [])+list(channels):
+            put(c["code"], 5)
     if lfe is not None:
-        put(1, 1)
-        put(0, blocks-1)
-    put(0, 1)                   # convexpstre
+        for b in range(blocks):
+            put(strategy(lfe, b), 1)
+    put(0, 5*len(channels) if blocks == 6 else 1)       # convexpstr, convexpstre
+    if any(c.get("aht") for c in hybrid):
+        for c in hybrid:
+            put(int(c.get("aht", 0)), 1)
     for c in channels:
         att = c.get("spxattencod")
         put(int(att is not None), 1)
         if att is not None:
             put(att, 5)
-    put(0, blocks-1)            # blkstrtinfoe
+    put(0, int(blocks > 1))     # blkstrtinfoe
 
     # E.1.2.4
-    def opening():
+    def opening(blk):
         for c in channels:
             put(c.get("blksw", 0), 1)
         for c in channels:
-            put(c.get("dithflag", 0), 1)
+            dith = c.get("dithflag", 0)
+            put(dith if isinstance(dith, int) else dith[blk], 1)
         put(0, 1)               # dynrnge
         if acmod == 0:
             put(0, 1)
@@ -91,8 +128,42 @@ def write(acmod, channels, lfe=None, fscod=0, cpl=None, ecpl=None, spx=None, rem
         starts.append(sum(map(len, bits)))
         bits.append(words)
 
+    def coupling_strategy():
+        put(int(ecpl is not None), 1)
+        if acmod != 2:
+            for c in channels:
+                put(int(coupled(c)), 1)
+        if cpl:
+            if acmod == 2:
+                put(int(cpl.get("phsflg") is not None), 1)
+            put(cpl["cplbegf"], 4)
+            if not spx:
+                put(cpl["cplendf"], 4)
+            joins(put, cpl["cplbndstrc"])
+        else:
+            put(ecpl["ecplbegf"], 4)
+            if not spx:
+                put(ecpl["ecplendf"], 4)
+            joins(put, ecpl["ecplbndstrc"])
+
+    def all_exponents(blk):
+        """The bandwidths and the exponents this block sends."""
+        def sent(c):
+            return c if blk == 0 else c.get("later", {}).get(blk)
+        for c in channels:
+            if sent(c) and not coupled(c) and "spxco" not in c:
+                put(c["chbwcod"], 6)
+        if joint and sent(joint):
+            exponents(put, sent(joint))
+        for c in channels:
+            if sent(c):
+                exponents(put, sent(c))
+                put(0, 2)       # gainrng
+        if lfe is not None and sent(lfe):
+            exponents(put, sent(lfe))
+
     every = ([joint] if joint else [])+list(channels)+([lfe] if lfe is not None else [])
-    opening()
+    opening(0)
     put(int(spx is not None), 1)
     if spx:
         if acmod != 1:
@@ -111,18 +182,9 @@ def write(acmod, channels, lfe=None, fscod=0, cpl=None, ecpl=None, spx=None, rem
                     put(e, 4)
                     put(m, 2)
     if joint:
-        put(int(ecpl is not None), 1)
-        if acmod != 2:
-            for c in channels:
-                put(int(coupled(c)), 1)
+        coupling_strategy()
     if cpl:
         phase = cpl.get("phsflg")
-        if acmod == 2:
-            put(int(phase is not None), 1)
-        put(cpl["cplbegf"], 4)
-        if not spx:
-            put(cpl["cplendf"], 4)
-        joins(put, cpl["cplbndstrc"])
         for c in channels:
             if "cplco" in c:
                 master, exps, mants = c["cplco"]
@@ -134,10 +196,6 @@ def write(acmod, channels, lfe=None, fscod=0, cpl=None, ecpl=None, spx=None, rem
             for f in phase:
                 put(f, 1)
     if ecpl:
-        put(ecpl["ecplbegf"], 4)
-        if not spx:
-            put(ecpl["ecplendf"], 4)
-        joins(put, ecpl["ecplbndstrc"])
         put(0, 1)               # ecplangleintrp
         first = True
         for c in channels:
@@ -151,16 +209,7 @@ def write(acmod, channels, lfe=None, fscod=0, cpl=None, ecpl=None, spx=None, rem
                 first = False
     for f in remat:
         put(f, 1)
-    for c in channels:
-        if not coupled(c) and "spxco" not in c:
-            put(c["chbwcod"], 6)
-    if joint:
-        exponents(put, joint)
-    for c in channels:
-        exponents(put, c)
-        put(0, 2)               # gainrng
-    if lfe is not None:
-        exponents(put, lfe)
+    all_exponents(0)
     put(1, 1)                   # baie
     for value, width in zip(ba, (2, 2, 2, 2, 3), strict=True):
         put(value, width)
@@ -183,12 +232,14 @@ def write(acmod, channels, lfe=None, fscod=0, cpl=None, ecpl=None, spx=None, rem
                 put(length, 4)
                 put(value, 3)
     closing(mantissas[0])
-    if blocks == 2:
-        opening()
+    for blk in range(1, blocks):
+        opening(blk)
         put(0, 1)               # spxstre
         for c in channels:
             if spx and "spxco" in c:
                 put(0, 1)       # spxcoe
+        if joint and restated(blk):
+            coupling_strategy()
         if ecpl:
             put(0, 1)           # ecplangleintrp
         first = True
@@ -200,15 +251,21 @@ def write(acmod, channels, lfe=None, fscod=0, cpl=None, ecpl=None, spx=None, rem
                 first = False
         if acmod == 2:
             put(0, 1)           # rematstr
+        all_exponents(blk)
         put(0, 1+1)             # baie, snroffste
         gains()
         if joint:
             put(0, 1)           # cplleake
         put(0, 1)               # deltbaie
-        closing(mantissas[1])
+        closing(mantissas[blk])
     text = "".join(bits)
     assert len(text)+18 <= size*8, len(text)
     return int(text.ljust(size*8, "0"), 2).to_bytes(size, "big"), starts
+
+
+def once(c, blocks):
+    """Whether a channel of these fields may have the hybrid transform."""
+    return blocks == 6 and not any(x["strategy"] for x in c.get("later", {}).values()) and not c.get("restated")
 
 
 def coupled(c):
