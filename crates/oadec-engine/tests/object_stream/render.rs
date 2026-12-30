@@ -420,6 +420,26 @@ fn the_example_renders_what_is_delivered_of_a_damaged_and_a_changing_stream() {
     assert!(render == rendered(&first, 257, Wrong::Nothing).1);
 }
 
+/// A stream that begins with channels alone is refused, though the engine
+/// plays it: the reader opens at objects only.
+#[test]
+fn the_example_refuses_a_stream_that_begins_with_channels_alone() {
+    let channels = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-51-hybrid-coupled.ec3");
+    let bytes = [channels, fixture_of_other_objects()].concat();
+    assert!(
+        reference("channels-first", &bytes)
+            .iter()
+            .any(|&v| v != 0.0)
+    );
+    let mut out = Vec::new();
+    let error = object_render::render(&bytes[..], &mut out).unwrap_err();
+    assert!(
+        matches!(error.downcast_ref(), Some(ObjectError::NoObjects)),
+        "{error:?}"
+    );
+    assert!(out.is_empty());
+}
+
 /// An output that fails ends the render at once, with its own error.
 #[test]
 fn the_example_stops_where_its_output_fails() {
