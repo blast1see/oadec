@@ -8,25 +8,31 @@
 //! again is not read ahead at all unless its decode meets channels alone
 //! before any objects ([`Opening`]).
 
-use std::io::{self, Cursor, Read};
+use std::collections::VecDeque;
+use std::fmt;
+use std::io::{self, Read};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use anyhow::{Result, bail};
+use anyhow::{Error, Result};
 use oadec_eac3::program::ProgramLayout;
 use oadec_eac3::{ChannelLoc, OnCrcError, ProgramDecoder, ProgramFrame};
 use oadec_emdf::joc::{Joc, JocHeader, SparseReading};
 use oadec_emdf::oamd::Oamd;
+use oadec_spatial::Program;
 
 use super::{FramePayloads, core_config, programme_payloads};
 use crate::damf::Options;
 use crate::eac3::{Cut, Rate, for_each_cut};
-use crate::joc_part::{JocSeen, JocWatch, Stop};
-use crate::source::{Reader, Source, Walk, Watcher};
+use crate::joc_part::{Found, JocSeen, JocWatch, Stop};
+use crate::source::{Reader, Source};
 
 /// How much of a stream read once, as it arrives, is held while its first
 /// objects are looked for: the read-ahead of a TrueHD stream holds as much.
 /// The unit tests come to the end of less.
 const HELD: usize = if cfg!(test) { 1 << 19 } else { 64 << 20 };
+/// The first read, and the pieces what is held is kept and given back in.
+const FEW: usize = 16 << 10;
+const PIECE: usize = 1 << 20;
 
 /// What an output of objects opens with: the first payloads that are used.
 #[derive(Debug)]
@@ -39,6 +45,17 @@ pub(super) struct First {
     pub(super) channels: Vec<ChannelLoc>,
 }
 
+impl First {
+    /// What the first group with objects is held to.
+    pub(super) fn found(&self) -> Found {
+        Found {
+            channels: self.channels.clone(),
+            shape: self.header.into(),
+            program: Program::from_oamd(&self.oamd),
+        }
+    }
+}
+
 /// How a stream begins.
 #[derive(Debug)]
 pub(super) enum Begins {
@@ -48,7 +65,8 @@ pub(super) enum Begins {
     Before(Box<First>),
     /// With channels alone, and no objects come.
     Alone,
-    /// With channels alone, and no objects come in what is held of it.
+    /// With channels alone, damage before them or not, and no objects come in
+    /// what is held of it.
     Unknown,
 }
 
@@ -117,7 +135,7 @@ impl Asking {
         policy: OnCrcError,
         opts: &Options,
         sparse: SparseReading,
-    ) -> Option<Begins> {
+    ) -> Option<Result<Begins>> {
         if self.opening != Opening::Unsaid {
             return None;
         }
@@ -125,8 +143,8 @@ impl Asking {
         self.groups += 1;
         self.opening = Opening::of(frame, &programme_payloads(frame, sparse), leading);
         (self.opening == Opening::Channels).then(|| {
-            let quiet = source.clone().watched(Arc::new(Quiet));
-            begins(&quiet, policy, opts, sparse)
+            let looked = Source::once(source.name(), Growing::new(source.open()?))?;
+            begins(&looked, policy, opts, sparse)
         })
     }
 }
@@ -138,7 +156,7 @@ pub(super) fn look_ahead(
     policy: OnCrcError,
     opts: &Options,
     sparse: SparseReading,
-) -> io::Result<(Begins, Source)> {
+) -> Result<(Begins, Source)> {
     look_ahead_of(source, policy, opts, sparse, HELD)
 }
 
@@ -148,96 +166,172 @@ fn look_ahead_of(
     opts: &Options,
     sparse: SparseReading,
     held: usize,
-) -> io::Result<(Begins, Source)> {
+) -> Result<(Begins, Source)> {
     let kept = Arc::new(Mutex::new(Kept {
-        from: Some(source.open()?),
-        bytes: Vec::new(),
-        most: held,
-        full: false,
+        from: Growing::new(source.open()?),
+        pieces: VecDeque::new(),
+        room: held,
+        at: 0,
     }));
-    let looked = Source::once(source.name(), Shared(Arc::clone(&kept)))?;
-    let mut found = begins(&looked, policy, opts, sparse);
-    let mut kept = of(&kept);
-    if kept.full && matches!(found, Begins::Alone) {
-        found = Begins::Unknown;
-    }
-    let bytes = Cursor::new(std::mem::take(&mut kept.bytes));
-    let rest = kept.from.take().expect("the reader is taken once");
-    let mut again = Source::once(source.name(), bytes.chain(rest))?;
+    let looked = Source::once(source.name(), Ahead(Arc::clone(&kept)))?;
+    let found = begins(&looked, policy, opts, sparse)?;
+    let mut again = Source::once(source.name(), Again(kept))?;
     if let Some(watcher) = source.watcher() {
         again = again.watched(Arc::clone(watcher));
     }
     Ok((found, again))
 }
 
+/// A reader that is asked for a little first and for as much again as it has
+/// given from there on: most streams say how they begin in their first frames.
+#[derive(Debug)]
+struct Growing {
+    from: Reader,
+    given: usize,
+}
+
+impl Growing {
+    fn new(from: Reader) -> Self {
+        Self { from, given: 0 }
+    }
+}
+
+impl Read for Growing {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let most = buf.len().min(self.given.max(FEW));
+        let n = self.from.read(&mut buf[..most])?;
+        self.given = self.given.saturating_add(n);
+        Ok(n)
+    }
+}
+
 /// What a stream read once has given, for another to read it again.
 #[derive(Debug)]
 struct Kept {
-    from: Option<Reader>,
-    bytes: Vec<u8>,
-    most: usize,
-    full: bool,
+    from: Growing,
+    pieces: VecDeque<Vec<u8>>,
+    /// How many bytes more there is room for.
+    room: usize,
+    /// How much of the first piece has been read again.
+    at: usize,
 }
 
-struct Shared(Arc<Mutex<Kept>>);
+impl Kept {
+    fn keep(&mut self, mut bytes: &[u8]) {
+        self.room -= bytes.len();
+        if let Some(last) = self.pieces.back_mut() {
+            let (fits, rest) = bytes.split_at(bytes.len().min(last.capacity() - last.len()));
+            last.extend_from_slice(fits);
+            bytes = rest;
+        }
+        if !bytes.is_empty() {
+            let mut piece = Vec::with_capacity(bytes.len().max(PIECE));
+            piece.extend_from_slice(bytes);
+            self.pieces.push_back(piece);
+        }
+    }
+}
 
 fn of(kept: &Mutex<Kept>) -> MutexGuard<'_, Kept> {
     kept.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-impl Read for Shared {
+/// Reads the stream and keeps what it reads, for as long as there is room.
+struct Ahead(Arc<Mutex<Kept>>);
+
+impl Read for Ahead {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let mut kept = of(&self.0);
-        if kept.bytes.len() >= kept.most {
-            kept.full = true;
-            return Err(io::Error::other("no more of the stream is held"));
+        if kept.room == 0 {
+            return Err(io::Error::other(End::Held));
         }
-        let n = kept.from.as_mut().map_or(Ok(0), |from| from.read(buf))?;
-        kept.bytes.extend_from_slice(&buf[..n]);
+        let most = buf.len().min(kept.room);
+        let n = kept.from.read(&mut buf[..most])?;
+        kept.keep(&buf[..n]);
         Ok(n)
     }
 }
 
-/// Nobody is told of the reading ahead.
-#[derive(Debug)]
-struct Quiet;
+/// Reads what was kept, of which every piece is let go once it has been read,
+/// and the rest of the stream behind it.
+struct Again(Arc<Mutex<Kept>>);
 
-impl Watcher for Quiet {
-    fn begin(&self, _: &'static str, _: u64) -> Box<dyn Walk> {
-        Box::new(Self)
+impl Read for Again {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut kept = of(&self.0);
+        let at = kept.at;
+        let Some(piece) = kept.pieces.front() else {
+            return kept.from.read(buf);
+        };
+        let n = buf.len().min(piece.len() - at);
+        buf[..n].copy_from_slice(&piece[at..at + n]);
+        if at + n == piece.len() {
+            kept.pieces.pop_front();
+            kept.at = 0;
+        } else {
+            kept.at += n;
+        }
+        Ok(n)
     }
 }
 
-impl Walk for Quiet {
-    fn at(&mut self, _: u64) {}
+/// What ends the reading ahead where the stream itself does not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// How the stream begins is known.
+    Known,
+    /// There is no room for more of it.
+    Held,
 }
 
-/// What ends the reading; nobody is told it.
-const FOUND: &str = "how the stream begins is known";
+impl fmt::Display for End {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Known => "how the stream begins is known",
+            Self::Held => "no more of the stream is held",
+        })
+    }
+}
 
-fn begins(source: &Source, policy: OnCrcError, opts: &Options, sparse: SparseReading) -> Begins {
+impl std::error::Error for End {}
+
+impl End {
+    fn of(e: &Error) -> Option<Self> {
+        let read = e.downcast_ref::<io::Error>().and_then(io::Error::get_ref);
+        let held = read.and_then(|e| e.downcast_ref());
+        held.or_else(|| e.downcast_ref()).copied()
+    }
+}
+
+/// How `source` begins. An error of reading or decoding it before that is
+/// known is the caller's to tell: the decode would come to it as well.
+fn begins(
+    source: &Source,
+    policy: OnCrcError,
+    opts: &Options,
+    sparse: SparseReading,
+) -> Result<Begins> {
     let mut core = opts.core;
     core.samples = false;
     let mut decoder = ProgramDecoder::with_config(core, core_config(opts)).with_crc_policy(policy);
     let mut rate = Rate::default();
-    let mut look = Look::new(sparse);
+    let mut look = Look::new(sparse, opts.split);
     let mut groups = |decoder: &mut ProgramDecoder| -> Result<()> {
         while let Some(frame) = decoder.pop() {
             if look.take(&frame) {
-                bail!(FOUND);
+                return Err(End::Known.into());
             }
         }
         Ok(())
     };
-    // what else ends it ends the decode after it as well, which says so
-    let _ = for_each_cut(source, policy, |cut| {
+    let read = for_each_cut(source, policy, |cut| {
         let Cut::Frame(input) = cut else {
             return Ok(());
         };
         if rate.left_at(&decoder, &input).is_some() {
             decoder.finish()?;
             groups(&mut decoder)?;
-            bail!(FOUND);
+            return Err(End::Known.into());
         }
         decoder.push_input(&input)?;
         groups(&mut decoder)
@@ -246,12 +340,18 @@ fn begins(source: &Source, policy: OnCrcError, opts: &Options, sparse: SparseRea
         decoder.finish()?;
         groups(&mut decoder)
     });
-    look.found()
+    let held = match read.map_err(|e| (End::of(&e), e)) {
+        Ok(()) | Err((Some(End::Known), _)) => false,
+        Err((Some(End::Held), _)) => true,
+        Err((None, e)) => return Err(e),
+    };
+    Ok(look.found(held))
 }
 
 /// The frame groups up to the first objects.
 struct Look {
     sparse: SparseReading,
+    follows: bool,
     watch: JocWatch,
     groups: u64,
     /// The group the channels alone began at.
@@ -260,10 +360,12 @@ struct Look {
 }
 
 impl Look {
-    fn new(sparse: SparseReading) -> Self {
+    /// `follows` where every part has an output of its own.
+    fn new(sparse: SparseReading, follows: bool) -> Self {
         Self {
             sparse,
-            watch: JocWatch::new(true),
+            follows,
+            watch: JocWatch::new(true).following(follows),
             groups: 0,
             channels: None,
             first: None,
@@ -282,8 +384,10 @@ impl Look {
             }
         }
         self.groups += 1;
-        // objects that are others before the output could open with them
-        if let (.., Some(Stop::Layout(_))) = self.watch.take(frame, &payloads) {
+        // objects that are others before the output could open with them end
+        // it, but where the next one opens with those
+        let stop = self.watch.take(frame, &payloads).2;
+        if matches!(stop, Some(Stop::Layout(_))) && !self.follows {
             return true;
         }
         if self.channels.is_none() || payloads.wait_for_programme(frame, true) {
@@ -301,9 +405,12 @@ impl Look {
         self.first.is_some()
     }
 
-    fn found(self) -> Begins {
+    /// What was found, up to where no more of the stream could be `held` or
+    /// up to its end.
+    fn found(self, held: bool) -> Begins {
         match (self.channels, self.first) {
             (Some(_), Some(first)) => Begins::Before(first),
+            (Some(_), None) if held => Begins::Unknown,
             (Some(0), None) => Begins::Alone,
             _ => Begins::Otherwise,
         }
@@ -312,15 +419,27 @@ impl Look {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
-    /// Bytes that come a few at a time, as those of a pipe do.
-    struct Pipe(Cursor<Vec<u8>>);
+    /// Bytes that come so many at a time at the most, as those of a pipe do,
+    /// and how many have come.
+    struct Pipe(Cursor<Vec<u8>>, usize, Arc<AtomicUsize>);
+
+    impl Pipe {
+        fn of(bytes: &[u8]) -> Self {
+            Self(Cursor::new(bytes.to_vec()), 1000, Arc::default())
+        }
+    }
 
     impl Read for Pipe {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let n = buf.len().min(1000);
-            self.0.read(&mut buf[..n])
+            let n = buf.len().min(self.1);
+            let n = self.0.read(&mut buf[..n])?;
+            self.2.fetch_add(n, Ordering::Relaxed);
+            Ok(n)
         }
     }
 
@@ -346,13 +465,22 @@ mod tests {
         // channels for longer than the head of a pipe is held anyway
         let ahead = five.repeat(200_000 / five.len() + 1);
         let both = [&ahead[..], &objects].concat();
-        for (bytes, room, begins) in [
-            (&both, HELD, "Before"),
-            (&both, 100_000, "Unknown"),
-            (&ahead, HELD, "Alone"),
-            (&objects, HELD, "Otherwise"),
+        // what is damaged says nothing of how much is held
+        let mut hurt = both.clone();
+        hurt[five.len() / 12 - 3] ^= 1;
+        let head = crate::eac3::SNIFF_BYTES;
+        for (bytes, room, at_once, begins) in [
+            (&both, HELD, 1000, "Before"),
+            (&both, 100_000, 1000, "Unknown"),
+            (&both, 100_000, usize::MAX, "Unknown"),
+            (&hurt, HELD, 1000, "Before"),
+            (&hurt, 100_000, 1000, "Unknown"),
+            (&ahead, HELD, 1000, "Alone"),
+            (&objects, HELD, usize::MAX, "Otherwise"),
         ] {
-            let pipe = Pipe(Cursor::new(bytes.clone()));
+            let mut pipe = Pipe::of(bytes);
+            pipe.1 = at_once;
+            let come = Arc::clone(&pipe.2);
             let source = Source::once("pipe", pipe).unwrap();
             let (found, again) = look_ahead_of(
                 &source,
@@ -363,6 +491,11 @@ mod tests {
             )
             .unwrap();
             assert!(format!("{found:?}").starts_with(begins), "{found:?}");
+            let come = come.load(Ordering::Relaxed);
+            assert!(come <= room.max(head), "{come} bytes");
+            if begins == "Otherwise" {
+                assert_eq!(come, head.min(bytes.len()));
+            }
             assert!(whole(&again) == *bytes);
         }
         // what comes of one that is at hand is the same
@@ -372,11 +505,45 @@ mod tests {
             &Options::default(),
             SparseReading::Measured,
         );
-        let Begins::Before(first) = found else {
+        let Ok(Begins::Before(first)) = found else {
             panic!("{found:?}");
         };
         // the objects are made of the channels their own group has
         assert_eq!((first.header.num_channels, first.channels.len()), (7, 8));
+    }
+
+    /// What was kept is let go piece by piece as it is read again, and is no
+    /// more than the bytes there were.
+    #[test]
+    fn r20_p7_what_is_held_of_a_pipe_is_given_back() {
+        let bytes: Vec<u8> = (0..3 * PIECE + 5).map(|i| (i % 251) as u8).collect();
+        let kept = Arc::new(Mutex::new(Kept {
+            from: Growing::new(Source::memory("bytes", bytes.clone()).open().unwrap()),
+            pieces: VecDeque::new(),
+            room: 2 * PIECE + 7,
+            at: 0,
+        }));
+        let mut buf = vec![0; 4 * PIECE];
+        let mut reads = Vec::new();
+        let mut ahead = Ahead(Arc::clone(&kept));
+        let e = loop {
+            match ahead.read(&mut buf) {
+                Ok(n) => reads.push(n),
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(End::of(&e.into()), Some(End::Held));
+        assert_eq!(reads[..3], [FEW, FEW, 2 * FEW]);
+        assert_eq!(reads.iter().sum::<usize>(), 2 * PIECE + 7);
+        let held = |kept: &Mutex<Kept>| of(kept).pieces.iter().map(Vec::capacity).sum::<usize>();
+        assert!(held(&kept) <= 3 * PIECE + 7, "{}", held(&kept));
+        let mut again = Again(Arc::clone(&kept));
+        let mut whole = vec![0; PIECE];
+        again.read_exact(&mut whole).unwrap();
+        assert_eq!(of(&kept).pieces.len(), 2);
+        again.read_to_end(&mut whole).unwrap();
+        assert!(whole == bytes);
+        assert_eq!(held(&kept), 0);
     }
 
     /// A render of a pipe with more channels ahead than are held is refused,
@@ -404,7 +571,7 @@ mod tests {
                 &mut io::sink(),
             )
         };
-        let pipe = Source::once("pipe", Pipe(Cursor::new(bytes.clone()))).unwrap();
+        let pipe = Source::once("pipe", Pipe::of(&bytes)).unwrap();
         let why = format!("{:#}", write(&pipe).unwrap_err());
         assert!(
             why.ends_with("; the same stream given by its name is read up to them"),

@@ -1150,8 +1150,10 @@ fn objects_of_a_dependent_substream_end_where_another_programme_follows() {
     // a render plays the channels of the other, all of them
     let set = render("dependent-render", &bytes);
     assert!(!set.partial);
-    // which are others than those of the objects, and none of them is lost
+    // which are others than those of the objects, and none of them is lost;
+    // only the substream that ends is still counted as one that stalls
     set.is_silent_about("mid-stream channel layout changes");
+    set.says("1 substreams flushed after they stopped supplying frames");
     set.says("frame group 24: the JOC objects end, and the channels go on alone");
     set.says("frame group 36: JOC objects begin after channels alone");
     set.is_silent_about("without the JOC payload");
@@ -1159,6 +1161,10 @@ fn objects_of_a_dependent_substream_end_where_another_programme_follows() {
     let (begin, end) = (25 * FRAME, 36 * FRAME - DECODER_DELAY);
     let part = &set.rows[begin..end];
     assert!(apart(part, &own[FRAME..], 0..part.len()) < 1e-6);
+    // where the substream is back before that, nothing is wrong
+    let bytes = [&objects[..], &frames(&five, 0, 4), &objects].concat();
+    let set = render("dependent-short", &bytes);
+    assert_eq!(set.verdict, Verdict::Clean, "{}", set.said);
 }
 
 /// The same substream can be lost beside the one it hangs on: that one states
@@ -2136,4 +2142,283 @@ fn r20_p7_a_short_frame_moves_the_parts_behind_it() {
         let behind = samples + 8 * FRAME + 256;
         assert!(apart(&set.rows, &coded, behind..all - DECODER_DELAY) < 1e-6);
     }
+}
+
+/// Frames of a stream with these channels and no objects, `n` of them.
+fn plain(channels: &str, n: usize) -> Vec<u8> {
+    let of = |name: &str| carrier::fixture(&format!("../oadec-eac3/tests/fixtures/{name}.ec3"));
+    match channels {
+        "2.0" => frames(&of("eac3-20-48000"), 0, n),
+        "5.0" => frames(&of("eac3-50"), 0, n),
+        "5.1" => frames(&carrier::fixture(FIVE), 0, n),
+        // an independent frame and a dependent one
+        "7.1" => {
+            let seven = carrier::fixture(TONES);
+            let group = seven.len() / independent(&seven).len();
+            seven[..n * group].to_vec()
+        }
+        _ => panic!("{channels}"),
+    }
+}
+
+/// The findings of `set` that its channels are others: how many, or none.
+fn others_told(set: &Set) -> u64 {
+    let what = " mid-stream channel layout changes";
+    let Some(at) = set.said.find(what) else {
+        return 0;
+    };
+    let digits = set.said[..at].rsplit(|c: char| !c.is_ascii_digit());
+    digits.into_iter().next().unwrap().parse().unwrap()
+}
+
+/// Every change among the channels of a part without objects is told once,
+/// back to those the stream begins with too, before, between and behind the
+/// objects; a part of one kind of channels that are all heard is not.
+#[test]
+fn r20_p7_every_change_of_channels_beside_objects_of_5_1_is_told() {
+    every_change_is_told(&stream(&[Back; 4]));
+}
+
+/// And beside those whose core has the channels of a dependent substream.
+#[test]
+fn r20_p7_every_change_of_channels_beside_objects_of_5_1_2_is_told() {
+    every_change_is_told(&carrier::fixture(DEPENDENT)[..4 * 4608]);
+}
+
+fn every_change_is_told(objects: &[u8]) {
+    const N: usize = 2;
+    const KINDS: [&str; 4] = ["2.0", "5.0", "5.1", "7.1"];
+    let layout = layout_named("7.1.4").unwrap();
+    let wide = ObjectOptions {
+        render: Some(RenderTo::speakers(layout, PcmForm::of(Container::Pcm))),
+        ..options()
+    };
+    // what the parts are made of: one kind, two, and there and back
+    let mut parts: Vec<Vec<&str>> = Vec::new();
+    for a in KINDS {
+        parts.push(vec![a]);
+        for b in KINDS.into_iter().filter(|b| *b != a) {
+            parts.push(vec![a, b]);
+            parts.push(vec![a, b, a]);
+        }
+    }
+    parts.push(KINDS.to_vec());
+    parts.push(KINDS.into_iter().rev().collect());
+    for part in &parts {
+        let flat: Vec<u8> = part.iter().flat_map(|kind| plain(kind, N)).collect();
+        // 7.1 is heard as its independent substream has it, and that is told
+        // of each of its groups, the first of them included
+        let told = part.iter().enumerate().map(|(k, kind)| match *kind {
+            "7.1" => N as u64,
+            _ => u64::from(k > 0),
+        });
+        let told: u64 = told.sum();
+        for (place, bytes) in [
+            ("before", [&flat[..], objects].concat()),
+            ("between", [objects, &flat, objects].concat()),
+            ("behind", [objects, &flat].concat()),
+        ] {
+            let tag = format!("{place}: {part:?}");
+            let source = Source::memory("order", bytes);
+            let set = written_from(
+                &format!("order-{}", objects.len()),
+                &source,
+                &wide,
+                JocCompat::default(),
+            );
+            let set = set.unwrap_or_else(|e| panic!("{tag}: {e:#}"));
+            assert_eq!(others_told(&set), told, "{tag}: {}", set.said);
+            let clean = set.verdict == Verdict::Clean;
+            assert_eq!(clean, told == 0, "{tag}: {}", set.said);
+            assert!(!set.partial, "{tag}");
+        }
+    }
+}
+
+/// What a file and a pipe of the same bytes give is the same, an output or why
+/// there is none, whatever comes ahead of the objects.
+#[test]
+fn r20_p7_a_file_and_a_pipe_give_the_same_answer() {
+    for parts in [
+        vec![(Flat, 4), (Placeless, 1), (Whole, 6)],
+        vec![(Flat, 4), (Placeless, 1), (Config, 6)],
+        vec![(Flat, 4), (Placeless, 1), (Flat, 2), (Config, 6)],
+        vec![(Flat, 4), (Placeless, 2)],
+        vec![(Flat, 4), (Damaged, 1)],
+        vec![(Flat, 4), (WrongSize, 1), (Flat, 4), (Whole, 6)],
+        vec![(Flat, 4), (WrongConfig, 1), (Whole, 6)],
+        vec![(Damaged, 1), (Flat, 4)],
+        vec![(Damaged, 1), (Flat, 4), (Whole, 6)],
+        vec![(Damaged, 2), (Placeless, 1), (Flat, 2), (Config, 6)],
+        vec![(WrongSize, 1), (Flat, 4), (Whole, 6)],
+        vec![(Missing, 2), (Flat, 2), (Whole, 6)],
+    ] {
+        let bytes = stream(&runs(&parts));
+        for (what, options) in [
+            ("render", rendered()),
+            ("damf", options()),
+            ("split", split()),
+        ] {
+            let decoded =
+                |source: &Source| sets_from("answer", source, &options, JocCompat::default());
+            let of = |source: &Source| match decoded(source) {
+                Ok((sets, mut report)) => {
+                    // but for how long it took
+                    let said = |set: &Set| -> Vec<String> {
+                        let lines = set.said.lines().filter(|line| !line.starts_with("core: "));
+                        lines.map(str::to_string).collect()
+                    };
+                    let sets: Vec<_> = sets
+                        .into_iter()
+                        .map(|s| (said(&s), s.rows, s.metadata, s.verdict, s.partial))
+                        .collect();
+                    Ok((sets, report["object_output"].take()))
+                }
+                Err(e) => Err(format!("{e:#}")),
+            };
+            let file = of(&Source::memory("answer", bytes.clone()));
+            let pipe = of(&piped("answer", &bytes));
+            assert!(
+                file == pipe,
+                "{what} {parts:?}: {:?} and {:?}",
+                file.map(|f| f.0.len()),
+                pipe.map(|p| p.0.len())
+            );
+        }
+    }
+}
+
+/// A payload that is not as long as it says begins no objects: none end
+/// behind it, and those that come have their outputs, each of which tells of
+/// the payload.
+#[test]
+fn r20_p7_a_damaged_payload_ahead_of_the_objects_does_not_end_them() {
+    for (at, parts) in [
+        (9, vec![(Flat, 4), (WrongSize, 1), (Flat, 4), (Back, 6)]),
+        (5, vec![(WrongSize, 1), (Flat, 4), (Back, 6)]),
+    ] {
+        let bytes = stream(&runs(&parts));
+        let own = damf("hurt-own", &frames(&bytes, at, 6));
+        let set = damf("hurt-ahead", &bytes);
+        assert_eq!((set.verdict, set.partial), (Verdict::Faulty, false));
+        set.says("1 JOC payloads whose declared size was wrong");
+        let begin = at * FRAME;
+        assert_eq!(set.rows.len(), begin + 6 * FRAME - DECODER_DELAY);
+        assert!(set.rows[..begin].iter().flatten().all(|s| *s == 0.0));
+        assert!(set.rows[begin + BANKS..] == own.rows[BANKS..]);
+        let set = render("hurt-ahead-render", &bytes);
+        assert_eq!((set.verdict, set.partial), (Verdict::Faulty, false));
+        assert_eq!(set.rows.len(), begin + 6 * FRAME - DECODER_DELAY);
+        let (found, _) = sets("hurt-ahead-split", &bytes, &split());
+        assert_eq!(found.len(), 1);
+        assert!(found[0].rows[BANKS..] == own.rows[BANKS..]);
+    }
+}
+
+/// A stream that fails: these bytes, and an error in the place of the rest.
+struct Failing(std::io::Cursor<Vec<u8>>);
+
+impl std::io::Read for Failing {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.0.read(buf)? {
+            0 => Err(std::io::Error::other("the disk is gone")),
+            n => Ok(n),
+        }
+    }
+}
+
+/// An error of reading behind channels is told as one, and not as a stream
+/// without objects.
+#[test]
+fn r20_p7_an_error_of_reading_behind_channels_is_told() {
+    let bytes = stream(&[Flat; FRAMES]).repeat(3);
+    for options in [rendered(), options(), split()] {
+        let source = Source::once("fails", Failing(std::io::Cursor::new(bytes.clone())));
+        let why = refused("fails", &source.unwrap(), &options);
+        assert_eq!(why, "the disk is gone");
+    }
+}
+
+/// Puts other bytes into a file as soon as a walk over it is told how far it
+/// is.
+#[derive(Debug, Clone)]
+struct Swap(PathBuf, Vec<u8>);
+
+impl oadec_engine::source::Watcher for Swap {
+    fn begin(&self, _: &'static str, _: u64) -> Box<dyn oadec_engine::source::Walk> {
+        Box::new(self.clone())
+    }
+}
+
+impl oadec_engine::source::Walk for Swap {
+    fn at(&mut self, _: u64) {
+        if !self.1.is_empty() {
+            std::fs::write(&self.0, std::mem::take(&mut self.1)).unwrap();
+        }
+    }
+}
+
+/// A file that is another when its objects are read than it was when they were
+/// looked for is no success: the output ends before objects that are others,
+/// and one whose objects are gone says so.
+#[test]
+fn r20_p7_objects_that_are_not_those_found_ahead_are_told() {
+    // the look ahead is over when the decode reads for the second time
+    let ahead = [stream(&[Flat; 4]), vec![0; 4 << 20]].concat();
+    let of = |part| [&ahead[..], &stream(&[part; 6])].concat();
+    let others = "configuration change (the JOC objects are not those the stream had when it was \
+                  read ahead); the output ends there";
+    let gone = "1 stream without the JOC objects it had when it was read ahead";
+    let dir = std::env::temp_dir().join(format!("oadec-p7-swap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (now, groups, told) in [
+        (Whole, 10, None),
+        (Config, 4, Some(others)),
+        (Bedless, 4, Some(others)),
+        (Flat, 10, Some(gone)),
+    ] {
+        let path = dir.join("stream.ec3");
+        std::fs::write(&path, of(Whole)).unwrap();
+        let source = Source::file(&path).watched(std::sync::Arc::new(Swap(path, of(now))));
+        let set = written_from("swap", &source, &rendered(), JocCompat::default()).unwrap();
+        for text in [others, gone] {
+            assert_eq!(set.said.contains(text), told == Some(text), "{}", set.said);
+        }
+        assert_eq!(set.partial, told == Some(others), "{now:?}");
+        assert_eq!(set.rows.len(), groups * FRAME - DECODER_DELAY, "{now:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What is missing where a set ends is told at the first sample of the next,
+/// the sets one behind the other.
+#[test]
+fn r20_p7_a_gap_between_two_sets_is_told_where_the_second_begins() {
+    let bytes = stream(&runs(&[(Whole, 6), (Gone, 2), (Config, 6)]));
+    let source = Source::memory("between", bytes);
+    let dir = std::env::temp_dir().join(format!("oadec-p7-between-{}", std::process::id()));
+    let said = &mut std::io::sink();
+    let objects = decode_objects(&source, &dir.join("set"), &split(), said).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let findings = objects.findings().unwrap();
+    let places: Vec<_> = (findings.missing().iter())
+        .map(|m| (m.sample, m.samples))
+        .collect();
+    let first = 6 * FRAME - DECODER_DELAY;
+    assert_eq!(places, [(Some(first as u64), Some(2 * FRAME as u64))]);
+}
+
+/// The objects are made of the channels of their own group, where a damaged
+/// one of fewer came first.
+#[test]
+fn r20_p7_a_damaged_group_of_fewer_channels_does_not_lay_the_objects_out() {
+    let objects = carrier::fixture(DEPENDENT);
+    let mut hurt = plain("5.1", 1);
+    let last = hurt.len() - 3;
+    hurt[last] ^= 1;
+    let set = damf("hurt-five", &[&hurt[..], &objects].concat());
+    let own = damf("hurt-five-own", &objects);
+    assert_eq!((set.verdict, set.partial), (Verdict::Faulty, false));
+    assert_eq!(set.rows.len(), 25 * FRAME - DECODER_DELAY);
+    assert!(set.rows[FRAME + BANKS..] == own.rows[BANKS..]);
 }

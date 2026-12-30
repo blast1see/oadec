@@ -370,9 +370,24 @@ pub(crate) struct JocWatch {
     /// Every part has an output of its own: after a stop the next part is
     /// followed.
     follows: bool,
-    /// Where the stream begins with channels alone, what the objects that
-    /// come are made of. Else that is what the programme has.
-    channels: Option<Vec<ChannelLoc>>,
+    /// Where the stream begins with channels alone, the objects that come.
+    found: Option<Found>,
+}
+
+/// The first objects behind channels alone, as they were found ahead.
+#[derive(Debug, Clone)]
+pub(crate) struct Found {
+    /// What they are made of.
+    pub(crate) channels: Vec<ChannelLoc>,
+    pub(crate) shape: JocShape,
+    pub(crate) program: Program,
+}
+
+impl Found {
+    /// Whether `frame`, the first group with objects, has these.
+    fn are_of(&self, frame: &ProgramFrame, shape: JocShape, program: &Program) -> bool {
+        self.shape == shape && self.program == *program && is_made_of(frame, &self.channels)
+    }
 }
 
 impl JocWatch {
@@ -392,10 +407,9 @@ impl JocWatch {
         self
     }
 
-    /// The stream begins with channels alone, before objects made of
-    /// `channels`.
-    pub(crate) fn behind_channels(&mut self, channels: Option<&[ChannelLoc]>) {
-        self.channels = channels.map(<[_]>::to_vec);
+    /// The stream begins with channels alone, before the objects `found`.
+    pub(crate) fn behind_channels(&mut self, found: Option<Found>) {
+        self.found = found;
     }
 
     /// Takes the next frame group if its payloads, by their first fields, are
@@ -444,20 +458,24 @@ impl JocWatch {
     ) -> (JocGroup, Option<JocChange>, Option<Stop>) {
         let seen = JocSeen::with(frame, payloads);
         let sound = seen.sound;
-        let ahead = self.channels_play && self.channels.is_some() && seen.is_channels();
+        let ahead = self.channels_play && self.found.is_some() && seen.is_channels();
         let (group, change) = self.part.take(seen);
-        let own = self.channels.as_deref().unwrap_or(&frame.layout.channels);
+        let alone = group == JocGroup::Channels || group == JocGroup::Before && ahead;
+        let own = (self.found.as_ref()).map_or(&frame.layout.channels, |found| &found.channels);
+        let unheard = alone && self.channels_play && !all_play(frame, own);
         let mut stop = match change {
             Some(change @ JocChange::Layout(..)) => Some(Stop::Layout(change.to_string())),
-            Some(change @ JocChange::Ends) if !self.channels_play || !all_play(frame, own) => {
+            // a payload that no output could open with has begun no objects,
+            // and none end behind it
+            _ if self.program.is_none() => unheard.then(|| {
+                Stop::Channels("a channel before the JOC objects has no loudspeaker".to_string())
+            }),
+            Some(change @ JocChange::Ends) if unheard || !self.channels_play => {
                 Some(Stop::Ends(change.to_string()))
             }
-            None if group == JocGroup::Channels && !all_play(frame, own) => Some(Stop::Ends(
+            None if unheard => Some(Stop::Ends(
                 "a channel after the JOC objects has no loudspeaker".to_string(),
             )),
-            None if group == JocGroup::Before && ahead && !all_play(frame, own) => Some(
-                Stop::Channels("a channel before the JOC objects has no loudspeaker".to_string()),
-            ),
             _ => None,
         };
         let whole = |oamd: &&Oamd| crate::damf::is_whole(oamd) && oamd.object_element().is_some();
@@ -465,8 +483,18 @@ impl JocWatch {
         match &self.program {
             None => {
                 // the output opens at the first payload
-                if payloads.joc_header().is_some() {
+                if let Some(header) = payloads.joc_header() {
                     self.program = programs.next().map(Program::from_oamd);
+                    let found = self.found.as_ref().zip(self.program.as_ref());
+                    if stop.is_none()
+                        && !payloads.wait_for_programme(frame, true)
+                        && found.is_some_and(|(f, now)| !f.are_of(frame, header.into(), now))
+                    {
+                        stop = Some(Stop::Others(
+                            "the JOC objects are not those the stream had when it was read ahead"
+                                .to_string(),
+                        ));
+                    }
                 }
             }
             Some(program) if sound && stop.is_none() => {
@@ -504,12 +532,17 @@ pub(crate) enum Stop {
     Ends(String),
     /// The channels before the first objects cannot be played.
     Channels(String),
+    /// The first objects behind channels are not those that were found ahead.
+    Others(String),
 }
 
 impl fmt::Display for Stop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (Self::Layout(what) | Self::Programme(what) | Self::Ends(what) | Self::Channels(what)) =
-            self;
+        let (Self::Layout(what)
+        | Self::Programme(what)
+        | Self::Ends(what)
+        | Self::Channels(what)
+        | Self::Others(what)) = self;
         f.write_str(what)
     }
 }

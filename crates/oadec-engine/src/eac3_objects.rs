@@ -1538,7 +1538,7 @@ impl FramePayloads {
         self.joc.as_ref().map(Joc::header).or(self.joc_reserved)
     }
 
-    fn wait_for_programme(&self, frame: &ProgramFrame, leading: bool) -> bool {
+    pub(crate) fn wait_for_programme(&self, frame: &ProgramFrame, leading: bool) -> bool {
         frame.metadata_part().decoded.crc_concealed
             || self.joc_refused
             || ((frame.unresolved_crc || leading)
@@ -1714,13 +1714,27 @@ struct Tally {
     /// that has no place for them.
     silenced: u64,
     /// Of the groups the decoder counts as of other channels than the first,
-    /// those whose own are all heard, or that no output is of.
+    /// those known to be heard whole ([`Self::channels_of`]), or that no
+    /// output is of.
     followed: u64,
-    /// Groups it does not count so and of which channels are not heard.
+    /// Groups it does not count so and that are not known to be heard whole.
     cut: u64,
+    /// A render has begun with channels, before objects that were found ahead
+    /// and have not come yet.
+    awaits: bool,
 }
 
 impl Tally {
+    /// Counts a group of the output by its channels, where they are not all
+    /// heard or not those of the group before: once either way.
+    fn channels_of(&mut self, frame: &ProgramFrame, heard_whole: bool) {
+        if frame.layout_changed {
+            self.followed += u64::from(heard_whole);
+        } else {
+            self.cut += u64::from(!heard_whole);
+        }
+    }
+
     /// The verdict of the object decode, from what it counted, what the
     /// programme assembly found and what the writers could not carry.
     fn findings(&self, stats: &oadec_eac3::ProgramStats, losses: &LossLedger) -> Findings {
@@ -1803,9 +1817,17 @@ impl Tally {
                     "mid-stream configuration change (the channels before the JOC objects); the \
                      output ends there"
                 }
+                Stop::Others(_) => {
+                    "mid-stream configuration change (the JOC objects are not those the stream \
+                     had when it was read ahead); the output ends there"
+                }
             };
             f.note(1, what);
         }
+        f.note(
+            u64::from(self.awaits && self.layout_stop.is_none() && self.rate_stop.is_none()),
+            "stream without the JOC objects it had when it was read ahead",
+        );
         f.note(self.joc_missing, crate::eac3::JOC_MISSING);
         f.note(self.broken_containers, crate::eac3::BROKEN_CONTAINERS);
         f.note(self.missing.filled(), "gaps filled with silence");
@@ -2105,7 +2127,7 @@ impl JocStream {
             } else {
                 match stop {
                     Some(Stop::Ends(_) | Stop::Channels(_)) => Some(ObjectStopReason::JocEnded),
-                    Some(Stop::Layout(_)) => Some(ObjectStopReason::JocMapping),
+                    Some(Stop::Layout(_) | Stop::Others(_)) => Some(ObjectStopReason::JocMapping),
                     _ if frame.layout_changed && payloads.joc.is_some() => {
                         Some(ObjectStopReason::JocMapping)
                     }
@@ -2762,6 +2784,40 @@ impl Counted {
     }
 }
 
+/// What an output, or a set of it, still has to come when its last frame group
+/// has been taken.
+struct LastRows<'a> {
+    /// The samples of its core; the output is as long as those minus the
+    /// decoder delay.
+    samples: u64,
+    /// The rows written so far.
+    written: &'a mut u64,
+    fade_start: Option<u64>,
+    closed: &'a mut Counted,
+    span: Option<&'a mut Span>,
+}
+
+impl LastRows<'_> {
+    /// Puts the rows `pl` still has to give into `rows`, and says how many
+    /// elements a row has.
+    fn of(&mut self, pl: &mut Pipeline, rows: &mut Vec<i32>) -> usize {
+        let n = pl.flush_rows(self.samples, *self.written);
+        let elements = pl.take_rows(n, rows);
+        fade_object_start(rows, elements, *self.written, self.fade_start);
+        *self.written += n as u64;
+        self.closed.add(pl);
+        if let Some(span) = &mut self.span {
+            span.tail = pl.flushed_tail();
+        }
+        elements
+    }
+
+    /// How long it is where no audio is written.
+    fn without_audio(&self) -> u64 {
+        self.samples.saturating_sub(DECODER_DELAY as u64)
+    }
+}
+
 /// The sample at which `oamd`, a payload at sample `at`, first says where the
 /// elements of `program` are; none where it does not.
 fn first_place(at: u64, oamd: &Oamd, program: Option<&Program>) -> Option<u64> {
@@ -2892,7 +2948,7 @@ pub fn write_as(
     }
     let stream = again.as_ref().unwrap_or(source);
     let mut asking = Asking::new(source.is_at_hand());
-    let beginning: Mutex<Option<Begins>> = Mutex::new(None);
+    let beginning: Mutex<Option<Result<Begins>>> = Mutex::new(None);
     let mut decoder = ProgramDecoder::with_config(core, core_config(opts))
         .with_crc_policy(policy)
         .keeping_seams(opts.fill_missing);
@@ -2903,12 +2959,10 @@ pub fn write_as(
     let mut core_samples: u64 = 0;
     let mut tally = Tally::default();
     let mut joc_counter = JocCounter::default();
-    let watching = || {
-        let mut watch = JocWatch::new(channels_play).following(opts.split);
-        watch.behind_channels(first.as_deref().map(|first| &first.channels[..]));
-        watch
-    };
-    let (mut watch, mut ahead) = (watching(), watching());
+    // what ends the output is asked of the one that is ahead
+    let mut watch = JocWatch::new(channels_play).following(opts.split);
+    let mut ahead = JocWatch::new(channels_play);
+    ahead.behind_channels(first.as_deref().map(First::found));
     let mut frames_without_joc: u64 = 0;
     let mut frames_without_oamd: u64 = 0;
     let mut rate = 48_000u32;
@@ -2930,6 +2984,7 @@ pub fn write_as(
     let mut closed = Counted::default();
     let mut outside: u64 = 0;
     let mut behind_channels = false;
+    let mut begins_alone_at_all = false;
     // the rows of a frame, in a buffer every frame of the delivery uses
     let mut rows: Vec<i32> = Vec::new();
 
@@ -2961,9 +3016,9 @@ pub fn write_as(
                 .unwrap_or_else(PoisonError::into_inner)
                 .take()
         {
+            let begins = begins?;
             may_begin_alone = matches!(begins, Begins::Before(_));
             first = opening(begins)?;
-            watch.behind_channels(first.as_deref().map(|first| &first.channels[..]));
         }
         let (group, change, stop) = watch.take(frame, &payloads);
         let seen = JocSeen::with(frame, &payloads);
@@ -2972,6 +3027,7 @@ pub fn write_as(
             || group == JocGroup::Channels && seen.is_channels();
         let unsaid = behind_channels && group == JocGroup::Before && seen.sound && seen.declares;
         behind_channels |= alone;
+        begins_alone_at_all |= alone && frame_index == 0;
         let wait = alone || payloads.wait_for_programme(frame, core_samples > 0);
         let FramePayloads {
             oamd: oamds,
@@ -3040,17 +3096,6 @@ pub fn write_as(
         if oamds.is_empty() && !carrier.crc_concealed {
             frames_without_oamd += 1;
         }
-        if let Some(samples) = joc_counter.frame(frame, joc_seq) {
-            let missing = Missing {
-                byte_offset: frame.offset,
-                sample: Some(closed.rows + core_samples - origin),
-                samples,
-                filled: false,
-                unfilled: None,
-                basis: MissingBasis::JocSequence,
-            };
-            tally.missing.push(fill::settled(missing, asked));
-        }
         if let Some(Some(Fill::Filled(groups))) = asked
             && let Some((pl, w)) = pipeline.as_mut().zip(sink.as_mut())
         {
@@ -3070,22 +3115,20 @@ pub fn write_as(
             if let Some(mut w) = sink.take() {
                 // the set ends with the group before this one, as a stream
                 // that ends there does
-                let samples = core_samples - origin;
-                let mut tail = 0;
+                let mut last = LastRows {
+                    samples: core_samples - origin,
+                    written: &mut rows_written,
+                    fade_start,
+                    closed: &mut closed,
+                    span: spans.last_mut(),
+                };
                 if let Some(mut pl) = pipeline.take() {
-                    let n = pl.flush_rows(samples, rows_written);
-                    let elements = pl.take_rows(n, &mut rows);
-                    fade_object_start(&mut rows, elements, rows_written, fade_start);
+                    let elements = last.of(&mut pl, &mut rows);
                     w.write_frames(rows.chunks_exact(elements), elements);
-                    rows_written += n as u64;
-                    tail = pl.flushed_tail();
-                    closed.add(&pl);
                 } else {
-                    let samples = samples.saturating_sub(DECODER_DELAY as u64);
-                    sets.metadata_frames = Some(samples);
+                    sets.metadata_frames = Some(last.without_audio());
                 }
                 if let Some(span) = spans.last_mut() {
-                    span.tail = tail;
                     span.ended = Some((frame_index, frame.offset, stop));
                 }
                 sets.close(w, frame_index, frame.offset, &mut timeline, remarks)?;
@@ -3093,6 +3136,19 @@ pub fn write_as(
             closed.rows += rows_written;
             (rows_written, fade_start, program) = (0, None, None);
             (origin, begins_at) = (core_samples, None);
+        }
+        // in the samples of the output, where a set that ended here is as long
+        // as it was written
+        if let Some(samples) = joc_counter.frame(frame, joc_seq) {
+            let missing = Missing {
+                byte_offset: frame.offset,
+                sample: Some(closed.rows + core_samples - origin),
+                samples,
+                filled: false,
+                unfilled: None,
+                basis: MissingBasis::JocSequence,
+            };
+            tally.missing.push(fill::settled(missing, asked));
         }
         let (at_group, at_byte) = *begins_at.get_or_insert((frame_index, frame.offset));
         let frame_start = core_samples - origin;
@@ -3116,6 +3172,8 @@ pub fn write_as(
                 }
             }
         }
+        let has_objects = joc.is_some() || joc_reserved.is_some();
+        tally.awaits &= !has_objects || oamds.is_empty();
         if program.is_none() {
             let begins_alone = alone && first.is_some();
             if wait && !begins_alone {
@@ -3147,16 +3205,11 @@ pub fn write_as(
                             "the first frame carries no Object Audio Metadata".to_string(),
                         ));
                     };
-                    let laid_out = !behind_channels && spans.is_empty();
                     Box::new(First {
                         header,
                         clip_gain: joc.as_ref().map(|j| j.clipgain),
                         oamd: o.clone(),
-                        channels: if laid_out {
-                            frame.layout.channels.clone()
-                        } else {
-                            own_channels(frame)
-                        },
+                        channels: own_channels(frame),
                     })
                 }
             };
@@ -3283,6 +3336,7 @@ pub fn write_as(
                 }
                 fade_start = (frame_start > 0).then_some(frame_start);
                 if begins_alone {
+                    tally.awaits = true;
                     w.add_channels(pl.channels_begin());
                     writeln!(
                         w.remarks(),
@@ -3294,8 +3348,8 @@ pub fn write_as(
         }
         // what is heard of a group of other channels than the objects have
         let flat = pipeline.as_ref().is_some_and(|pl| pl.flat);
-        let laid_out = frame.layout.channels == chans;
-        let made_of = laid_out && !frame.layout_changed || is_made_of(frame, &chans);
+        let laid_out = frame.layout.channels == chans && !frame.layout_changed;
+        let made_of = laid_out || is_made_of(frame, &chans);
         let core = &frame.parts[0].locations;
         let whole = made_of
             || flat
@@ -3307,11 +3361,7 @@ pub fn write_as(
         let carried = flat.then(|| own_channels(frame));
         let goes_on = !flat || flat_before.is_none() || flat_before == carried;
         flat_before = carried;
-        if frame.layout_changed {
-            tally.followed += u64::from(whole && goes_on);
-        } else if !laid_out {
-            tally.cut += u64::from(!whole);
-        }
+        tally.channels_of(frame, whole && goes_on);
         let others = flat && !made_of;
         if others
             && !told_of_others
@@ -3407,8 +3457,8 @@ pub fn write_as(
         &mut frame_bytes,
         &mut |frame| {
             if let Some(begins) = asking.take(frame, source, policy, opts, sparse) {
-                if let (Begins::Before(first), true) = (&begins, channels_play) {
-                    ahead.behind_channels(Some(&first.channels));
+                if let (Ok(Begins::Before(first)), true) = (&begins, channels_play) {
+                    ahead.behind_channels(Some(first.found()));
                 }
                 *beginning.lock().unwrap_or_else(PoisonError::into_inner) = Some(begins);
             }
@@ -3486,7 +3536,7 @@ pub fn write_as(
             Some((group, stop @ Stop::Channels(_))) => {
                 anyhow::anyhow!("frame group {group}: {stop}")
             }
-            _ if leading_frames > 0 && leading_frames == outside => refuse(NO_JOC.to_string()),
+            _ if begins_alone_at_all => refuse(NO_JOC.to_string()),
             _ if leading_frames > 0 || tally.crc_concealed + tally.headers_lost > 0 => {
                 refuse(format!(
                     "{NO_JOC} and no usable JOC/OAMD structure followed ({} CRC failures, {} syncframes concealed)",
@@ -3515,27 +3565,23 @@ pub fn write_as(
             sink.ends_early(cut);
         }
         // the output is as long as the core minus the decoder delay
-        let samples = core_samples - origin;
+        let mut last = LastRows {
+            samples: core_samples - origin,
+            written: &mut rows_written,
+            fade_start,
+            closed: &mut closed,
+            span: spans.last_mut(),
+        };
         if let Some(pl) = &mut pipeline {
-            let remaining = pl.flush_rows(samples, rows_written);
-            if remaining > 0 {
-                let mut rows = Vec::new();
-                let elements = pl.take_rows(remaining, &mut rows);
-                fade_object_start(&mut rows, elements, rows_written, fade_start);
-                if let Err(e) = sink.write_frames(rows.chunks_exact(elements), elements) {
-                    // a write that fails takes the files away (docs/output.md)
-                    let mut lines = sink.discard();
-                    lines.extend(sets.discard());
-                    return Err(crate::output::carrying(e.into(), lines));
-                }
-                rows_written += remaining as u64;
-            }
-            closed.add(pl);
-            if let Some(span) = spans.last_mut() {
-                span.tail = pl.flushed_tail();
+            let elements = last.of(pl, &mut rows);
+            if let Err(e) = sink.write_frames(rows.chunks_exact(elements), elements) {
+                // a write that fails takes the files away (docs/output.md)
+                let mut lines = sink.discard();
+                lines.extend(sets.discard());
+                return Err(crate::output::carrying(e.into(), lines));
             }
         } else {
-            sets.metadata_frames = Some(samples.saturating_sub(DECODER_DELAY as u64));
+            sets.metadata_frames = Some(last.without_audio());
         }
         closed.rows += rows_written;
         record_tail(&spans);

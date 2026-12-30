@@ -762,12 +762,15 @@ part is the decode of the channels, sample for sample. A run says where each
 part begins, and exits 0 where nothing else is wrong. A part whose independent
 substream has a channel the core of the objects does not (one back surround,
 say) ends the render as it ends a file of objects: partial, exit 7, with
-nothing left out unsaid. Behind objects with a 5.1.2 or 7.1 core a part of 5.1
-or 2.0 plays whole, and that its channels are others than those of the core is
-no fault (from round 20; up to 0.22.0 the run exited 7 for it). A decode of the
-channels has one layout and still exits 7 there. So does a render where the
-channels change inside such a part: a programme with fewer channels and one
-that lost a substream look the same there.
+nothing left out unsaid. A part of fewer channels than the core of the objects
+has plays whole, and that they are others is no fault (from round 20; up to
+0.22.0 the run exited 7 for it): 5.1, 5.0, 3.0 or 2.0 beside objects with a
+5.1.2 or 7.1 core, and 5.0, 3.0 or 2.0, or any other of the channels of 5.1,
+beside objects with a 5.1 core. A decode of the channels has one layout and
+still exits 7 there. So does a render where the channels change inside such a
+part, back to those the stream began with too: a programme with fewer channels
+and one that lost a substream look the same there. Every such change counts
+once.
 
 Where the objects begin again, they take the place of the channels over the 256
 samples from the first one their own metadata places them at, which is mostly
@@ -801,18 +804,38 @@ channels that have no loudspeaker included; where those are the first of the
 stream, there is no output and the exit code is 2. The core is decoded through
 from one part to the next and never begins anew. So the first 1,215 samples of
 the objects can hold what the filter banks had of the channels before them, and
-from there on a set has those of their own frames alone, sample for sample. A
+from there on a set has those of their own frames alone, sample for sample where
+the dither of the core is off (its sequence runs on from part to part). A
 render has them once the objects have come in and reached their first place,
 which takes a stream that begins with them a ramp from silence.
 
-A render has to know the objects before it writes its first sample. A file that
-begins with channels alone is read a second time for that, for its metadata
-alone and up to the first objects; one that begins with objects is read once.
-Of a stream read as it arrives, at most 64 MiB are held for it, 14 minutes at
-640 kbit/s; a render of one with more channels ahead than that is refused (exit
-2), and the same stream given by its name is not. A set needs none of it and
-holds nothing.
+A render has to know the objects before it writes its first sample, and a file
+in which none come is refused before anything is decoded. So a file that begins
+with channels alone is read a second time, for its metadata alone and up to the
+first objects, for a render and for a set alike; one that begins with objects is
+read once. Of a stream read as it arrives, a render holds at most 64 MiB for it,
+14 minutes at 640 kbit/s, and lets go of them as it plays them; one with more
+channels ahead than that is refused (exit 2), and the same stream given by its
+name is not. A set of a stream read as it arrives is not held up: nothing is
+read ahead of it and nothing held.
+
+A file can change between the two readings. A render ends before first objects
+that are others than those it was laid out for (another JOC layout, programme
+or core): partial, exit 7. One that comes to its end without any objects says
+so and exits 7.
+
+A JOC payload that is not as long as it says is not used. Ahead of the first
+that is, it is told (exit 7) and begins no objects, so that no output ends where
+channels alone follow it.
 
 A stream in which no objects come is refused (exit 2) as before: a file before
 anything is decoded, and for a set a stream read as it arrives once it has
-ended.
+ended. An error of reading ahead of the first objects is told as one.
+
+`--fill-missing` compares the groups on both sides of a gap and knows nothing of
+the parts. Two things follow. Every group whose core has other channels than the
+first group of the stream counts as one beside which the programme changes, so
+no gap is filled in objects with a 5.1.2 core behind channels of 5.1, or in a
+second set of another core; the gap is told, and why it was left. And where the
+programme of the metadata changes over a gap while the JOC layout does not, the
+silence goes to the set before it, and the next set begins behind it.
