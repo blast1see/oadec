@@ -15,11 +15,13 @@ use std::{
 use oadec_emdf::{PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_engine::{
     api::{ObjectOptions, OnBurst, Source, VerifyOptions, decode_objects, verify},
+    integrity::DeliveryStatus,
     object_stream::{
         CarrierCrc, ObjectCodec, ObjectColumn, ObjectConfig, ObjectEnd, ObjectError, ObjectEvent,
         ObjectFinding, ObjectSink, ObjectStop, ObjectStopReason, ObjectStreamOptions, OnCrcError,
         SinkResult, decode_object_reader,
     },
+    output::not_taken_back,
     stream::{
         LayoutChange, PcmFrame, SinkResult as SinkOf, StreamDecoder, StreamEvent, StreamOptions,
         StreamSink,
@@ -1963,4 +1965,106 @@ fn the_damage_of_a_later_payload_comes_before_the_first_of_its_unit() {
         (of_the_unit(0), of_the_unit(1)),
         (Some(told + 1), Some(told + 2))
     );
+}
+
+/// Takes what is said until a line holds `refused`, which cannot be written.
+struct Deaf {
+    refused: &'static str,
+}
+
+impl io::Write for Deaf {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if String::from_utf8_lossy(buf).contains(self.refused) {
+            return Err(io::Error::other("no one listens"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A remark on the units the writer holds last is said once the stream has
+/// ended, and where it cannot be, the run fails with its output still open. A
+/// DAMF set and an ADM file are kept as partial there as anywhere else: beside
+/// the files of their names, which stay, and in the record of the run with
+/// their length, for an input that ends inside a unit as for a whole one.
+#[test]
+fn an_output_whose_last_remark_cannot_be_said_is_partial() {
+    const UNITS: usize = 30;
+    let refused = "differs from the major sync";
+    // of ten columns, and fewer units than the writer is handed at a time
+    let bytes = truehd_with_layout(48_000, UNITS, 9);
+    for cut in [0, 7] {
+        let mut lengths = Vec::new();
+        for (adm, names) in [
+            (
+                false,
+                &["set.atmos", "set.atmos.metadata", "set.atmos.audio"][..],
+            ),
+            (true, &["set.wav"]),
+        ] {
+            let at = format!("cut {cut}, ADM {adm}");
+            let source = Source::memory("unheard", bytes[..bytes.len() - cut].to_vec());
+            let dir = std::env::temp_dir().join(format!(
+                "oadec-r20-unheard-{cut}-{adm}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for name in names {
+                std::fs::write(dir.join(name), b"old").unwrap();
+            }
+            let options = ObjectOptions {
+                adm,
+                ..ObjectOptions::default()
+            };
+            let said = &mut Deaf { refused };
+            let e = decode_objects(&source, &dir.join("set"), &options, said)
+                .expect_err("the remark is not written");
+            assert!(format!("{e:#}").contains("no one listens"), "{at}: {e:#}");
+
+            // the error says where the output is
+            let kept: Vec<std::path::PathBuf> = names
+                .iter()
+                .map(|name| dir.join(name.replacen("set.", "set.partial.", 1)))
+                .collect();
+            let shown: Vec<_> = kept.iter().map(|path| path.display().to_string()).collect();
+            let line = format!(
+                "warning: the output is partial (the decode could not go on): {}",
+                shown.join(" ")
+            );
+            assert_eq!(not_taken_back(&e), [line], "{at}");
+            for (name, path) in names.iter().zip(&kept) {
+                assert_eq!(std::fs::read(dir.join(name)).unwrap(), b"old", "{at}");
+                assert!(std::fs::metadata(path).unwrap().len() > 3, "{at}");
+            }
+            assert_eq!(
+                std::fs::read_dir(&dir).unwrap().count(),
+                2 * names.len(),
+                "{at}"
+            );
+
+            // and so does the record, which has its length in seconds
+            let told = source.record().delivery();
+            assert_eq!(told.status, DeliveryStatus::Partial, "{at}");
+            let files: Vec<_> = told.files.iter().map(|file| file.path.clone()).collect();
+            assert_eq!(files, kept, "{at}");
+            let seconds = told.samples as f64 / 48_000.0;
+            assert!((told.seconds - seconds).abs() < 1e-9, "{at}: {told:?}");
+            if !adm {
+                // the rows of 24-bit samples the set holds
+                let audio = std::fs::read(&kept[2]).unwrap();
+                let columns = u32::from_be_bytes(audio[44..48].try_into().unwrap()) as usize;
+                let rows = (audio.len() - 68) / (3 * columns);
+                assert_eq!(told.samples, rows as u64, "{at}");
+            }
+            lengths.push(told.samples);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        let units = if cut == 0 { UNITS } else { UNITS - 1 };
+        assert_eq!(lengths[0], 40 * units as u64, "cut {cut}");
+        assert_eq!(lengths[0], lengths[1], "cut {cut}");
+    }
 }
