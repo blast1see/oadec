@@ -4841,7 +4841,7 @@ mod tests {
                     Sink::create(&dir, name, &program, 48_000, &opts, None, None).unwrap();
                 sink.write_frames([[1i32, 2]; 500].iter().map(|r| &r[..]), 2)
                     .unwrap();
-                let pushed = (0..200).try_for_each(|k| sink.push_event(&spooled_event(k, 0.5)));
+                let pushed = (0..4000).try_for_each(|k| sink.push_event(&spooled_event(k, 0.5)));
                 assert_eq!(pushed.is_err(), at_once, "{name}");
                 let said = match (pushed, end) {
                     (_, "drop") => {
@@ -4855,7 +4855,7 @@ mod tests {
                         assert!(is_failed_write(&e), "{e:#}");
                         Some(e)
                     }
-                    (Ok(()), _) => Some(sink.finish(200).unwrap_err()),
+                    (Ok(()), _) => Some(sink.finish(4000).unwrap_err()),
                 };
                 if let Some(e) = said {
                     let said = format!("{e:#}");

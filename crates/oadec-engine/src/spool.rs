@@ -52,6 +52,10 @@ use oadec_spatial::program::ObjectState;
 /// How much a spool holds in memory when it is asked for no other limit.
 pub const DEFAULT_LIMIT: usize = 16 << 20;
 
+/// The bytes that go to the file at once: a call of the system for every
+/// record would cost more than the record.
+const WRITTEN_TOGETHER: usize = 128 << 10;
+
 /// The longest record a spool takes: its length is written in four bytes.
 pub const MAX_RECORD: usize = u32::MAX as usize;
 
@@ -123,7 +127,10 @@ impl Spilled {
             match options.open(&path) {
                 Ok(file) => {
                     return Ok(Self {
-                        handle: Some(Handle::Writing(BufWriter::new(file))),
+                        handle: Some(Handle::Writing(BufWriter::with_capacity(
+                            WRITTEN_TOGETHER,
+                            file,
+                        ))),
                         path,
                         len: 0,
                     });
@@ -183,7 +190,10 @@ impl Spilled {
             .read(matches!(what, Refused::Writing))
             .write(matches!(what, Refused::Reading))
             .open(&self.path)?;
-        self.handle = Some(Handle::Writing(BufWriter::new(file)));
+        self.handle = Some(Handle::Writing(BufWriter::with_capacity(
+            WRITTEN_TOGETHER,
+            file,
+        )));
         Ok(())
     }
 
@@ -447,7 +457,7 @@ const EVENTS_LIMIT: usize = 4 << 20;
 
 /// The events of one element that go to the spool together: what an element
 /// has in memory besides is less than this many.
-const EVENTS_TOGETHER: usize = 256;
+const EVENTS_TOGETHER: usize = 1024;
 
 /// The object events of an ADM file until it is finished, in a [`Spool`]
 /// beside it. The writer reads them element by element, so the events of an
@@ -731,7 +741,7 @@ mod tests {
             let mut spool = Spool::in_dir(0, dir.clone());
             spool.refused = Some(refused);
             // longer than the buffer in front of the file
-            let pushed = spool.push(&[1; 100_000]);
+            let pushed = spool.push(&[1; 200_000]);
             let said = match refused {
                 Refused::Writing => pushed.unwrap_err(),
                 Refused::Reading => spool.record(pushed.unwrap(), &mut Vec::new()).unwrap_err(),
@@ -756,7 +766,7 @@ mod tests {
         const CHILD: &str = "OADEC_TEST_SPOOL_CHILD";
         if let Some(dir) = std::env::var_os(CHILD) {
             let mut spool = Spool::in_dir(0, dir.into());
-            spool.push(&[1; 100_000]).unwrap();
+            spool.push(&[1; 200_000]).unwrap();
             assert!(spool.spilled());
             // no destructor runs
             std::process::exit(77);
