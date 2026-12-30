@@ -17,9 +17,9 @@ use oadec_engine::{
     api::{ObjectOptions, OnBurst, Source, VerifyOptions, decode_objects, verify},
     integrity::DeliveryStatus,
     object_stream::{
-        CarrierCrc, ObjectCodec, ObjectColumn, ObjectConfig, ObjectEnd, ObjectError, ObjectEvent,
-        ObjectFinding, ObjectSink, ObjectStop, ObjectStopReason, ObjectStreamOptions, OnCrcError,
-        SinkResult, decode_object_reader,
+        BedChannel, CarrierCrc, ObjectCodec, ObjectColumn, ObjectConfig, ObjectEnd, ObjectError,
+        ObjectEvent, ObjectFinding, ObjectSink, ObjectStop, ObjectStopReason, ObjectStreamOptions,
+        OnCrcError, SinkResult, decode_object_reader,
     },
     output::not_taken_back,
     stream::{
@@ -1807,6 +1807,76 @@ fn the_fields_of_a_payload_place_its_blocks_and_ramps() {
     for scene in ["authored-scene.mlp", "authored-scene.ec3"] {
         let bytes = carrier::fixture(&format!("../oadec-cli/tests/fixtures/{scene}"));
         assert_eq!(of(&bytes).factor, 1, "{scene}");
+    }
+}
+
+/// The id of a column leads to its events and not back, and there is none
+/// for ISF and for an index past the last id.
+#[test]
+fn a_column_has_an_id_that_is_no_key() {
+    let bed = |instance, channel| ObjectColumn::Bed { instance, channel }.element_id();
+    let object = |index| ObjectColumn::Dynamic { index }.element_id();
+    let (format, index) = (Some(0), 0);
+    assert_eq!(ObjectColumn::Isf { format, index }.element_id(), None);
+    assert_eq!(bed(0, BedChannel::LFE), Some(3));
+    assert_eq!(bed(1, BedChannel::LFE), Some(3));
+    assert_eq!((object(0), object(119)), (Some(10), Some(129)));
+    assert_eq!(object(120), bed(0, BedChannel::Tfl));
+    let last = u32::MAX as usize - 10;
+    assert_eq!((object(last), object(last + 1)), (Some(u32::MAX), None));
+    assert_eq!(object(usize::MAX), None);
+}
+
+/// Each timeline of the configuration is a new one, which has the payloads on
+/// the clock of the PCM and gives their events the ids of the columns.
+#[test]
+fn the_timeline_of_a_configuration_places_the_events_of_its_columns() {
+    #[derive(Default)]
+    struct Places(Option<ObjectConfig>, usize);
+    impl ObjectSink for Places {
+        fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+            if let ObjectEvent::Opened(config) = event {
+                self.0 = Some(config.clone());
+            }
+            let (ObjectEvent::Metadata(m), Some(config)) = (event, &self.0) else {
+                return Ok(());
+            };
+            let mut timeline = config.timeline();
+            let begins = |block: usize| {
+                let timing = &m.payload.object_element().unwrap().timing;
+                let steps = 32 * u64::from(timing.blocks[block].block_offset_factor);
+                m.first_sample + steps * u64::from(config.block_offset_factor)
+            };
+            let mut ids = Vec::new();
+            let offset = u64::from(m.container_offset);
+            timeline.push_with_block(
+                m.payload,
+                m.base_sample,
+                offset,
+                false,
+                |event, block, _| {
+                    assert_eq!(event.sample_pos, begins(block));
+                    if block == 0 {
+                        ids.push(Some(event.id));
+                    }
+                },
+            )?;
+            let columns = config.columns.iter().map(ObjectColumn::element_id);
+            assert!(columns.eq(ids));
+            self.1 += 1;
+            Ok(())
+        }
+    }
+    let scene = |name: &str| carrier::fixture(&format!("../oadec-cli/tests/fixtures/{name}"));
+    for bytes in [
+        truehd(48_000, 21),
+        truehd(96_000, 21),
+        scene("authored-scene.mlp"),
+        scene("authored-scene.ec3"),
+    ] {
+        let mut places = Places::default();
+        decode_object_reader(&bytes[..], &ObjectStreamOptions::default(), &mut places).unwrap();
+        assert!(places.1 > 10);
     }
 }
 

@@ -33,7 +33,7 @@
 use std::io::{self, Read};
 
 use oadec_emdf::container::PAYLOAD_ID_OAMD;
-use oadec_spatial::program::{Program, Timeline};
+use oadec_spatial::program::{FIRST_OBJECT_ID, Program, bed_channel_id};
 use oadec_truehd::{
     AccessUnit, Decoder, Error as TrueHdError, decoder::ConfigChange, state::MAX_CHANNELS,
 };
@@ -48,6 +48,7 @@ pub use crate::stream::SinkResult;
 pub use oadec_eac3::OnCrcError;
 pub use oadec_emdf::oamd::{BedChannel, Oamd};
 pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
+pub use oadec_spatial::program::Timeline;
 pub use oadec_truehd::timing::{Branch, BranchConditions, TimingShortfall};
 
 /// Options for a single programme (TrueHD presentation 3 or E-AC-3 programme 0).
@@ -104,6 +105,27 @@ pub enum ObjectColumn {
     },
 }
 
+impl ObjectColumn {
+    /// The id a [`Timeline`] gives the events of this column: that of the
+    /// loudspeaker for a channel of a bed, and for a dynamic object the first
+    /// id of the objects and its index. `None` for an object of an
+    /// intermediate spatial format, which has no events, and for an index too
+    /// large for an id.
+    ///
+    /// It leads from a column to its events and not back: the same channel of
+    /// two beds has one id, and from the 121st dynamic object on an id can be
+    /// that of a bed channel outside 7.1.2. The identity of a column is the
+    /// [`ObjectColumn`] itself.
+    #[must_use]
+    pub fn element_id(&self) -> Option<u32> {
+        match *self {
+            Self::Bed { channel, .. } => Some(bed_channel_id(channel)),
+            Self::Isf { .. } => None,
+            Self::Dynamic { index } => u32::try_from(index).ok()?.checked_add(FIRST_OBJECT_ID),
+        }
+    }
+}
+
 /// Configuration delivered before the first payload or PCM block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -130,6 +152,26 @@ pub struct ObjectConfig {
 }
 
 impl ObjectConfig {
+    /// A new timeline for the payloads of this programme, each call another:
+    /// on the clock of the PCM, and passing over a first payload that is
+    /// broken and describes another number of columns
+    /// ([`Timeline::set_columns`]).
+    ///
+    /// [`Timeline::push`] takes a payload with its [`OamdRef::base_sample`]
+    /// and its [`OamdRef::container_offset`], two arguments, and adds the
+    /// offsets itself. [`OamdRef::first_sample`] has them already: given as
+    /// the base, it would place the updates late by every offset. The events
+    /// have the ids of [`ObjectColumn::element_id`].
+    #[must_use]
+    pub fn timeline(&self) -> Timeline {
+        let mut timeline = Timeline::new(false);
+        if self.codec == ObjectCodec::TrueHd {
+            timeline.set_truehd_rate(self.sample_rate);
+        }
+        timeline.set_columns(self.columns.len());
+        timeline
+    }
+
     fn columns_for(programme: &Program) -> impl Iterator<Item = ObjectColumn> + '_ {
         programme
             .beds
@@ -596,9 +638,7 @@ impl<'a> Delivery<'a> {
         if config.columns.is_empty() {
             return Err(ObjectError::NoObjects.into());
         }
-        if codec == ObjectCodec::TrueHd {
-            self.timeline.set_truehd_rate(rate);
-        }
+        self.timeline = config.timeline();
         self.event(ObjectEvent::Opened(&config))?;
         self.config = Some(config);
         self.programme = Some(programme);

@@ -458,6 +458,23 @@ fn broken_firsts() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// What such a payload says of the programme holds for none after it: the
+/// example renders the stream as if it were not there, and is told of it.
+#[test]
+fn the_example_is_not_held_to_a_broken_first_payload() {
+    let of = |bytes: &[u8]| match rendered(bytes, 257, Wrong::Nothing) {
+        (ObjectEnd::Complete(stats), render) => (stats.payloads, render),
+        (end, _) => panic!("{end:?}"),
+    };
+    let (payloads, without) = of(&with_first(None));
+    assert_eq!(silent(&without), [3]);
+    for (name, first) in broken_firsts() {
+        let (told, render) = of(&with_first(Some(first)));
+        assert_eq!(told, payloads + 1, "{name}");
+        assert!(render == without, "{name}");
+    }
+}
+
 /// The files the engine writes of `bytes` and how many metadata payloads it
 /// counts as errors.
 fn written(key: &str, bytes: &[u8], options: &ObjectOptions) -> (Vec<Vec<u8>>, u64) {
