@@ -1527,7 +1527,8 @@ fn a_report_says_nothing_of_timestamps_it_could_not_measure() {
     let e_ac3 = fixture("authored-scene.ec3");
     let e_ac3 = (0..).step_by(32).zip(frames("authored-scene.ec3", &e_ac3));
     let one = [(0, units[0])].into_iter().chain(in_step(shifted));
-    let cases: [(&str, Vec<(u64, &[u8])>, Option<&str>); 7] = [
+    type Blocks<'a> = Vec<(u64, &'a [u8])>;
+    let cases: [(&str, Blocks, Option<&str>); 7] = [
         ("A_TRUEHD", timed.clone(), None),
         (
             "untimed",
