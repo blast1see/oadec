@@ -250,8 +250,15 @@ impl damf::Event {
             ..Update::default()
         };
         for (key, value) in &self.fields {
-            if !value.fits(key) || !within(key, value) {
+            if !value.fits(key) {
                 return Err(bad(key, value));
+            }
+            if !within(key, value) {
+                let message = format!(
+                    "{key} is past what a set has, a gain of +{MAX_GAIN_DB} dB, and {MAX_PLACE} \
+                     of a position or a size"
+                );
+                return Err(at("metadata", self.line, message));
             }
             match (&**key, value) {
                 ("active", Value::Word(word)) => update.active = Some(word == "true"),
