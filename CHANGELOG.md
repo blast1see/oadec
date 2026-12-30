@@ -62,6 +62,14 @@ Semantic Versioning.
   names), that damage is told and not muted, that a call delivers one section,
   and what is kept, what can be added and how a breaking change comes. The
   module stays experimental, and what it delivers has not changed.
+- An example renderer over the experimental `oadec_engine::object_stream`,
+  `cargo run --release -p oadec-engine --example object_render -- input.thd
+  output.f32le`: the objects of a TrueHD or E-AC-3 JOC stream to 7.1.4 through
+  the public API alone, to begin a renderer of your own from
+  (`docs/streaming.md`, *A renderer of your own*). For an undamaged stream it is
+  held to `oadec decode --render 7.1.4 --render-timing stream`. It exits with 1
+  where the stream has damage or stops, and leaves no file for an input it
+  refuses.
 - `tools/eac3_reference` works out the stages of an AC-3 and E-AC-3 decode from
   the text of the standard alone. The tests hold the decoder to it
   ([`docs/eac3.md`](docs/eac3.md)).

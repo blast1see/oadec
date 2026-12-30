@@ -1,5 +1,12 @@
 mod support;
 
+/// The example renderer, under the exam in `render`.
+#[allow(dead_code)]
+#[path = "../examples/object_render.rs"]
+mod object_render;
+#[path = "object_stream/render.rs"]
+mod render;
+
 use std::{
     cell::Cell,
     io::{self, Read},
@@ -250,12 +257,12 @@ fn payload_spec(objects: usize) -> Payload {
     }
 }
 
-fn evolution(objects: usize, count: usize) -> Vec<u8> {
-    let payload = payload(objects);
+/// An Evolution frame of `payloads`, each with a container offset of 5.
+fn evolution(payloads: &[Vec<u8>]) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.put(2, 0);
     w.put(3, 0);
-    for _ in 0..count {
+    for payload in payloads {
         w.put(5, u64::from(PAYLOAD_ID_OAMD));
         w.put_bool(true);
         put_variable_bits(&mut w, 11, 2, 5).unwrap();
@@ -264,7 +271,7 @@ fn evolution(objects: usize, count: usize) -> Vec<u8> {
         }
         w.put_bool(true);
         put_variable_bits(&mut w, 8, 16, payload.len() as u64).unwrap();
-        w.put_bytes(&payload);
+        w.put_bytes(payload);
     }
     w.put(5, 0);
     w.put(4, 0);
@@ -278,26 +285,42 @@ fn truehd(rate: u32, count: usize) -> Vec<u8> {
 
 fn truehd_with_layout(rate: u32, count: usize, declared_columns: u8) -> Vec<u8> {
     const COLUMNS: usize = 10;
-    let mut layout = Layout::new(Family::TrueHd, rate, 2);
-    layout.above = vec![Above::new(4), Above::new(2), Above::objects(2)];
-    layout.sixteen = Some(Sixteen {
+    let sixteen = Sixteen {
         channel_count: Some(declared_columns - 1),
         content_description: 0b100,
         lfe_only: false,
         assignment: 0,
         isf: 0,
         dynamic_object_count: declared_columns - 1,
-    });
+    };
+    let samples = rate as usize / 1200 * count;
+    let pcm: Vec<_> = (0..COLUMNS)
+        .map(|ch| oadec_synth::signal::noise(samples, 16, ch as u64 + 1))
+        .collect();
+    truehd_of(rate, sixteen, &pcm, |unit| {
+        vec![payload(COLUMNS); [2, 0, 1][unit % 3]]
+    })
+}
+
+/// A TrueHD stream of the ten columns of `pcm`, with the payloads
+/// `payloads_of` gives each access unit.
+fn truehd_of(
+    rate: u32,
+    sixteen: Sixteen,
+    pcm: &[Vec<i32>],
+    payloads_of: impl Fn(usize) -> Vec<Vec<u8>>,
+) -> Vec<u8> {
+    let mut layout = Layout::new(Family::TrueHd, rate, 2);
+    layout.above = vec![Above::new(4), Above::new(2), Above::objects(2)];
+    layout.sixteen = Some(sixteen);
     let n = layout.samples_per_unit();
+    let count = pcm[0].len() / n;
     let coding: [Coding; 4] = std::array::from_fn(|_| Coding::default());
     let plan = UnitPlan::uniform(&[n], &coding[..2])
         .over(UnitPlan::uniform(&[n], &coding))
         .over(UnitPlan::uniform(&[n], &coding[..2]))
         .over(UnitPlan::uniform(&[n], &coding[..2]));
-    let pcm: Vec<_> = (0..COLUMNS)
-        .map(|ch| oadec_synth::signal::noise(n * count, 16, ch as u64 + 1))
-        .collect();
-    let stream = oadec_synth::write(&layout, &vec![plan; count], &pcm).unwrap();
+    let stream = oadec_synth::write(&layout, &vec![plan; count], pcm).unwrap();
     let mut result = Vec::new();
     for (i, (&start, end)) in stream
         .unit_offsets
@@ -316,14 +339,7 @@ fn truehd_with_layout(rate: u32, count: usize, declared_columns: u8) -> Vec<u8> 
         if unit.get(4..8) == Some(&[0xf8, 0x72, 0x6f, 0xba]) {
             unit[14] |= 0x10; // Evolution in extra data
         }
-        let frame = evolution(
-            COLUMNS,
-            match i % 3 {
-                0 => 2,
-                1 => 0,
-                _ => 1,
-            },
-        );
+        let frame = evolution(&payloads_of(i));
         let bytes = (frame.len() + 3).next_multiple_of(2);
         unit.extend_from_slice(&((bytes / 2) as u16).to_be_bytes());
         unit.extend_from_slice(&(frame.len() as u16).to_be_bytes());
