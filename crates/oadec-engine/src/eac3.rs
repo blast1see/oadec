@@ -3343,8 +3343,10 @@ impl Walk {
                 layout: oadec_eac3::LayoutPolicy::Follow,
                 ..self.dec.config()
             };
+            let silence = self.dec.silence_allowance();
             self.dec =
                 ProgramDecoder::with_config(self.opts, config).with_crc_policy(self.on_crc_error);
+            self.dec = self.dec.with_silence_allowance(silence);
         }
         self
     }
@@ -5721,6 +5723,10 @@ impl Report {
 
     pub(crate) fn crc_concealed_syncframes(&self) -> u64 {
         self.pass.crc_concealed
+    }
+
+    pub(crate) fn silence_left_out_samples(&self) -> u64 {
+        self.pass.program.silence_left_out
     }
 
     /// Whether silence stands in for a syncframe that was not read.
@@ -9882,6 +9888,10 @@ mod r8_aht_coupling_fill {
                 0,
             );
             assert_eq!(walk.config().aht_coupling_fill, fill, "{fill:?}");
+            // in whichever order a walk is told what it is for
+            assert!(walk.dec.silence_allowance().is_none());
+            let walk = walk.limiting_silence(true).core_only(true);
+            assert!(walk.dec.silence_allowance().is_some());
         }
         assert_eq!(
             program_config(&options(oadec_eac3::frame::AhtCouplingFill::Dolby)),

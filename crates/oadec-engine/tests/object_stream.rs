@@ -873,6 +873,35 @@ fn joc_flushes_the_old_configuration_before_stopping() {
     assert!(out.payloads.iter().all(|p| p.0 < 3));
 }
 
+/// The silence left out before a group is told behind the samples of the group
+/// before it, also where the group ends the objects.
+#[test]
+fn r21_p1_silence_left_out_is_told_in_its_place() {
+    let scene = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let sound = |n: usize| &scene[n * 1792..][..1792];
+    let short = [&scene[..2], &[scene[2] & !7, 3], &scene[4..6], &[0, 0]].concat();
+    let channels = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-51-hybrid-coupled.ec3");
+    let header = oadec_eac3::FrameHeader::parse(&channels).unwrap();
+    let start = [sound(0), sound(1), &short.repeat(306)].concat();
+    // 4.002 seconds and 128 samples for each of the frames; the last is left out
+    let kept = (192_096 + 306 * 128) / 1536;
+    for (next, ends) in [(sound(2), false), (&channels[..header.frame_bytes], true)] {
+        let bytes = [&start[..], next].concat();
+        let (end, out) = read(&bytes, &[4096]);
+        let (stats, unit) = match &end {
+            ObjectEnd::Complete(stats) => (stats, None),
+            ObjectEnd::Stopped { stats, change, .. } => (stats, Some(change.unit)),
+            _ => panic!("{end:?}"),
+        };
+        assert_eq!(unit, ends.then_some(2 + kept), "{end:?}");
+        let groups = 2 + kept + u64::from(!ends);
+        assert_eq!(stats.samples, groups * 1536 - 256);
+        // of each frame that it is damaged, and the samples left out
+        assert_eq!(out.errors, stats.errors);
+        assert!(out.errors > (306 - kept) * 1536, "{}", out.errors);
+    }
+}
+
 /// A frame carries one JOC payload (TS 103 420, table 55). Where it carries
 /// two, the objects are those of the first, as `emdf.payload_frequency` says.
 #[test]

@@ -1450,7 +1450,8 @@ impl Pipeline {
 
     /// Counts frame groups the decoder left out: each had its number.
     fn left_out(&mut self, groups: u64) {
-        for _ in 0..groups {
+        // 1023 of them are one turn of the counter
+        for _ in 0..groups % 1023 {
             self.next_seq = self.next_seq.map(Joc::seq_count_after);
         }
     }
@@ -2061,6 +2062,14 @@ impl JocStream {
         Ok(())
     }
 
+    /// Tells the silence left out before `frame`, as a finding of its: behind
+    /// the samples of the group before it.
+    fn tell_left_out(&mut self, frame: &ProgramFrame, out: &mut Delivery<'_>) -> Result<()> {
+        let samples = frame.silence_left_out;
+        self.silence_told += samples;
+        out.damaged(frame.index, samples, crate::eac3::SILENCE_LEFT_OUT)
+    }
+
     /// Tells the silence the decoder, which has ended, left out after its
     /// last group.
     fn tell_silence(&mut self, out: &mut Delivery<'_>) -> Result<()> {
@@ -2155,8 +2164,6 @@ impl JocStream {
             .map(|samples| samples.map(|n| n as u32));
         let header = payloads.joc_header();
         let metadata = payloads.oamd.first().map(|p| Program::from_oamd(&p.oamd));
-        self.silence_told += frame.silence_left_out;
-        out.damaged(unit, frame.silence_left_out, crate::eac3::SILENCE_LEFT_OUT)?;
         let base = self.core_samples + frame.leading_silence;
         let rate_changed = std::mem::take(&mut self.rate_changed);
         if self.programme.is_some() {
@@ -2175,6 +2182,7 @@ impl JocStream {
             };
             if let Some(reason) = change {
                 self.flush(out)?;
+                self.tell_left_out(frame, out)?;
                 self.tell_gaps(unit, frame.offset, lack, out)?;
                 out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
                 self.report_decoder(out);
@@ -2182,6 +2190,7 @@ impl JocStream {
             }
         }
         self.core_samples = base;
+        self.tell_left_out(frame, out)?;
         self.tell_gaps(unit, frame.offset, lack, out)?;
         out.damaged(
             unit,
@@ -2582,6 +2591,9 @@ impl Written {
         report["format"] = serde_json::json!("E-AC-3");
         if self.tally.crc_concealed > 0 {
             report["crc_concealed_syncframes"] = json!(self.tally.crc_concealed);
+        }
+        if self.stats.silence_left_out > 0 {
+            report["silence_left_out_samples"] = json!(self.stats.silence_left_out);
         }
         report
     }
@@ -3065,6 +3077,10 @@ pub fn write_as(
             first = opening(begins)?;
         }
         let (group, change, stop) = watch.take(frame, &payloads);
+        if frame.groups_left_out > 0 {
+            // the group before this one is one that was left out
+            tally.parts_at(false, frame.departed_left_out);
+        }
         tally.parts_at(
             change.is_some() || stop.is_some(),
             frame.departed_substreams,
@@ -4519,14 +4535,12 @@ mod tests {
         assert_eq!(parts(8800 + 256, None, &[8799, 8800, 9256]), [1.0; 3]);
     }
 
-    /// An output shorter than what the filter banks hold back has no more of
-    /// it than its length.
-    #[test]
-    fn r20_p7_the_flushed_tail_is_no_longer_than_the_output() {
+    /// The pipeline the first group of the fixture opens.
+    fn fixture_pipeline() -> Pipeline {
         let groups = fixture_groups(1);
         let fields = &groups[0].metadata_part().decoded.skip_fields;
         let first = frame_payloads(fields, SparseReading::Measured, true);
-        let mut pipeline = Pipeline::new(
+        Pipeline::new(
             &first.joc.as_ref().expect("a JOC payload").header(),
             &Program::from_oamd(&first.oamd[0].oamd),
             &groups[0].layout.channels,
@@ -4536,7 +4550,14 @@ mod tests {
             &JocOverrides::default(),
             &mut std::io::sink(),
         )
-        .expect("a pipeline");
+        .expect("a pipeline")
+    }
+
+    /// An output shorter than what the filter banks hold back has no more of
+    /// it than its length.
+    #[test]
+    fn r20_p7_the_flushed_tail_is_no_longer_than_the_output() {
+        let mut pipeline = fixture_pipeline();
         for (taken, tail) in [
             (0, 0),
             (1, 1),
@@ -4545,6 +4566,23 @@ mod tests {
         ] {
             pipeline.taken = taken;
             assert_eq!(pipeline.flushed_tail(), tail);
+        }
+    }
+
+    /// Each group left out had its number of the 1023, whose turn a long
+    /// silence goes round many times.
+    #[test]
+    fn r21_p1_groups_left_out_are_counted_round() {
+        let mut pipeline = fixture_pipeline();
+        for (before, groups, next) in [
+            (1, 0, 1),
+            (1000, 22, 1022),
+            (1000, 1023, 1000),
+            (3, 4097, 8),
+        ] {
+            pipeline.next_seq = Some(before);
+            pipeline.left_out(groups);
+            assert_eq!(pipeline.next_seq, Some(next), "{before} and {groups}");
         }
     }
 

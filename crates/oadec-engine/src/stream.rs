@@ -463,6 +463,16 @@ impl StreamEnd {
         }
     }
 
+    /// Samples per channel of silence for damaged E-AC-3 syncframes that a
+    /// decode left out, more than the syncframes have room for.
+    #[must_use]
+    pub fn silence_left_out_samples(&self) -> u64 {
+        match &self.told {
+            Told::Ac3 { report, .. } => report.silence_left_out_samples(),
+            Told::TrueHd { .. } => 0,
+        }
+    }
+
     /// Writes the delivery's findings, including whether concealment produced audio.
     pub fn report_findings(&self, err: &mut dyn Write) -> io::Result<Verdict> {
         if matches!(&self.told, Told::Ac3 { report, .. } if report.conceals()) {

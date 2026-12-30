@@ -72,6 +72,11 @@
           ],
           "minimum": 0
         },
+        "silence_left_out_samples": {
+          "description": "Samples per channel of silence for damaged E-AC-3 syncframes that are not in the output, because they are more than the syncframes have room for; findings says the same number. Of an output that stopped, those behind the stop are counted too. Only there where some are",
+          "type": "integer",
+          "minimum": 1
+        },
         "events": {
           "type": "array",
           "items": {

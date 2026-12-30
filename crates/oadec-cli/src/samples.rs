@@ -874,6 +874,10 @@ pub(crate) fn report(
     if concealed > 0 {
         report["crc_concealed_syncframes"] = json!(concealed);
     }
+    let left_out = end.silence_left_out_samples();
+    if left_out > 0 {
+        report["silence_left_out_samples"] = json!(left_out);
+    }
     report
 }
 

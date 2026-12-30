@@ -5,6 +5,9 @@
 //! The damaged frames are eight bytes, the header of a sound one that says
 //! that this is all of it: 1536 samples that give 128.
 
+#[path = "support/schema.rs"]
+mod schema;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -90,15 +93,34 @@ fn json(out: &Output) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
+/// The report of a decode, which is as its schema has it.
+fn decoded(out: &Output) -> Value {
+    let root = include_str!("../../../docs/schemas/decode-report.schema.json");
+    let (root, report) = (serde_json::from_str(root).unwrap(), json(out));
+    let mut errors = Vec::new();
+    schema::validate(&root, &root, &report, "$", &mut errors);
+    assert!(errors.is_empty(), "{errors:?}: {report:#}");
+    report
+}
+
 fn left_out(samples: u64) -> String {
     format!("{samples} samples of silence left out")
 }
 
-/// The findings of a report that say something was left out.
-fn told(report: &Value) -> Vec<&str> {
+/// Holds a report to the samples left out, as a number and in its findings;
+/// where there are none it speaks of none.
+fn tells(report: &Value, samples: u64, what: &str) {
     let findings = report["findings"].as_array().unwrap().iter();
     let texts = findings.map(|f| f.as_str().unwrap());
-    texts.filter(|f| f.contains("left out")).collect()
+    let told: Vec<&str> = texts.filter(|f| f.contains("left out")).collect();
+    let field = &report["silence_left_out_samples"];
+    if samples == 0 {
+        assert!(told.is_empty() && field.is_null(), "{what}: {report:#}");
+    } else {
+        assert_eq!(told.len(), 1, "{what}: {told:?}");
+        assert!(told[0].starts_with(&left_out(samples)), "{what}: {told:?}");
+        assert_eq!(*field, samples, "{what}");
+    }
 }
 
 /// A decode to samples, from a file, a pipe and one programme of all, leaves
@@ -118,14 +140,12 @@ fn r21_p1_a_decode_leaves_silence_out_and_says_how_much() {
     for extra in [&[][..], &["--core-only"], &["--on-layout-change", "split"]] {
         let tail = [&["--format", "pcm"], extra].concat();
         let args = [&["decode", from, "-o", to, "--json"], &tail[..]].concat();
-        let report = json(&run(&args, None, 7));
+        let report = decoded(&run(&args, None, 7));
         let file = std::fs::read(&output).unwrap();
         assert_eq!(file.len() as u64, groups * FRAME * 6 * 4, "{extra:?}");
         assert_eq!(report["samples"], groups * FRAME);
         assert_eq!(report["units"], groups);
-        let told = told(&report);
-        assert_eq!(told.len(), 1, "{told:?}");
-        assert!(told[0].starts_with(&left_out(gone)), "{told:?}");
+        tells(&report, gone, &format!("{extra:?}"));
         assert_eq!(report["crc_concealed_syncframes"], damaged);
         assert_eq!(report["delivery"]["length"]["exact"], false);
         // the report for a reader comes by a call of its own
@@ -152,13 +172,11 @@ fn r21_p1_a_decode_leaves_silence_out_and_says_how_much() {
 
     // 62 frames are 2 seconds, and nothing is left out
     let few = stream(&sound, 2, 62);
-    let pipe = run(
-        &["decode", "-", "-o", "-", "--format", "pcm"],
-        Some(&few),
-        7,
-    );
-    assert_eq!(pipe.stdout.len() as u64, 70 * FRAME * 6 * 4);
-    assert!(!said(&pipe).contains("left out"), "{}", said(&pipe));
+    std::fs::write(&output, &few).unwrap();
+    let args = ["decode", "-", "-o", to, "--format", "pcm", "--json"];
+    let report = decoded(&run(&args, Some(&few), 7));
+    assert_eq!(report["samples"], 70 * FRAME);
+    tells(&report, 0, "62 frames");
 
     for (command, code) in [("info", 0), ("verify", 7)] {
         let out = run(&[command, from, "--json"], None, code);
@@ -206,11 +224,8 @@ fn r21_p1_a_change_of_rate_gives_no_second_allowance() {
     let output = dir.join("out.pcm");
     let (from, to) = (input.to_str().unwrap(), output.to_str().unwrap());
     let args = ["decode", from, "-o", to, "--format", "pcm", "--json"];
-    let report = json(&run(
-        &[&args[..], &["--on-layout-change", "split"]].concat(),
-        None,
-        7,
-    ));
+    let args = [&args[..], &["--on-layout-change", "split"]].concat();
+    let report = decoded(&run(&args, None, 7));
     // 4.002 seconds are 128064 samples at 32 kHz; what is left of them there
     // is less than a frame, and the bytes pay for the rest, but for the first
     // of the frames at 48 kHz: it has the end of the sound before it
@@ -222,7 +237,7 @@ fn r21_p1_a_change_of_rate_gives_no_second_allowance() {
         (16 + first + second) * FRAME,
         "{report:#}"
     );
-    assert!(told(&report)[0].starts_with(&left_out((400 - first - second) * FRAME)));
+    tells(&report, (400 - first - second) * FRAME, "both rates");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -255,14 +270,11 @@ fn r21_p1_each_programme_has_its_own_allowance() {
     let output = dir.join("out.pcm");
     let (from, to) = (input.to_str().unwrap(), output.to_str().unwrap());
     let args = ["decode", from, "--format", "pcm", "--json", "-o", to];
-    let every = json(&run(
-        &[&args[..], &["--programme", "all"]].concat(),
-        None,
-        7,
-    ));
+    let all = [&args[..], &["--programme", "all"]].concat();
+    let every = decoded(&run(&all, None, 7));
     for (id, channels) in [(0, 6), (1, 2)] {
         let report = &every["programmes"][id];
-        assert!(told(report)[0].starts_with(&left_out((300 - kept(300)) * FRAME)));
+        tells(report, (300 - kept(300)) * FRAME, &format!("{id}"));
         let all = std::fs::read(report["parts"][0].as_str().unwrap()).unwrap();
         assert_eq!(all.len() as u64, (6 + kept(300)) * FRAME * channels * 4);
         run(
@@ -293,21 +305,28 @@ fn r21_p1_the_objects_leave_the_same_out_and_see_no_gap() {
         let samples = (before as u64 + 6) * FRAME + silent;
         let gone = 1023 * FRAME - silent;
         let mut metadata = Vec::new();
-        for extra in [&[][..], &["--fill-missing"], &["--metadata-only"]] {
-            let args = ["decode", "-", "--format", "damf", "--json", "-o"];
-            let args = [&args[..], &[base.to_str().unwrap()], extra].concat();
-            let out = run(&args, Some(&bytes), 7);
-            let report = json(&out);
+        for extra in [
+            &["--format", "damf"][..],
+            &["--format", "damf", "--fill-missing"],
+            &["--format", "damf", "--metadata-only"],
+            &["--format", "adm"],
+            &["--render", "5.1"],
+        ] {
+            let args = ["decode", "-", "--json", "-o", base.to_str().unwrap()];
+            let out = run(&[&args[..], extra].concat(), Some(&bytes), 7);
+            let report = decoded(&out);
             let what = format!("{before} {extra:?}: {}", said(&out));
             assert_eq!(report["samples"], samples - 256, "{what}");
-            assert!(told(&report)[0].starts_with(&left_out(gone)), "{what}");
+            tells(&report, gone, &what);
             assert_eq!(report["delivery"]["length"]["missing_count"], 0, "{what}");
             assert_eq!(report["crc_concealed_syncframes"], 1023, "{what}");
             assert!(
                 !said(&out).contains("did not follow the previous one"),
                 "{what}"
             );
-            metadata.push(std::fs::read(base.with_extension("atmos.metadata")).unwrap());
+            if extra.contains(&"damf") {
+                metadata.push(std::fs::read(base.with_extension("atmos.metadata")).unwrap());
+            }
         }
         assert!(metadata[0] == metadata[1] && metadata[0] == metadata[2]);
     }
