@@ -19,6 +19,11 @@ takes the values of one. So is a DAMF set in which a value could be read in two
 ways or not at all; [`master-check`](master-check.md) lists what is wrong with
 it. The two sides have to be on one sampling frequency.
 
+A set is also refused for a number no programme has: a rate over 192 000 Hz, an
+event whose ramp ends at 2^48 samples or later, a gain over +100 dB, a
+coordinate or a size over 16 without its sign; and for a bed channel without a
+name or with that of another.
+
 The sound is not compared, and neither are snap, elevation, zones, importance,
 trim bypass, screen and depth factor, warp mode and trims. A stream is read as
 `decode --format damf --metadata-only` writes it, of its first programme, and
@@ -33,7 +38,11 @@ two parts, is no difference. A ramp goes in a straight line from where the
 element is when the event comes to where the event puts it, the gain as a
 factor, as the renderer has it ([`render.md`](render.md)). Between two events
 every value is a line, so each such stretch is judged whole, and no sample is
-left out.
+left out. A bed channel is open at 0 dB until its first event.
+
+An event starts the ramp in force again, whatever it gives. One that comes on
+the way and gives `snap` alone, which is not compared, makes the element arrive
+later, here as in the renderer.
 
 | | differs above | |
 |---|---|---|
@@ -64,8 +73,9 @@ their names. `--map 10=12` holds object 10 of A against object 12 of B, and
 among those left.
 
 Every object of A is also held against every object of B at up to 8192
-instants. Where another mapping fits much better, the run says it as the
-`--map` to give. It never applies one by itself, because two objects that were
+instants, or at fewer with more than 128 objects on each side. With more than
+1448 on each no other mapping is looked for, and the run says so. Where another
+one fits much better, the run says it as the `--map` to give. It never applies one by itself, because two objects that were
 exchanged are a difference.
 
 ## A constant shift
@@ -73,7 +83,8 @@ exchanged are a difference.
 An encoder can deliver the metadata some samples late. The run looks for one
 shift, up to five seconds to either side, that brings the changes of A onto
 those of B: the places where an element arrives and stays for at least 2048
-samples. It says the shift and what it would leave, and does not apply it:
+samples. A place is reached when the ramp to it ends. The run says the shift
+and what it would leave, and does not apply it:
 `--offset 1536` holds sample T of A against sample T + 1536 of B.
 
 There is not always an answer, and then the run says so and why:
@@ -82,13 +93,14 @@ There is not always an answer, and then the run says so and why:
 - **the metadata repeats**: a scene that does the same every so often fits
   under several shifts. The one with the most changes is said, as what it is:
   a candidate to try with `--offset`, and no measurement;
-- **no one shift fits**: under half of the changes match. This is also what
-  metadata that was thinned out or rounded in time looks like.
+- **no one shift fits**: under half of the changes match, which is also what
+  metadata that was thinned out or rounded in time looks like; or the shift
+  that brings them together leaves more than half of the mean difference.
 
-An arrival is when a place is reached. A path that sets off on time and settles
+A path that sets off on time and settles
 late, as an encoder that smooths motion leaves it, has late arrivals and is not
-shifted: an offset can then make the difference larger, which the mean under
-`--offset` shows.
+shifted: an offset can then make the difference larger. The run tries a shift
+before it says it, and calls it none where the difference stays.
 
 ## Memory and temporary files
 

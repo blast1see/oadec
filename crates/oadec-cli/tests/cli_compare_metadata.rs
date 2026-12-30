@@ -118,6 +118,30 @@ presentations:
     }
 }
 
+/// The set at `atmos` with `from` in its events made `to`.
+fn change(atmos: &str, from: &str, to: &str) {
+    let events = format!("{atmos}.metadata");
+    let text = fs::read_to_string(&events).unwrap();
+    assert!(text.contains(from), "{from}");
+    fs::write(events, text.replacen(from, to, 1)).unwrap();
+}
+
+/// Gives the set at `atmos` audio: `frames` silent samples of `channels`.
+fn silence(atmos: &str, channels: u32, frames: usize) {
+    let mut caf = b"caff\0\x01\0\0desc\0\0\0\0\0\0\0\x20".to_vec();
+    caf.extend(48_000f64.to_be_bytes());
+    caf.extend(b"lpcm");
+    for word in [0, 3 * channels, 1, channels, 24] {
+        caf.extend(word.to_be_bytes());
+    }
+    let audio = vec![0; 3 * channels as usize * frames];
+    caf.extend(b"data");
+    caf.extend((4 + audio.len() as u64).to_be_bytes());
+    caf.extend([0; 4]);
+    caf.extend(audio);
+    fs::write(format!("{atmos}.audio"), caf).unwrap();
+}
+
 impl Drop for Dir {
     fn drop(&mut self) {
         if !std::thread::panicking() {
@@ -128,6 +152,34 @@ impl Drop for Dir {
 
 fn fixture(name: &str) -> String {
     format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Object 10 alone, over an LFE that says nothing.
+fn alone() -> Scene {
+    Scene {
+        bed: vec![(3, "LFE")],
+        objects: vec![10],
+        events: Vec::new(),
+    }
+}
+
+const START: &str = "active: true; gain: 0; size: 0.0; rampLength: 0";
+
+/// Object 10 on its way to and fro at times that do not repeat: each move as
+/// the events that `path` gives for it, by sample from its start and part.
+fn to_and_fro(path: &[(u64, f64)], ramp: u32, gain: f64) -> Scene {
+    let first = format!("pos: [-1, 1, 0]; active: true; gain: {gain}; size: 0; rampLength: {ramp}");
+    let mut scene = alone().with(10, 0, &first);
+    let mut at = 9000;
+    for k in 0..15u64 {
+        let way = if k % 2 == 0 { 1.0 } else { -1.0 };
+        for (late, part) in path {
+            let x = way * (2.0 * part - 1.0);
+            scene = scene.with(10, at + late, &format!("pos: [{x:.6}, 1, 0]"));
+        }
+        at += 11_000 + (k * k * 1777) % 9001;
+    }
+    scene.with(10, at, &format!("gain: {gain}"))
 }
 
 /// Three objects over an LFE, each at a new place some twenty times, at
@@ -252,6 +304,11 @@ fn r21_p6_a_track_is_compared_as_its_stream() {
         let side = if a == &film { "a" } else { "b" };
         let faults = report[side]["faults"].to_string();
         assert!(faults.contains("cut in the Matroska file"), "{report}");
+        let done = dir.oadec(&["compare", a, "--metadata", b, track, "2"]);
+        let said = String::from_utf8(done.stderr).unwrap();
+        let integrity = said.lines().filter(|line| line.contains("integrity: "));
+        let of_the_file = integrity.filter(|line| line.contains("cut in the Matroska file"));
+        assert_eq!(of_the_file.count(), 1, "{said}");
     }
 }
 
@@ -699,4 +756,273 @@ fn r21_p6_what_cannot_be_compared_is_refused() {
         (&report["verdict"], &report["exit_code"]),
         (&json!("failed"), &json!(2))
     );
+}
+
+/// What a number of a set may be is known where it is read: nothing that is
+/// counted with it afterwards runs over, and no number of the JSON is null.
+#[test]
+fn r21_p6_numbers_no_set_has_are_refused() {
+    let dir = Dir::new();
+    let set = |name: &str, last: &str, fields: &str| {
+        let mut scene = alone().with(10, 0, &format!("pos: [0, 0, 0]; {START}"));
+        scene = scene.with(10, 7, fields);
+        let atmos = dir.set(name, &scene);
+        change(&atmos, "samplePos: 7", &format!("samplePos: {last}"));
+        atmos
+    };
+    let limit = 1u64 << 48;
+    for (last, fields, says) in [
+        ("9223372036854775000", "gain: 0", "samplePos"),
+        ("18446744073709551615", "gain: 0", "samplePos"),
+        (&*limit.to_string(), "gain: 0", "samplePos"),
+        (&*(limit - 9).to_string(), "rampLength: 9", "samplePos"),
+        ("7", "gain: 7000", "gain"),
+        ("7", "gain: 100.1", "gain"),
+        ("7", "pos: [1e308, 0, 0]", "pos"),
+        ("7", "pos: [0, 0, -16.1]", "pos"),
+        ("7", "size: 1e308", "size"),
+        ("7", "size: -16.1", "size"),
+    ] {
+        let wrong = set("wrong", last, fields);
+        let said = dir.text(&wrong, &wrong, &[], 2);
+        assert!(
+            said.contains(&format!("{says} ")),
+            "{last} {fields}: {said}"
+        );
+    }
+    for (rate, code) in [("4294967295", 2), ("192001", 2), ("192000", 0)] {
+        let fast = set("fast", "7", "gain: 0");
+        change(&fast, "sampleRate: 48000", &format!("sampleRate: {rate}"));
+        dir.text(&fast, &fast, &[], code);
+    }
+    // and what is just taken is counted right
+    let last = (limit - 10).to_string();
+    let a = set(
+        "a",
+        &last,
+        "gain: 100; pos: [16, -16, 16]; size: 16; rampLength: 9",
+    );
+    let b = set(
+        "b",
+        &last,
+        "gain: -inf; pos: [-16, 16, -16]; size: -16; rampLength: 9",
+    );
+    let report = dir.compare(&a, &b, &[]);
+    assert_eq!(differences(&report), ["position", "gain", "size"]);
+    let element = object(&report, 10);
+    assert_eq!(element["position"]["largest"], 32.0);
+    assert!((element["gain_db"]["largest"].as_f64().unwrap() - 200.0).abs() < 1e-9);
+    assert!(report["time_share"].as_f64().unwrap() < 1e-9);
+
+    // sixteen objects over a time whose sum is large
+    let long = |x: f64| {
+        let mut scene = alone();
+        scene.objects = (10..26).collect();
+        for id in 10..26 {
+            scene = scene.with(id, 0, &format!("pos: [{x}, 0, 0]; {START}"));
+        }
+        let atmos = dir.set(&format!("long{x}"), &scene.with(10, 7, "gain: 0"));
+        change(&atmos, "samplePos: 7", &format!("samplePos: {}", limit - 1));
+        atmos
+    };
+    let report = dir.compare(&long(0.0), &long(1.0), &[]);
+    let share = report["time_share"].as_f64().unwrap();
+    assert!((share - 16.0 / 17.0).abs() < 1e-9, "{share}");
+}
+
+/// A bed channel goes by its name, so it has one of its own.
+#[test]
+fn r21_p6_a_bed_channel_without_a_name_of_its_own_is_refused() {
+    let dir = Dir::new();
+    let b = dir.set("b", &Scene::new());
+    for bed in [vec![(3, "LFE"), (4, "LFE")], vec![(3, "LFE"), (4, "")]] {
+        let mut scene = Scene::new();
+        scene.bed = bed;
+        let a = dir.set("a", &scene);
+        for (one, other) in [(&a, &b), (&b, &a)] {
+            let said = dir.text(one, other, &[], 2);
+            assert!(said.contains("bed channel"), "{said}");
+        }
+    }
+}
+
+/// Of several events at the first sample of an object, one gives its place.
+#[test]
+fn r21_p6_a_first_sample_may_have_its_position_in_any_event() {
+    let dir = Dir::new();
+    let one = alone().with(10, 0, &format!("pos: [0.5, 0, 0]; {START}"));
+    let one = dir.set("one", &one);
+    let place = "pos: [0.5, 0, 0]";
+    for parts in [[START, place], [place, START]] {
+        let two = alone().with(10, 0, parts[0]).with(10, 0, parts[1]);
+        let two = dir.set("two", &two);
+        assert_eq!(dir.oadec(&["master-check", &two]).status.code(), Some(0));
+        assert_eq!(dir.compare(&one, &two, &[])["verdict"], "equal");
+    }
+    // later is too late, also where nothing comes after it
+    let late = alone().with(10, 0, START);
+    for late in [late.clone().with(10, 9, place), late] {
+        let late = dir.set("late", &late);
+        let said = dir.text(&one, &late, &[], 2);
+        assert!(said.contains("gives no position"), "{said}");
+    }
+}
+
+/// A bed channel is open at 0 dB from the start, and its first event moves it
+/// from there.
+#[test]
+fn r21_p6_a_bed_channel_goes_from_0_db_over_a_ramp() {
+    let dir = Dir::new();
+    let place = format!("pos: [0, 0, 0]; {START}");
+    let down = |scene: Scene| {
+        let scene = scene.with(3, 1000, "gain: -6; rampLength: 1000");
+        scene.with(3, 3000, "gain: -6").with(10, 0, &place)
+    };
+    let a = dir.set("a", &down(alone().with(3, 0, "gain: 0")));
+    let b = dir.set("b", &down(alone()));
+    assert_eq!(dir.compare(&a, &b, &[])["verdict"], "equal");
+    for offset in ["500", "-500"] {
+        let report = dir.compare(&a, &b, &["--offset", offset]);
+        let gain = &object(&report, 3)["gain_db"];
+        assert!(gain["largest"].as_f64().unwrap() < 6.0, "no jump: {report}");
+    }
+}
+
+/// What lies past the end of the audio never happens, and shows no shift.
+#[test]
+fn r21_p6_events_past_the_end_show_no_shift() {
+    let dir = Dir::new();
+    let moves = |name: &str, from: u64, audio: bool| {
+        let mut scene = alone().with(10, 0, &format!("pos: [0, 0, 0]; {START}"));
+        for k in 0..10 {
+            let x = (k as f64) / 5.0 - 1.0;
+            scene = scene.with(10, from + 2500 * k, &format!("pos: [{x}, 1, 0]"));
+        }
+        let atmos = dir.set(name, &scene);
+        if audio {
+            silence(&atmos, 2, 50_000);
+        }
+        atmos
+    };
+    let a = moves("a", 25_000, true);
+    for (b, audio) in [(52_000, false), (55_000, true)] {
+        let b = moves("b", b, audio);
+        for (one, other) in [(&a, &b), (&b, &a)] {
+            let report = dir.compare(one, other, &[]);
+            assert_eq!(report["shift"]["reason"], "few_changes", "{report}");
+        }
+        let _ = fs::remove_file(format!("{b}.audio"));
+    }
+    // what happens on both sides does, though the shift is longer than A
+    let early = moves("early", 2000, true);
+    let late = dir.set("late", &{
+        let mut scene = alone().with(10, 0, &format!("pos: [0, 0, 0]; {START}"));
+        for k in 0..10 {
+            let x = (k as f64) / 5.0 - 1.0;
+            scene = scene.with(10, 60_000 + 2500 * k, &format!("pos: [{x}, 1, 0]"));
+        }
+        scene
+    });
+    silence(&late, 2, 100_000);
+    let report = dir.compare(&early, &late, &[]);
+    let shift = &report["shift"];
+    assert_eq!(shift["samples"], 58_000);
+    assert_eq!(
+        (&shift["found"], &shift["matched_share"]),
+        (&json!(true), &json!(1.0))
+    );
+}
+
+/// The same path is not shifted, however many events it is told in.
+#[test]
+fn r21_p6_a_ramp_in_two_parts_arrives_when_it_ends() {
+    let dir = Dir::new();
+    let a = dir.set("a", &to_and_fro(&[(0, 1.0)], 1536, 0.0));
+    let b = dir.set("b", &to_and_fro(&[(0, 0.5), (768, 1.0)], 768, -0.2));
+    let report = dir.compare(&a, &b, &[]);
+    assert_eq!(differences(&report), ["gain"]);
+    let shift = &report["shift"];
+    assert_eq!(
+        (&shift["found"], &shift["samples"]),
+        (&json!(true), &json!(0))
+    );
+}
+
+/// A path that sets off on time and settles late is not shifted, though all
+/// its arrivals are late by as much.
+#[test]
+fn r21_p6_a_shift_that_leaves_the_difference_is_none() {
+    let dir = Dir::new();
+    let path = |parts: [f64; 5]| {
+        let steps: Vec<_> = (0..5).map(|k| (1536 * k, parts[k as usize])).collect();
+        to_and_fro(&steps, 1536, 0.0)
+    };
+    let a = dir.set("a", &path([0.726, 0.919, 0.984, 1.0, 1.0]));
+    let b = dir.set("b", &path([0.516, 0.806, 0.935, 0.984, 1.0]));
+    let report = dir.compare(&a, &b, &[]);
+    let shift = &report["shift"];
+    assert_eq!(
+        (&shift["found"], &shift["reason"]),
+        (&json!(false), &json!("none_fits"))
+    );
+    assert_eq!(shift["samples"], 1536, "the candidate is said");
+    let said = dir.text(&a, &b, &[], 7);
+    assert!(
+        said.contains("not determined: no one shift fits; +1536 samples"),
+        "{said}"
+    );
+    let mean = |options: &[&str]| {
+        let report = dir.compare(&a, &b, options);
+        object(&report, 10)["position"]["mean"].as_f64().unwrap()
+    };
+    assert!(mean(&["--offset", "1536"]) > mean(&[]));
+}
+
+/// Gains that are alike in dB are alike, though their factors are not.
+#[test]
+fn r21_p6_sides_that_are_equal_have_no_better_mapping() {
+    let dir = Dir::new();
+    let set = |name: &str, gains: [&str; 2]| {
+        let mut scene = alone();
+        scene.objects.push(11);
+        for (id, gain) in [10, 11].into_iter().zip(gains) {
+            let fields = format!("pos: [0, 0, 0]; active: true; gain: {gain}; rampLength: 0");
+            scene = scene.with(id, 0, &fields).with(id, 5000, "active: true");
+        }
+        dir.set(name, &scene)
+    };
+    let report = dir.compare(&set("a", ["15", "15.04"]), &set("b", ["15.04", "15"]), &[]);
+    assert_eq!(report["verdict"], "equal");
+    assert_eq!(report["better_map"], Value::Null);
+}
+
+#[test]
+fn r21_p6_an_offset_that_is_the_whole_shift_is_said_to_be() {
+    let dir = Dir::new();
+    let a = dir.set("a", &Scene::new());
+    let said = dir.text(&a, &a, &["--offset", "1000"], 7);
+    assert!(said.contains("Shift:    none without --offset ("), "{said}");
+    assert!(!said.contains(" 0 samples"), "{said}");
+}
+
+/// More objects than can be held to each other in a run are compared as they
+/// are, and it is said that no other mapping was looked for.
+#[test]
+fn r21_p6_too_many_objects_to_look_for_a_mapping() {
+    let dir = Dir::new();
+    let set = |name: &str, count: u32, x: f64| {
+        let mut scene = alone();
+        scene.objects = (10..10 + count).collect();
+        for id in scene.objects.clone() {
+            scene = scene.with(id, 0, &format!("pos: [{x}, 0, 0]; {START}"));
+        }
+        dir.set(name, &scene.with(10, 9000, "gain: 0"))
+    };
+    let (a, b) = (set("a", 1500, 0.0), set("b", 1500, 0.5));
+    let report = dir.compare(&a, &b, &[]);
+    assert_eq!(report["map_sought"], false);
+    let said = dir.text(&a, &b, &[], 7);
+    assert!(said.contains("Mapping:  not looked at: "), "{said}");
+    let (a, b) = (set("a", 40, 0.0), set("b", 40, 0.5));
+    assert_eq!(dir.compare(&a, &b, &[])["map_sought"], true);
 }

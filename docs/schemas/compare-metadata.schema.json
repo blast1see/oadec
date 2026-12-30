@@ -3,7 +3,7 @@
   "title": "oadec compare --metadata --json",
   "description": "Fields, differences and reasons can be added: a reader passes over those it does not know. A comparison that is not made has the document of a failed run instead, which exit-codes.md describes. Samples count on the clock of A.",
   "type": "object",
-  "required": ["a", "b", "sample_rate", "offset", "map", "compared", "same_up_to", "differences", "time_share", "elements", "objects_only_in_a", "objects_only_in_b", "bed_only_in_a", "bed_only_in_b", "shift", "better_map", "verdict", "exit_code"],
+  "required": ["a", "b", "sample_rate", "offset", "map", "compared", "same_up_to", "differences", "time_share", "elements", "objects_only_in_a", "objects_only_in_b", "bed_only_in_a", "bed_only_in_b", "shift", "map_sought", "better_map", "verdict", "exit_code"],
   "properties": {
     "a": {"$ref": "#/$defs/side"},
     "b": {"$ref": "#/$defs/side"},
@@ -79,14 +79,15 @@
       "required": ["found", "reason", "samples", "matched", "matched_share", "time_share_with_it"],
       "properties": {
         "found": {"type": "boolean"},
-        "reason": {"description": "Why none was found", "enum": [null, "few_changes", "repeats", "none_fits"]},
+        "reason": {"description": "Why none was found; none_fits also where the one that brings the arrivals together leaves more than half of the difference", "enum": [null, "few_changes", "repeats", "none_fits"]},
         "samples": {"description": "The --offset it asks for; where none was found, that of the most arrivals or the best share", "type": ["integer", "null"]},
         "matched": {"description": "Arrivals it brings together", "type": ["integer", "null"], "minimum": 0},
         "matched_share": {"description": "Their share of the arrivals of both", "type": ["number", "null"], "minimum": 0},
-        "time_share_with_it": {"description": "time_share under that --offset; null where it is the one in use", "type": ["number", "null"], "minimum": 0}
+        "time_share_with_it": {"description": "time_share under that --offset; null where it was not tried", "type": ["number", "null"], "minimum": 0}
       },
       "additionalProperties": false
     },
+    "map_sought": {"description": "Another mapping was looked for; false where the objects are too many", "type": "boolean"},
     "better_map": {"description": "A --map that fits much better, which is not applied", "type": ["string", "null"]},
     "verdict": {"enum": ["equal", "different"]},
     "exit_code": {"description": "7 for equal sides too, where one has a fault", "enum": [0, 7]}

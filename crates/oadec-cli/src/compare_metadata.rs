@@ -19,7 +19,7 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use oadec_engine::api::{ObjectOptions, decode_objects};
 use oadec_engine::decode::format_duration;
 use oadec_engine::source::{STDIN, Source};
@@ -49,9 +49,15 @@ const SHIFT_SHARE: f64 = 0.5;
 const SHIFT_LEAD: f64 = 0.05;
 /// Shifts that are looked at closely.
 const SHIFT_CANDIDATES: usize = 64;
+/// The difference that a shift leaves, of the one without it.
+const SHIFT_LEAVES: f64 = 0.5;
 
-/// Instants at which every object is held to every other.
-const MAP_INSTANTS: i64 = 8192;
+/// Instants at which every object is held to every other: so many, or as many
+/// as `MAP_WORK` pairs of objects at an instant allow, and none where that is
+/// fewer than `MAP_FEWEST`.
+const MAP_INSTANTS: u64 = 8192;
+const MAP_WORK: u64 = 1 << 27;
+const MAP_FEWEST: u64 = 64;
 /// What the present partner of an object is ahead by, and what each change of
 /// a better mapping has to gain.
 const MAP_PRESENT: f64 = 0.005;
@@ -162,8 +168,10 @@ struct Side {
     last: u64,
     /// The events in the order of time.
     sorted: PathBuf,
-    /// What is wrong with the stream, or the file it is in.
+    /// What is wrong with the stream, and then with the file it is in.
     faults: Vec<String>,
+    /// How many of them are of the stream.
+    of_stream: usize,
     /// What else is to be known of it.
     remarks: Vec<String>,
 }
@@ -217,6 +225,7 @@ impl Side {
         let written = decode_objects(&source, &base, &options, &mut io::sink())
             .with_context(|| format!("reading the object metadata of {name}"))?;
         let mut findings = written.findings()?;
+        let of_stream = findings.entries().len();
         if let Some(track) = source.track() {
             track.note(&mut findings);
         }
@@ -229,6 +238,7 @@ impl Side {
         let mut side = Self::set(atmos, name, "stream", tag, folder)?;
         side.length = Some(delivery.samples);
         side.faults = findings.entries().to_vec();
+        side.of_stream = of_stream;
         if findings.missing_count() > 0 {
             side.remarks.push(format!(
                 "{} parts are missing from the stream, and what follows them is early",
@@ -267,6 +277,7 @@ impl Side {
             last,
             sorted,
             faults: Vec::new(),
+            of_stream: 0,
             remarks: Vec::new(),
         })
     }
@@ -325,7 +336,7 @@ impl<W: Write> Sort<W> {
         Self {
             to,
             room,
-            held: BinaryHeap::new(),
+            held: BinaryHeap::with_capacity(room + 1),
             taken: 0,
             written: 0,
             last: 0,
@@ -463,6 +474,8 @@ struct Track {
     known: bool,
     /// The sample of the first event.
     begun: Option<i64>,
+    /// An event gave a position.
+    placed: bool,
     at: i64,
     ramp: i64,
     from: Values,
@@ -471,12 +484,14 @@ struct Track {
 }
 
 impl Track {
-    const fn new(bed: bool) -> Self {
+    /// An element of a side whose first sample is `start`.
+    fn new(bed: bool, start: i64) -> Self {
         let open = [0.0, 0.0, 0.0, 0.0, 1.0];
         Self {
             known: bed,
-            begun: None,
-            at: 0,
+            begun: bed.then_some(start),
+            placed: bed,
+            at: start,
             ramp: 0,
             from: open,
             to: open,
@@ -488,6 +503,9 @@ impl Track {
         let done = t - self.at;
         if done >= self.ramp {
             return self.to;
+        }
+        if done <= 0 {
+            return self.from;
         }
         let part = done as f64 / self.ramp as f64;
         std::array::from_fn(|k| self.from[k] + (self.to[k] - self.from[k]) * part)
@@ -501,6 +519,7 @@ impl Track {
         }
         if let Some(pos) = update.pos {
             self.to[..SIZE].copy_from_slice(&pos);
+            self.placed = true;
         }
         if let Some(size) = update.size {
             self.to[SIZE] = size;
@@ -742,14 +761,17 @@ fn note(held: &mut (i64, i64), from: i64, to: i64) {
     held.0 += to - from;
 }
 
-/// A state an element came to and stayed in.
+/// A state an element went to.
 #[derive(Debug, Clone, Copy)]
 struct Place {
+    /// The event that sent it there.
+    sent: i64,
+    /// The end of the ramp, where it is there.
     since: i64,
     values: Values,
     active: bool,
-    /// It is where the element began, and it did not come there.
-    first: bool,
+    /// The arrival is counted, or is none: the element began there.
+    counted: bool,
 }
 
 impl Place {
@@ -779,6 +801,8 @@ struct Shifts {
     reach: i64,
     /// The span of each side.
     spans: [(i64, i64); 2],
+    /// The elements of each pair.
+    pairs: Vec<[usize; 2]>,
     sides: [Arrivals; 2],
     /// Arrivals that match, by shift from `-reach`.
     matched: Vec<u32>,
@@ -798,10 +822,15 @@ enum Shift {
 }
 
 impl Shifts {
-    fn new(reach: i64, spans: [(i64, i64); 2], elements: [usize; 2], pairs: usize) -> Self {
+    fn new(
+        reach: i64,
+        spans: [(i64, i64); 2],
+        elements: [usize; 2],
+        pairs: Vec<[usize; 2]>,
+    ) -> Self {
         let side = |elements| Arrivals {
             places: vec![None; elements],
-            recent: vec![VecDeque::new(); pairs],
+            recent: vec![VecDeque::new(); pairs.len()],
             total: 0,
             edges: Vec::new(),
             sure: 0,
@@ -810,6 +839,7 @@ impl Shifts {
             reach,
             spans,
             sides: elements.map(side),
+            pairs,
             matched: vec![0; 2 * reach as usize + 1],
         }
     }
@@ -818,39 +848,58 @@ impl Shifts {
     /// of `track` at `t`.
     fn event(&mut self, side: usize, element: usize, pair: usize, track: &Track, t: i64) {
         let new = Place {
-            since: t,
+            sent: t,
+            since: t + track.ramp,
             values: track.to,
             active: track.active,
-            first: false,
+            counted: false,
         };
         let place = &mut self.sides[side].places[element];
         match place {
-            None => *place = Some(Place { first: true, ..new }),
+            None => {
+                *place = Some(Place {
+                    counted: true,
+                    ..new
+                })
+            }
             // of several at one sample, the last counts
-            Some(place) if place.since == t => {
+            Some(place) if place.sent == t => {
                 *place = Place {
-                    first: place.first,
+                    counted: place.counted,
                     ..new
                 }
             }
-            Some(place) if place.is_near(&new.values, new.active) => {}
-            Some(place) => {
-                let left = std::mem::replace(place, new);
-                self.left(side, pair, left, t);
+            Some(place) if place.is_near(&new.values, new.active) => {
+                // on the way there still, and there when this ramp ends
+                if t <= place.since && !place.counted && track.from != track.to {
+                    place.since = new.since;
+                }
+            }
+            Some(_) => {
+                self.settle(side, pair, t);
+                self.sides[side].places[element] = Some(new);
+                self.forget(pair, t);
             }
         }
     }
 
-    /// The element left `place` at `t`: it had arrived there if it stayed.
-    fn left(&mut self, side: usize, pair: usize, place: Place, t: i64) {
-        let since = place.since;
-        if place.first || t - since < STAYS {
+    /// Counts the arrival at the place that the element of `side` in `pair` is
+    /// in, if by `t` it is there and has stayed.
+    fn settle(&mut self, side: usize, pair: usize, t: i64) {
+        let element = self.pairs[pair][side];
+        let Some(place) = &mut self.sides[side].places[element] else {
+            return;
+        };
+        if place.counted || place.since > t || t - place.sent < STAYS {
             return;
         }
-        let other = &mut self.sides[1 - side].recent[pair];
-        while other.front().is_some_and(|p| p.since < since - self.reach) {
-            other.pop_front();
+        place.counted = true;
+        let (place, since) = (*place, place.since);
+        let (from, to) = self.spans[side];
+        if since < from || since >= to {
+            return;
         }
+        let other = &self.sides[1 - side].recent[pair];
         for near in other
             .iter()
             .filter(|p| p.is_near(&place.values, place.active))
@@ -878,13 +927,27 @@ impl Shifts {
         }
     }
 
+    /// Drops the arrivals in `pair` that none to come can match. Once what
+    /// both elements have come to before `t` is counted, any other arrival is
+    /// later than `t - STAYS`.
+    fn forget(&mut self, pair: usize, t: i64) {
+        for side in [0, 1] {
+            self.settle(side, pair, t - 1);
+        }
+        let oldest = t - STAYS - self.reach;
+        for side in &mut self.sides {
+            let recent = &mut side.recent[pair];
+            while recent.front().is_some_and(|place| place.since < oldest) {
+                recent.pop_front();
+            }
+        }
+    }
+
     /// The end of both: what an element is in then, it stays in.
-    fn finish(mut self, pairs: &[Pair]) -> Shift {
-        for (k, pair) in pairs.iter().enumerate() {
-            for (side, element) in [pair.a, pair.b].into_iter().enumerate() {
-                if let Some(place) = self.sides[side].places[element].take() {
-                    self.left(side, k, place, self.spans[side].1);
-                }
+    fn finish(mut self) -> Shift {
+        for pair in 0..self.pairs.len() {
+            for side in [0, 1] {
+                self.settle(side, pair, self.spans[side].1);
             }
         }
         if self
@@ -935,6 +998,13 @@ struct Grid {
     objects: [std::ops::Range<usize>; 2],
     apart: Vec<f64>,
     instants: u32,
+}
+
+/// How many instants of `span` samples `pairs` pairs of objects are looked at
+/// in, and every how many samples; `None` where that would be too few.
+fn instants(span: u64, pairs: u64) -> Option<i64> {
+    let most = MAP_INSTANTS.min(MAP_WORK / pairs.max(1));
+    (most >= MAP_FEWEST).then(|| span.div_ceil(most).max(1) as i64)
 }
 
 impl Grid {
@@ -1090,13 +1160,27 @@ struct Walk {
     to: i64,
     shift: Option<Shift>,
     better: Option<Vec<Option<usize>>>,
+    /// Another mapping was looked for.
+    sought: bool,
 }
 
 impl Walk {
     /// The share of the time of all pairs in which something differs.
     fn share(&self) -> f64 {
         let any: i64 = self.pairs.iter().map(|pair| pair.any).sum();
-        any as f64 / ((self.to - self.from) * self.pairs.len().max(1) as i64) as f64
+        any as f64 / ((self.to - self.from) as f64 * self.pairs.len().max(1) as f64)
+    }
+
+    /// The mean difference of all fields over the time of all pairs, each in
+    /// what is near to the eyes of a shift, and one side alone as a whole step
+    /// of the position.
+    fn apart(&self) -> f64 {
+        let of = |pair: &Pair| {
+            (pair.position.sum + pair.size.sum + (pair.activity.0 + pair.alone.0) as f64) / NEAR
+                + pair.gain.sum / NEAR_DB
+        };
+        let sum: f64 = self.pairs.iter().map(of).sum();
+        sum / ((self.to - self.from) as f64 * self.pairs.len().max(1) as f64)
     }
 }
 
@@ -1124,7 +1208,8 @@ fn walk(sides: [&Side; 2], pairing: &Pairing, offset: i64, look: bool) -> Result
     let count = sides.map(|side| side.elements.bed.len() + side.elements.objects.len());
     let mut tracks = [0, 1].map(|side: usize| -> Vec<Track> {
         let beds = sides[side].elements.bed.len();
-        (0..count[side]).map(|k| Track::new(k < beds)).collect()
+        let new = |k| Track::new(k < beds, -moved[side]);
+        (0..count[side]).map(new).collect()
     });
     let ids = sides.map(|side| -> BTreeMap<u32, usize> {
         let beds = side.elements.bed.iter().map(|(id, _)| id);
@@ -1143,16 +1228,19 @@ fn walk(sides: [&Side; 2], pairing: &Pairing, offset: i64, look: bool) -> Result
         (-moved[side], end)
     });
     let reach = SHIFT_SECONDS * i64::from(sides[0].rate);
-    let mut shifts = look.then(|| Shifts::new(reach, spans, count, pairs.len()));
-    let mut grid = look.then(|| {
-        let objects = [0, 1].map(|side: usize| sides[side].elements.bed.len()..count[side]);
-        Grid {
-            step: ((to - from) / MAP_INSTANTS).max(1),
-            next: from,
-            apart: vec![0.0; objects[0].len() * objects[1].len()],
-            objects,
-            instants: 0,
-        }
+    let mut shifts = look.then(|| {
+        let elements = pairs.iter().map(|pair| [pair.a, pair.b]).collect();
+        Shifts::new(reach, spans, count, elements)
+    });
+    let objects = [0, 1].map(|side: usize| sides[side].elements.bed.len()..count[side]);
+    let held = objects[0].len() * objects[1].len();
+    let step = instants((to - from) as u64, held as u64).filter(|_| look);
+    let mut grid = step.map(|step| Grid {
+        step,
+        next: from,
+        apart: vec![0.0; held],
+        objects,
+        instants: 0,
     });
     let mut events = [Events::of(sides[0])?, Events::of(sides[1])?];
     loop {
@@ -1180,26 +1268,25 @@ fn walk(sides: [&Side; 2], pairing: &Pairing, offset: i64, look: bool) -> Result
             grid.advance(&tracks, t.min(to));
         }
         let track = &mut tracks[side][element];
+        if track.begun.is_some_and(|begun| begun < t) {
+            placed(sides[side], element, track)?;
+        }
         track.take(&update, t);
-        ensure!(
-            track.begun != Some(t)
-                || update.pos.is_some()
-                || element < sides[side].elements.bed.len(),
-            "{}: the first event of object {}, at sample {}, gives no position; `oadec master-check` \
-             lists what is wrong with a set",
-            sides[side].name,
-            update.id,
-            update.sample
-        );
         if let (Some(shifts), Some(pair)) = (&mut shifts, pair) {
             shifts.event(side, element, pair, track, t);
         }
         events[side].advance()?;
     }
+    for (side, tracks) in sides.iter().zip(&tracks) {
+        for (element, track) in tracks.iter().enumerate() {
+            placed(side, element, track)?;
+        }
+    }
     for pair in &mut pairs {
         pair.advance(&tracks[0][pair.a], &tracks[1][pair.b], to);
     }
-    let shift = shifts.map(|shifts| shifts.finish(&pairs));
+    let shift = shifts.map(Shifts::finish);
+    let sought = grid.is_some();
     let better = grid.and_then(|mut grid| {
         grid.advance(&tracks, to);
         grid.better(&pairing.objects)
@@ -1210,7 +1297,22 @@ fn walk(sides: [&Side; 2], pairing: &Pairing, offset: i64, look: bool) -> Result
         to,
         shift,
         better,
+        sought,
     })
+}
+
+/// That the events at the first sample of an object gave it a place, asked
+/// once they are all taken.
+fn placed(side: &Side, element: usize, track: &Track) -> Result<()> {
+    if let Some(first) = track.begun.filter(|_| !track.placed) {
+        let id = side.elements.objects[element - side.elements.bed.len()];
+        bail!(
+            "{}: the first event of object {id} gives no position (sample {first} on the clock of \
+             the first file); `oadec master-check` lists what is wrong with a set",
+            side.name
+        );
+    }
+    Ok(())
 }
 
 /// A mapping as `--map` takes it: what changes of `present`, or, where that
@@ -1383,6 +1485,7 @@ impl Report<'_> {
                 }
                 Some(Shift::Still) | None => shift(false, Some("few_changes"), None),
             },
+            "map_sought": self.walk.sought,
             "better_map": self.better,
             "verdict": if self.equal() { "equal" } else { "different" },
             "exit_code": if self.equal() && self.clean() { 0 } else { crate::EXIT_NONCONFORMANT },
@@ -1524,6 +1627,14 @@ impl Report<'_> {
             Some(Shift::Found(shift, matched, _)) if shift != 0 => {
                 let ends = total(shift);
                 let way = if ends < 0 { "earlier" } else { "later" };
+                if ends == 0 {
+                    return writeln!(
+                        out,
+                        "Shift:    none without --offset ({matched} arrivals match): {:.2} % of the time differs then and not {:.2} %",
+                        100.0 * self.at_shift.unwrap_or_default(),
+                        100.0 * self.walk.share()
+                    ).and_then(|()| self.mapping(out));
+                }
                 writeln!(
                     out,
                     "Shift:    B is {} samples {way} than A ({matched} arrivals match); not applied: with --offset {ends}, {:.2} % of the time differs and not {:.2} %",
@@ -1546,19 +1657,34 @@ impl Report<'_> {
             )?,
             Some(Shift::NoOne(shift, matched, share)) => writeln!(
                 out,
-                "Shift:    not determined: no one shift fits; the best, {:+} samples, brings {matched} arrivals together ({:.0} %)",
+                "Shift:    not determined: no one shift fits; {:+} samples brings {matched} arrivals together ({:.0} %){}",
                 total(shift),
-                100.0 * share
+                100.0 * share,
+                match self.at_shift {
+                    Some(_) => ", and leaves more than half of the difference",
+                    None => "",
+                }
             )?,
             Some(Shift::Still) | None => writeln!(
                 out,
                 "Shift:    not determined: the metadata changes too seldom to show one"
             )?,
         }
+        self.mapping(out)
+    }
+
+    fn mapping(&self, out: &mut dyn Write) -> io::Result<()> {
         if let Some(map) = &self.better {
             writeln!(
                 out,
                 "Mapping:  another fits much better, and is not applied: --map {map}"
+            )?;
+        }
+        if !self.walk.sought {
+            let [a, b] = self.sides.map(|side| side.elements.objects.len());
+            writeln!(
+                out,
+                "Mapping:  not looked at: {a} objects against {b} are too many to try another"
             )?;
         }
         Ok(())
@@ -1607,9 +1733,14 @@ pub(crate) fn run(
     for line in told.iter().flat_map(oadec_engine::source::MkvTrack::said) {
         writeln!(err, "{line}")?;
     }
-    for (side, letter) in [(&a, "A"), (&b, "B")] {
-        if !side.faults.is_empty() {
-            writeln!(err, "{letter}: integrity: {}", side.faults.join(", "))?;
+    // and what is wrong with it
+    for (side, letter, said) in [(&a, "A", a.of_stream), (&b, "B", b.faults.len())] {
+        if said > 0 {
+            writeln!(
+                err,
+                "{letter}: integrity: {}",
+                side.faults[..said].join(", ")
+            )?;
         }
         for line in &side.remarks {
             writeln!(err, "{letter}: {line}")?;
@@ -1625,12 +1756,21 @@ pub(crate) fn run(
     let offset = args.offset.unwrap_or_default();
     let pairing = Pairing::new(&a, &b, &args.map)?;
     let mut walked = walk(sides, &pairing, offset, true)?;
-    let at_shift = match walked.shift {
-        Some(Shift::Found(shift, ..)) if shift != 0 => {
-            Some(walk(sides, &pairing, offset + shift, false)?.share())
+    let mut at_shift = None;
+    if let Some(Shift::Found(shift, matched, share)) = walked.shift
+        && shift != 0
+    {
+        // where the two have no time in common under it, it is none
+        let then = walk(sides, &pairing, offset + shift, false).ok();
+        at_shift = then.as_ref().map(Walk::share);
+        let (now, left) = (
+            walked.apart(),
+            then.map_or(f64::INFINITY, |then| then.apart()),
+        );
+        if left >= now || left > SHIFT_LEAVES * now {
+            walked.shift = Some(Shift::NoOne(shift, matched, share));
         }
-        _ => None,
-    };
+    }
     let [ids_a, ids_b] = sides.map(|side| &side.elements.objects[..]);
     let better = walked.better.take();
     let better = better.map(|found| as_map(ids_a, ids_b, &found, &pairing.objects));
@@ -1646,7 +1786,7 @@ pub(crate) fn run(
         }
     }
     let map = ids_a.iter().zip(&pairing.objects);
-    let report = Report {
+    let mut report = Report {
         sides,
         walk: walked,
         offset,
@@ -1655,6 +1795,9 @@ pub(crate) fn run(
         better,
         at_shift,
     };
+    if report.equal() {
+        report.better = None;
+    }
     if args.json {
         writeln!(out, "{}", report.to_json())?;
     } else {
@@ -1752,7 +1895,7 @@ mod tests {
         for seed in 0..200 {
             let mut dice = Dice(seed);
             let lists = [events(&mut dice, END), events(&mut dice, END)];
-            let mut tracks = [Track::new(false), Track::new(false)];
+            let mut tracks = [Track::new(false, 0), Track::new(false, 0)];
             let mut by_sample = tracks.clone();
             let mut pair = Pair::new(0, 0, 0);
             let mut all: Vec<_> = (0..2)
@@ -1831,7 +1974,7 @@ mod tests {
     /// Several events at one sample are one, whatever their order in the file.
     #[test]
     fn r21_p6_events_of_one_sample_move_from_the_same_place() {
-        let mut track = Track::new(false);
+        let mut track = Track::new(false, 0);
         let at = |x: f64, ramp| Update {
             pos: Some([x, 0.0, 0.0]),
             ramp: Some(ramp),
@@ -1864,6 +2007,140 @@ mod tests {
         };
         track.take(&place, 4000);
         assert_eq!((track.value(4050)[0], track.active), (0.5, false));
+    }
+
+    /// Before its event an element is where it was, also without a ramp.
+    #[test]
+    fn r21_p6_a_value_before_the_event_is_a_number() {
+        let mut track = Track::new(true, 0);
+        let down = Update {
+            gain: Some(-20.0),
+            ramp: Some(0),
+            ..Update::default()
+        };
+        track.take(&down, 1000);
+        assert_eq!(
+            [0, 999, 1000].map(|t| track.value(t)[GAIN]),
+            [1.0, 1.0, 0.1]
+        );
+    }
+
+    /// The arrivals of `events` in `0..end`, by their definition.
+    fn arrivals(events: &[(i64, Update)], end: i64) -> Vec<Place> {
+        let mut track = Track::new(false, 0);
+        let mut all: Vec<Place> = Vec::new();
+        let mut held: Option<Place> = None;
+        let mut close = |place: Option<Place>, t: i64| {
+            let there = |p: &Place| !p.counted && p.since <= t && t - p.sent >= STAYS;
+            all.extend(place.filter(there).filter(|p| p.since < end));
+        };
+        for (t, update) in events {
+            track.take(update, *t);
+            let new = Place {
+                sent: *t,
+                since: t + track.ramp,
+                values: track.to,
+                active: track.active,
+                counted: held.is_none(),
+            };
+            let moves = track.from != track.to;
+            held = match held {
+                Some(old) if old.sent == *t => Some(Place {
+                    counted: old.counted,
+                    ..new
+                }),
+                Some(old) if old.is_near(&new.values, new.active) => Some(Place {
+                    since: if moves && *t <= old.since {
+                        new.since
+                    } else {
+                        old.since
+                    },
+                    ..old
+                }),
+                old => {
+                    close(old, *t);
+                    Some(new)
+                }
+            };
+        }
+        close(held, end);
+        all
+    }
+
+    /// Arrivals are dropped once none to come can match them: what is counted
+    /// is what counting each against each gives.
+    #[test]
+    fn r21_p6_arrivals_that_are_dropped_are_not_missed() {
+        const END: i64 = 400_000;
+        const REACH: i64 = 20_000;
+        let mut matched = 0;
+        for seed in 0..60 {
+            let mut dice = Dice(seed);
+            // one side seldom moves, or both do so often
+            let lists = [1, 1 + 40 * (seed as i64 % 3)].map(|rare| {
+                let (mut t, mut out) = (0, Vec::new());
+                while t < END {
+                    let x = [-1.0, 0.0, 1.0, 1.03][dice.below(4) as usize];
+                    let ramp = [0, 0, 1536, 5000][dice.below(4) as usize];
+                    let update = Update {
+                        pos: Some([x, 0.0, 0.0]),
+                        ramp: Some(ramp),
+                        ..Update::default()
+                    };
+                    out.push((t, update));
+                    t += rare * (500 * (1 + dice.below(9) as i64));
+                }
+                out
+            });
+            let mut shifts = Shifts::new(REACH, [(0, END); 2], [1, 1], vec![[0, 0]]);
+            let mut tracks = [Track::new(false, 0), Track::new(false, 0)];
+            let mut all: Vec<_> = (0..2)
+                .flat_map(|side| lists[side].iter().map(move |(t, u)| (*t, side, *u)))
+                .collect();
+            all.sort_by_key(|e| (e.0, e.1));
+            for (t, side, update) in all {
+                tracks[side].take(&update, t);
+                shifts.event(side, 0, 0, &tracks[side], t);
+                let held = shifts.sides.iter().map(|side| side.recent[0].len()).max();
+                assert!(
+                    held.unwrap() as i64 <= REACH / STAYS + 3,
+                    "seed {seed}: {held:?}"
+                );
+            }
+            for side in [0, 1] {
+                shifts.settle(side, 0, END);
+            }
+            let mut counted = vec![0; 2 * REACH as usize + 1];
+            let [a, b] = [0, 1].map(|side: usize| arrivals(&lists[side], END));
+            for a in &a {
+                for b in b.iter().filter(|b| b.is_near(&a.values, a.active)) {
+                    let at = b.since - a.since + REACH;
+                    if (0..=2 * REACH).contains(&at) {
+                        counted[at as usize] += 1;
+                        matched += 1;
+                    }
+                }
+            }
+            assert!(shifts.matched == counted, "seed {seed}");
+            let totals = [0, 1].map(|side: usize| shifts.sides[side].total);
+            assert_eq!(totals, [a.len() as u64, b.len() as u64], "seed {seed}");
+        }
+        assert!(matched > 1000, "{matched}");
+    }
+
+    #[test]
+    fn r21_p6_the_work_of_a_mapping_has_a_ceiling() {
+        // a full Atmos programme on each side, at every instant
+        assert_eq!(instants(8192 * 1000, 118 * 118), Some(1000));
+        assert_eq!(instants(16_383, 1), Some(2), "no more than 8192");
+        assert_eq!(instants(10, 0), Some(1));
+        for objects in [118, 500, 1000, 1448, 1449, 8192] {
+            let pairs: u64 = objects * objects;
+            match instants(1 << 30, pairs) {
+                Some(step) => assert!((1 << 30) / step as u64 * pairs <= MAP_WORK),
+                None => assert!(objects > 1448),
+            }
+        }
     }
 
     #[test]

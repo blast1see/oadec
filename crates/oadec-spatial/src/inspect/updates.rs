@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::io::{Read, Seek};
 use std::path::Path;
 
 use super::{
@@ -12,6 +13,14 @@ use super::{
     too_many, unsupported,
 };
 use damf::Value;
+
+/// What no set of a programme has. A number past these is refused where it is
+/// read, so that nothing counted with it runs over: the sample rate, the end
+/// of a ramp, a gain in dB, and a coordinate or a size without its sign.
+pub const MAX_RATE: u32 = 192_000;
+pub const MAX_SAMPLE: u64 = 1 << 48;
+pub const MAX_GAIN_DB: f64 = 100.0;
+pub const MAX_PLACE: f64 = 16.0;
 
 /// The elements of a DAMF set, by the ids of its header.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,9 +92,32 @@ fn at(part: &'static str, line: u64, message: String) -> CheckError {
 /// value does not read, and what `take` gives.
 pub fn updates(
     path: &Path,
+    take: impl FnMut(&Elements, Update) -> Result<(), CheckError>,
+) -> Result<Set, CheckError> {
+    let (header, metadata, audio) = super::open_set(super::open(path)?, path)?;
+    updates_of(header, metadata, audio, take)
+}
+
+/// [`updates`] of a set given as its three files; `audio` is `None` for a set
+/// that has none.
+///
+/// # Errors
+/// As [`updates`].
+pub fn read_updates(
+    header: impl Read,
+    metadata: impl Read + Seek,
+    audio: Option<impl Read + Seek>,
+    take: impl FnMut(&Elements, Update) -> Result<(), CheckError>,
+) -> Result<Set, CheckError> {
+    updates_of(damf::Header::read(header)?, metadata, audio, take)
+}
+
+fn updates_of(
+    header: damf::Header,
+    mut metadata: impl Read + Seek,
+    audio: Option<impl Read + Seek>,
     mut take: impl FnMut(&Elements, Update) -> Result<(), CheckError>,
 ) -> Result<Set, CheckError> {
-    let (header, mut metadata, audio) = super::open_set(super::open(path)?, path)?;
     if let Some(bad) = header.bad.listed.first() {
         return Err(fault(bad));
     }
@@ -129,12 +161,13 @@ pub fn updates(
         return Err(fault(bad));
     }
     let said = rate.as_ref().and_then(|(_, rate)| rate.parse::<u32>().ok());
-    let sample_rate = said.filter(|rate| *rate > 0).ok_or_else(|| {
+    let taken = said.filter(|rate| (1..=MAX_RATE).contains(rate));
+    let sample_rate = taken.ok_or_else(|| {
         let (line, text) = rate.map_or((1, "missing".into()), |(line, rate)| (line, quoted(&rate)));
         at(
             "metadata",
             line,
-            format!("sampleRate is {text}, which is no rate"),
+            format!("sampleRate is {text}, and a rate is from 1 to {MAX_RATE} Hz"),
         )
     })?;
     if let Some(audio) = report.sample_rate.filter(|audio| *audio != sample_rate) {
@@ -171,13 +204,32 @@ impl damf::Header {
             }
             Ok(id)
         };
-        let named = |listed: &damf::Listed| listed.channel.clone().unwrap_or_default();
+        let mut names = BTreeSet::new();
+        let mut named = |listed: &damf::Listed| {
+            let name = listed.channel.clone().unwrap_or_default();
+            if name.is_empty() || !names.insert(name.clone()) {
+                let message = format!("the bed channel {} is no name of one alone", quoted(&name));
+                return Err(at("atmos", listed.line, message));
+            }
+            Ok(name)
+        };
         Ok(Elements {
             bed: (self.beds.iter().flatten())
-                .map(|listed| Ok((id_of(listed)?, named(listed))))
+                .map(|listed| Ok((id_of(listed)?, named(listed)?)))
                 .collect::<Result<_, _>>()?,
             objects: self.objects.iter().map(id_of).collect::<Result<_, _>>()?,
         })
+    }
+}
+
+/// Whether a value that fits `key` is one that a set can have.
+fn within(key: &str, value: &Value) -> bool {
+    let near = |n: &f64| n.abs() <= MAX_PLACE;
+    match (key, value) {
+        ("gain", Value::Number(db)) => *db <= MAX_GAIN_DB,
+        ("pos", Value::List(p)) => p.iter().all(near),
+        ("size", Value::Number(size)) => near(size),
+        _ => true,
     }
 }
 
@@ -198,7 +250,7 @@ impl damf::Event {
             ..Update::default()
         };
         for (key, value) in &self.fields {
-            if !value.fits(key) {
+            if !value.fits(key) || !within(key, value) {
                 return Err(bad(key, value));
             }
             match (&**key, value) {
@@ -214,6 +266,14 @@ impl damf::Event {
                 }
                 _ => {}
             }
+        }
+        let ends = update.sample.checked_add(update.ramp.unwrap_or(0).into());
+        if ends.is_none_or(|end| end >= MAX_SAMPLE) {
+            let message = format!(
+                "samplePos {} and its ramp end at 2^48 samples or later",
+                update.sample
+            );
+            return Err(at("metadata", self.line, message));
         }
         if let Some((key, old, new)) = &self.twice {
             let key: &Cow<str> = key;
@@ -293,6 +353,59 @@ events:
             ..Update::default()
         };
         assert_eq!(all, [first, second]);
+    }
+
+    /// The limits themselves are taken, and what is just past them is not.
+    #[test]
+    fn r21_p6_a_number_is_taken_up_to_its_limit() {
+        let last = (MAX_SAMPLE - 1).to_string();
+        let beyond = MAX_SAMPLE.to_string();
+        let most = u64::MAX.to_string();
+        let ramped = |sample: u64| format!("{sample}\n    rampLength: 8");
+        for (from, taken, refused) in [
+            ("48000", "192000", vec!["192001", "4294967295"]),
+            ("40", &*last, vec![&*beyond, &*most]),
+            (
+                "40",
+                &*ramped(MAX_SAMPLE - 9),
+                vec![&*ramped(MAX_SAMPLE - 8)],
+            ),
+            ("-3", "100", vec!["100.01", "7000", "1e308"]),
+            (
+                "[-0.5, 1, 0]",
+                "[-16, 16, 0]",
+                vec!["[-16.01, 1, 0]", "[0, 0, 1e308]"],
+            ),
+            ("0.25", "-16", vec!["16.01", "-1e308"]),
+        ] {
+            let key = [": ", from, "\n"].concat();
+            assert_eq!(EVENTS.matches(&key).count(), 1, "{from}");
+            let set = |to: &str| {
+                read(
+                    "limit",
+                    SET,
+                    &EVENTS.replace(&key, &[": ", to, "\n"].concat()),
+                )
+            };
+            assert!(set(taken).is_ok(), "{taken}");
+            for to in refused {
+                assert!(matches!(set(to), Err(CheckError::Unsupported(_))), "{to}");
+            }
+        }
+    }
+
+    #[test]
+    fn r21_p6_a_bed_channel_has_a_name_of_its_own() {
+        let lfe = "          - channel: LFE\n            ID: 3\n";
+        assert_eq!(SET.matches(lfe).count(), 1);
+        for (name, taken) in [("C", true), ("LFE", false), ("", false)] {
+            let two = format!("{lfe}          - channel: {name}\n            ID: 4\n");
+            assert_eq!(
+                read("bed", &SET.replace(lfe, &two), EVENTS).is_ok(),
+                taken,
+                "{name}"
+            );
+        }
     }
 
     /// What a value is taken from is never a guess: each of these is one

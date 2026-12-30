@@ -27,7 +27,10 @@ use budget::Budget;
 
 pub use adm::check_adm;
 pub use damf::check_damf;
-pub use updates::{Elements, Set, Update, is_text, updates};
+pub use updates::{
+    Elements, MAX_GAIN_DB, MAX_PLACE, MAX_RATE, MAX_SAMPLE, Set, Update, is_text, read_updates,
+    updates,
+};
 
 /// Bytes of an `.atmos` header read.
 const MAX_HEADER: u64 = 1 << 20;

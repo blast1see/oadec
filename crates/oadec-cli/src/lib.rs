@@ -666,9 +666,10 @@ enum Command {
         json: bool,
     },
     /// Decode and compare sample by sample with a reference PCM file (TrueHD: integer
-    /// formats; E-AC-3: 32-bit float, judged on the SNR because decoders dither).
+    /// formats; E-AC-3: 32-bit float, judged on the SNR because decoders dither), or,
+    /// with --metadata, the object metadata of two files.
     Compare {
-        /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
+        /// With --metadata also the .atmos file of a DAMF set. Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
         /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
         /// either from standard input.
         file: PathBuf,
