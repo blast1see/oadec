@@ -138,6 +138,17 @@ fn frames<'a>(name: &str, stream: &'a [u8]) -> Vec<&'a [u8]> {
     frames
 }
 
+/// When the frame `frame` of the stream `name` is heard, in milliseconds.
+fn heard_at(name: &str, frame: usize) -> u64 {
+    // 40 samples at 48 kHz, and as long at twice that; at 44.1 kHz; or 1536
+    let (samples, rate) = match name {
+        _ if is_ac3(name) => (1536, 48_000),
+        "truehd-20-44k.thd" | "truehd-51-88k.thd" => (40, 44_100),
+        _ => (40, 48_000),
+    };
+    (frame as u64 * samples * 1000 + rate / 2) / rate
+}
+
 /// Clusters of the frames of the stream `name` as track 2, some to a block,
 /// between blocks of a video track that hold frames of the same stream.
 fn clusters(name: &str, stream: &[u8]) -> Vec<Vec<u8>> {
@@ -151,14 +162,15 @@ fn clusters(name: &str, stream: &[u8]) -> Vec<Vec<u8>> {
             } else {
                 Lacing::None
             };
-            let picture = simple(1, k as i16 % 8, Lacing::None, &frames[..1]);
-            [picture, simple(2, k as i16 % 8, lacing, frames)].concat()
+            let at = (heard_at(name, 3 * k) - heard_at(name, 3 * (k / 8 * 8))) as i16;
+            let picture = simple(1, at, Lacing::None, &frames[..1]);
+            [picture, simple(2, at, lacing, frames)].concat()
         })
         .collect();
     blocks
         .chunks(8)
         .enumerate()
-        .map(|(k, blocks)| mkv::cluster(8 * k as u64, blocks))
+        .map(|(k, blocks)| mkv::cluster(heard_at(name, 24 * k), blocks))
         .collect()
 }
 
