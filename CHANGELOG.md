@@ -6,6 +6,13 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- `oadec_engine::api::Pcm::findings` and `Objects::findings` have what is wrong
+  with the Matroska file the stream was read from, as the exit code of `decode`
+  has. A program that adds it by itself with `MkvTrack::note` counts it twice:
+  leave that call out for these two.
+
 ## [0.23.0] - 2026-12-30
 
 ### Breaking

@@ -2528,6 +2528,8 @@ pub struct Written {
     outside: u64,
     /// What the loss report is not written over, where one is asked for.
     input: crate::output::OutputGuard,
+    /// The track of a Matroska file the stream was read from.
+    pub(crate) track: Option<crate::source::MkvTrack>,
 }
 
 impl Written {
@@ -3632,6 +3634,7 @@ pub fn write_as(
     }
     Ok(Written {
         opts: opts.clone(),
+        track: source.track().cloned(),
         rate,
         sink: last.summary,
         elapsed: started.elapsed().as_secs_f64(),

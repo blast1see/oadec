@@ -702,18 +702,30 @@ impl Pcm {
         }
     }
 
-    /// Everything found wrong with what was delivered: its verdict is the
-    /// exit code of `decode`. For a TrueHD stream this waits for the checks of
+    /// Everything found wrong with what was delivered, and with the Matroska
+    /// file it was read from: its verdict is the exit code of `decode`. For a TrueHD stream this waits for the checks of
     /// `verify`, which ran beside the decode.
     ///
     /// # Errors
     /// When those checks could not read the stream.
     pub fn findings(self) -> Result<Findings> {
         match self {
-            Self::TrueHd(decoded) => decoded.findings(),
-            Self::Ac3(report) => Ok(report.findings()),
+            Self::TrueHd(decoded) => {
+                let track = decoded.track.clone();
+                Ok(with_the_file(decoded.findings()?, track.as_ref()))
+            }
+            Self::Ac3(report) => Ok(with_the_file(report.findings(), report.track.as_ref())),
         }
     }
+}
+
+/// `findings` of a decode, and what is wrong with the Matroska file its
+/// stream was read from: known once the decode and its checks have read it.
+fn with_the_file(mut findings: Findings, track: Option<&crate::source::MkvTrack>) -> Findings {
+    if let Some(track) = track {
+        track.note(&mut findings);
+    }
+    findings
 }
 
 /// What [`decode_pcm`] asks of the decode of an AC-3 family stream.
@@ -848,17 +860,20 @@ impl Objects {
         }
     }
 
-    /// Everything found wrong with what was delivered, and whether it was
-    /// written with a declared loss: its verdict is the exit code of
-    /// `decode`. For a TrueHD stream this waits for the checks of `verify`,
+    /// Everything found wrong with what was delivered and with the Matroska
+    /// file it was read from, and whether it was written with a declared
+    /// loss: its verdict is the exit code of `decode`. For a TrueHD stream this waits for the checks of `verify`,
     /// which ran beside the decode.
     ///
     /// # Errors
     /// When those checks could not read the stream.
     pub fn findings(self) -> Result<Findings> {
         match self {
-            Self::TrueHd(written) => written.findings(),
-            Self::Ac3(written) => Ok(written.findings()),
+            Self::TrueHd(written) => {
+                let track = written.track.clone();
+                Ok(with_the_file(written.findings()?, track.as_ref()))
+            }
+            Self::Ac3(written) => Ok(with_the_file(written.findings(), written.track.as_ref())),
         }
     }
 }
