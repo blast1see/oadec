@@ -961,9 +961,9 @@ Not promised:
 - the samples to the last bit: a correction of the decoder changes them;
 - the types that come from other crates of the workspace: `Oamd` and what is
   in it, `BedChannel`, `Branch`, `BranchConditions`, `TimingShortfall`,
-  `OnCrcError`, `Timeline` and its events, and `JocCompat` with its rules. Their fields and variants are
-  not held open, so an addition to one of them can break a receiver that names
-  them all.
+  `OnCrcError`, `Timeline` and its events, and `JocCompat` with its rules.
+  Their fields and variants are not held open, so an addition to one of them
+  can break a receiver that names them all.
 
 A change that breaks a receiver comes with a new minor version while the major
 version is 0, and with a new major version after that, never with a patch
