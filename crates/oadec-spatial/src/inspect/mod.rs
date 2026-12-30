@@ -15,6 +15,7 @@ mod adm;
 mod audio;
 mod budget;
 mod damf;
+mod updates;
 mod xml;
 
 use std::collections::BTreeMap;
@@ -26,6 +27,7 @@ use budget::Budget;
 
 pub use adm::check_adm;
 pub use damf::check_damf;
+pub use updates::{Elements, Set, Update, is_text, updates};
 
 /// Bytes of an `.atmos` header read.
 const MAX_HEADER: u64 = 1 << 20;
@@ -425,6 +427,13 @@ pub fn check(path: &Path) -> Result<Report, CheckError> {
             "this is the audio of a DAMF set: name its .atmos file",
         ));
     }
+    let (header, metadata, audio) = open_set(file, path)?;
+    damf::check_set(header, metadata, audio, &mut Budget::new(MAX_HELD))
+}
+
+/// Reads the header in `file`, the `.atmos` file at `path`, and opens the
+/// other files of its set: the metadata, and the audio where it is there.
+fn open_set(file: File, path: &Path) -> Result<(damf::Header, File, Option<File>), CheckError> {
     let header = damf::Header::read(file)?;
     let folder = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -442,7 +451,7 @@ pub fn check(path: &Path) -> Result<Report, CheckError> {
         Err(CheckError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    damf::check_set(header, metadata, audio, &mut Budget::new(MAX_HELD))
+    Ok((header, metadata, audio))
 }
 
 /// Opens a regular file: nothing else is opened, since a pipe would wait.

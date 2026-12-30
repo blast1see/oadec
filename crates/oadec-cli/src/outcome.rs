@@ -65,6 +65,7 @@ pub(crate) fn start(command: &Command) {
         | Command::Eac3Fields { file, json }
         | Command::MasterCheck { file, json }
         | Command::Repair { file, json, .. } => (Some(file), *json, false),
+        Command::Compare { file, objects, .. } => (Some(file), objects.json, false),
         Command::Rules { json, .. } => (None, *json, false),
         Command::Decode {
             file, json, report, ..

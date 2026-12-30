@@ -330,12 +330,12 @@ impl Under {
 
 /// A bed channel or an object as the header lists it.
 #[derive(Debug, Default)]
-struct Listed {
-    line: u64,
+pub(super) struct Listed {
+    pub(super) line: u64,
     object: bool,
     /// The name of a bed channel.
-    channel: Option<String>,
-    id: Option<String>,
+    pub(super) channel: Option<String>,
+    pub(super) id: Option<String>,
 }
 
 /// The `.atmos` file.
@@ -345,8 +345,8 @@ pub(super) struct Header {
     pub(super) metadata: Option<String>,
     pub(super) audio: Option<String>,
     fps: Option<(u64, String)>,
-    beds: Vec<Vec<Listed>>,
-    objects: Vec<Listed>,
+    pub(super) beds: Vec<Vec<Listed>>,
+    pub(super) objects: Vec<Listed>,
     /// Lines that do not read.
     pub(super) bad: Held,
 }
@@ -479,7 +479,7 @@ impl Header {
 
 /// A value of an event: numbers are compared as numbers, however written.
 #[derive(Debug, Clone, PartialEq)]
-enum Value {
+pub(super) enum Value {
     Number(f64),
     List(Vec<f64>),
     Word(String),
@@ -510,7 +510,7 @@ impl Value {
 
     /// Whether a field named `key` takes it. A field that is not known takes
     /// anything.
-    fn fits(&self, key: &str) -> bool {
+    pub(super) fn fits(&self, key: &str) -> bool {
         match (key, self) {
             ("active" | "snap" | "elevation" | "trimBypass", v) => {
                 matches!(v, Self::Word(w) if w == "true" || w == "false")
@@ -542,19 +542,19 @@ impl std::fmt::Display for Value {
     }
 }
 
-type Fields = Vec<(Cow<'static, str>, Value)>;
+pub(super) type Fields = Vec<(Cow<'static, str>, Value)>;
 
 /// One event as the file has it.
 #[derive(Debug, Default)]
-struct Event {
-    line: u64,
-    id: Option<String>,
+pub(super) struct Event {
+    pub(super) line: u64,
+    pub(super) id: Option<String>,
     /// The ID is its own, and not that of the event before it.
     named: bool,
-    sample: Option<String>,
-    fields: Fields,
+    pub(super) sample: Option<String>,
+    pub(super) fields: Fields,
     /// A field given twice in the event itself, and its other value.
-    twice: Option<(Cow<'static, str>, Value, Value)>,
+    pub(super) twice: Option<(Cow<'static, str>, Value, Value)>,
 }
 
 /// The fields given to an element at one sample.
@@ -650,7 +650,7 @@ fn put(held: &mut Fields, new: Fields) -> Option<(Cow<'static, str>, Value, Valu
 
 /// Reads the metadata file: its rate, then each event to `take`. Lines that
 /// do not read go to `bad`.
-fn events(
+pub(super) fn events(
     from: impl Read,
     mut bad: impl FnMut(Finding),
     mut take: impl FnMut(Event) -> Result<(), CheckError>,
