@@ -363,9 +363,15 @@ pub struct AdmWriter<E: Events = MemoryEvents> {
     /// the events are in the order of time and end with the audio.
     unasked: BTreeMap<u32, Vec<bool>>,
     losses: LossLedger,
+    /// The most bytes the `axml` chunk may have: what its size field can say.
+    axml_limit: u32,
 }
 
 const JUNK_LEN: u32 = 28;
+/// The most bytes a chunk after `data` may have. A size of `0xFFFFFFFF` says
+/// in RF64 that the size is in the table of `ds64`, which this writer leaves
+/// empty.
+const MAX_CHUNK_SIZE: u32 = u32::MAX - 1;
 /// Byte offset of the `data` chunk size field.
 const DATA_SIZE_POS: u64 = 12 + 8 + JUNK_LEN as u64 + 8 + 16 + 4;
 
@@ -493,6 +499,7 @@ impl<E: Events> AdmWriter<E> {
             bed_last: BTreeMap::new(),
             unasked: BTreeMap::new(),
             losses,
+            axml_limit: MAX_CHUNK_SIZE,
         })
     }
 
@@ -647,7 +654,7 @@ impl<E: Events> AdmWriter<E> {
         if let Some(e) = self.events_error.take() {
             return Err(e.into());
         }
-        let (xml, blocks, ledger) = self.axml()?;
+        let (xml, blocks, ledger) = self.axml().map_err(named)?;
         self.losses.merge(&ledger);
         write_chunk(&mut self.out, b"axml", xml.as_bytes()).map_err(named)?;
         // counted on the chunk as written: the bytes are already out
@@ -697,8 +704,8 @@ impl<E: Events> AdmWriter<E> {
         self.staged.asked()
     }
 
-    fn timecode(&self, samples: u64) -> String {
-        timecode(samples, self.sample_rate)
+    fn ticks(&self, samples: u64) -> u64 {
+        ticks(samples, self.sample_rate)
     }
 
     /// The `chna` chunk: one entry per track.
@@ -733,48 +740,47 @@ impl<E: Events> AdmWriter<E> {
     /// blocks could not carry.
     fn axml(&self) -> io::Result<(String, u64, LossLedger)> {
         let mut ledger = LossLedger::default();
-        let t = |s: u64| self.timecode(s);
-        let end = t(self.frames);
-        let mut x = String::with_capacity(64 * 1024);
+        let end = clock(self.ticks(self.frames));
+        let mut x = Xml::new(self.axml_limit);
         let bed_tracks = self.bed.len();
-        x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
-        x.push_str("<ebuCoreMain xmlns=\"urn:ebu:metadata-schema:ebuCore_2016\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"urn:ebu:metadata-schema:ebuCore_2016 ebucore.xsd\" xml:lang=\"en\">\n");
-        x.push_str("\t<coreMetadata>\n\t\t<format>\n\t\t\t<audioFormatExtended>\n");
+        x.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")?;
+        x.push_str("<ebuCoreMain xmlns=\"urn:ebu:metadata-schema:ebuCore_2016\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"urn:ebu:metadata-schema:ebuCore_2016 ebucore.xsd\" xml:lang=\"en\">\n")?;
+        x.push_str("\t<coreMetadata>\n\t\t<format>\n\t\t\t<audioFormatExtended>\n")?;
         // programme and content
         x.push_str(&format!(
             "\t\t\t\t<audioProgramme audioProgrammeID=\"APR_1001\" audioProgrammeName=\"{}\" start=\"00:00:00.00000\" end=\"{end}\">\n\t\t\t\t\t<audioContentIDRef>ACO_1001</audioContentIDRef>\n\t\t\t\t</audioProgramme>\n",
             xml_escape(&self.options.programme_name)
-        ));
+        ))?;
         x.push_str(&format!(
             "\t\t\t\t<audioContent audioContentID=\"ACO_1001\" audioContentName=\"{}\">\n",
             xml_escape(&self.options.content_name)
-        ));
+        ))?;
         // Objects are AO_100b.. whatever the bed holds (table 17; Dolby's
         // converters number an LFE-only bed's objects the same way).
         let object_id = |k: usize| 0x100a + k; // k is 1-based for objects
         if bed_tracks > 0 {
-            x.push_str("\t\t\t\t\t<audioObjectIDRef>AO_1001</audioObjectIDRef>\n");
+            x.push_str("\t\t\t\t\t<audioObjectIDRef>AO_1001</audioObjectIDRef>\n")?;
         }
         for k in 1..=self.objects {
             x.push_str(&format!(
                 "\t\t\t\t\t<audioObjectIDRef>AO_{:04x}</audioObjectIDRef>\n",
                 object_id(k)
-            ));
+            ))?;
         }
         x.push_str(
             "\t\t\t\t\t<dialogue mixedContentKind=\"0\">2</dialogue>\n\t\t\t\t</audioContent>\n",
-        );
+        )?;
         // objects
         if bed_tracks > 0 {
             x.push_str(&format!(
                 "\t\t\t\t<audioObject audioObjectID=\"AO_1001\" audioObjectName=\"Atmos_Bed_1\" start=\"00:00:00.00000\" duration=\"{end}\">\n\t\t\t\t\t<audioPackFormatIDRef>AP_00011001</audioPackFormatIDRef>\n"
-            ));
+            ))?;
             for i in 1..=bed_tracks {
                 x.push_str(&format!(
                     "\t\t\t\t\t<audioTrackUIDRef>ATU_{i:08x}</audioTrackUIDRef>\n"
-                ));
+                ))?;
             }
-            x.push_str("\t\t\t\t</audioObject>\n");
+            x.push_str("\t\t\t\t</audioObject>\n")?;
         }
         for k in 1..=self.objects {
             x.push_str(&format!(
@@ -782,24 +788,24 @@ impl<E: Events> AdmWriter<E> {
                 object_id(k),
                 0x0003_1000 + k,
                 bed_tracks + k
-            ));
+            ))?;
         }
         // pack formats
         if bed_tracks > 0 {
-            x.push_str("\t\t\t\t<audioPackFormat audioPackFormatID=\"AP_00011001\" audioPackFormatName=\"AtmosCustomPackFormat1\" typeDefinition=\"DirectSpeakers\" typeLabel=\"0001\">\n");
+            x.push_str("\t\t\t\t<audioPackFormat audioPackFormatID=\"AP_00011001\" audioPackFormatName=\"AtmosCustomPackFormat1\" typeDefinition=\"DirectSpeakers\" typeLabel=\"0001\">\n")?;
             for i in 1..=bed_tracks {
                 x.push_str(&format!(
                     "\t\t\t\t\t<audioChannelFormatIDRef>AC_{:08x}</audioChannelFormatIDRef>\n",
                     0x0001_1000 + i
-                ));
+                ))?;
             }
-            x.push_str("\t\t\t\t</audioPackFormat>\n");
+            x.push_str("\t\t\t\t</audioPackFormat>\n")?;
         }
         for k in 1..=self.objects {
             x.push_str(&format!(
                 "\t\t\t\t<audioPackFormat audioPackFormatID=\"AP_{0:08x}\" audioPackFormatName=\"Atmos_Obj_{k}\" typeDefinition=\"Objects\" typeLabel=\"0003\">\n\t\t\t\t\t<audioChannelFormatIDRef>AC_{0:08x}</audioChannelFormatIDRef>\n\t\t\t\t</audioPackFormat>\n",
                 0x0003_1000 + k
-            ));
+            ))?;
         }
         // channel formats: bed
         for (i, &ch) in self.bed.iter().enumerate() {
@@ -810,7 +816,7 @@ impl<E: Events> AdmWriter<E> {
                 coord(pos[0]),
                 coord(pos[1]),
                 coord(pos[2])
-            ));
+            ))?;
         }
         // channel formats: objects, one block per event
         let mut blocks_total = 0u64;
@@ -841,7 +847,7 @@ impl<E: Events> AdmWriter<E> {
             let element_id = 10 + (k as u32 - 1);
             x.push_str(&format!(
                 "\t\t\t\t<audioChannelFormat audioChannelFormatID=\"AC_{id:08x}\" audioChannelFormatName=\"Atmos_Obj_{k}\" typeDefinition=\"Objects\" typeLabel=\"0003\">\n"
-            ));
+            ))?;
             let unasked = self.unasked.get(&element_id).into_iter().flatten();
             let mut events: Vec<((u64, ObjectState), bool)> = self
                 .events
@@ -925,6 +931,7 @@ impl<E: Events> AdmWriter<E> {
                     continue;
                 }
                 blocks_total += 1;
+                let start = self.ticks(*pos);
                 if !real && n > 0 && s.ramp != INTERPOLATION_SAMPLES {
                     ledger.note_ramp(element_id, *pos, s.ramp);
                 }
@@ -932,57 +939,57 @@ impl<E: Events> AdmWriter<E> {
                 x.push_str(&format!(
                     "\t\t\t\t\t<audioBlockFormat audioBlockFormatID=\"AB_{id:08x}_{:08x}\" rtime=\"{}\" duration=\"{}\">\n\t\t\t\t\t\t<cartesian>1</cartesian>\n",
                     n + 1,
-                    t(*pos),
-                    t(next - pos)
-                ));
+                    clock(start),
+                    clock(self.ticks(next) - start)
+                ))?;
                 if s.active {
                     if let Some(g) = active_gain_text(s.gain) {
-                        x.push_str(&format!("\t\t\t\t\t\t<gain>{g}</gain>\n"));
+                        x.push_str(&format!("\t\t\t\t\t\t<gain>{g}</gain>\n"))?;
                     }
                 } else {
                     x.push_str(
                         "\t\t\t\t\t\t<gain>0.0</gain>\n\t\t\t\t\t\t<importance>0</importance>\n",
-                    );
+                    )?;
                 }
                 x.push_str(&format!(
                     "\t\t\t\t\t\t<position coordinate=\"X\">{}</position>\n\t\t\t\t\t\t<position coordinate=\"Y\">{}</position>\n",
                     coord(s.pos[0]),
                     coord(s.pos[1])
-                ));
+                ))?;
                 if s.pos[2] != 0.0 {
                     x.push_str(&format!(
                         "\t\t\t\t\t\t<position coordinate=\"Z\">{}</position>\n",
                         coord(s.pos[2])
-                    ));
+                    ))?;
                 }
                 if s.uniform_size() != 0.0 {
                     let sz = coord(s.uniform_size());
                     x.push_str(&format!(
                         "\t\t\t\t\t\t<width>{sz}</width>\n\t\t\t\t\t\t<depth>{sz}</depth>\n\t\t\t\t\t\t<height>{sz}</height>\n"
-                    ));
+                    ))?;
                 }
                 if s.snap {
-                    x.push_str("\t\t\t\t\t\t<channelLock>1</channelLock>\n");
+                    x.push_str("\t\t\t\t\t\t<channelLock>1</channelLock>\n")?;
                 }
                 x.push_str(&format!(
                     "\t\t\t\t\t\t<jumpPosition interpolationLength=\"{}\">1</jumpPosition>\n",
                     interpolation_text(n, s)
-                ));
+                ))?;
                 if s.zones != 0 || !s.elevation {
-                    x.push_str("\t\t\t\t\t\t<zoneExclusion>\n");
+                    x.push_str("\t\t\t\t\t\t<zoneExclusion>\n")?;
                     for (min_x, max_x, min_y, max_y, min_z, max_z, name) in zone_rectangles(s.zones)
                     {
                         x.push_str(&format!(
                             "\t\t\t\t\t\t\t<zone minX=\"{min_x}\" maxX=\"{max_x}\" minY=\"{min_y}\" maxY=\"{max_y}\" minZ=\"{min_z}\" maxZ=\"{max_z}\">{name}</zone>\n"
-                        ));
+                        ))?;
                     }
                     if !s.elevation {
-                        x.push_str("\t\t\t\t\t\t\t<zone minX=\"-1\" maxX=\"1\" minY=\"-1\" maxY=\"1\" minZ=\"-1\" maxZ=\"-0.4995\">ZB</zone>\n");
-                        x.push_str("\t\t\t\t\t\t\t<zone minX=\"-1\" maxX=\"1\" minY=\"-1\" maxY=\"1\" minZ=\"0.4995\" maxZ=\"1\">ZT</zone>\n");
+                        x.push_str("\t\t\t\t\t\t\t<zone minX=\"-1\" maxX=\"1\" minY=\"-1\" maxY=\"1\" minZ=\"-1\" maxZ=\"-0.4995\">ZB</zone>\n")?;
+                        x.push_str("\t\t\t\t\t\t\t<zone minX=\"-1\" maxX=\"1\" minY=\"-1\" maxY=\"1\" minZ=\"0.4995\" maxZ=\"1\">ZT</zone>\n")?;
                     }
-                    x.push_str("\t\t\t\t\t\t</zoneExclusion>\n");
+                    x.push_str("\t\t\t\t\t\t</zoneExclusion>\n")?;
                 }
-                x.push_str("\t\t\t\t\t</audioBlockFormat>\n");
+                x.push_str("\t\t\t\t\t</audioBlockFormat>\n")?;
             }
             let mut previous_ramp = events.last().map(|(_, s)| s.ramp);
             for (pos, s) in &trailing {
@@ -992,7 +999,7 @@ impl<E: Events> AdmWriter<E> {
                 previous_ramp = Some(s.ramp);
                 note_unwritable(&mut ledger, element_id, *pos, s);
             }
-            x.push_str("\t\t\t\t</audioChannelFormat>\n");
+            x.push_str("\t\t\t\t</audioChannelFormat>\n")?;
         }
         // stream formats, track formats, track UIDs
         for i in 0..self.channels {
@@ -1013,7 +1020,7 @@ impl<E: Events> AdmWriter<E> {
             };
             x.push_str(&format!(
                 "\t\t\t\t<audioStreamFormat audioStreamFormatID=\"AS_{id:08x}\" audioStreamFormatName=\"{name}\" formatDefinition=\"PCM\" formatLabel=\"0001\">\n\t\t\t\t\t<audioChannelFormatIDRef>AC_{id:08x}</audioChannelFormatIDRef>\n\t\t\t\t\t<audioPackFormatIDRef>{pack}</audioPackFormatIDRef>\n\t\t\t\t\t<audioTrackFormatIDRef>AT_{id:08x}_01</audioTrackFormatIDRef>\n\t\t\t\t</audioStreamFormat>\n"
-            ));
+            ))?;
         }
         for i in 0..self.channels {
             let (id, name) = if i < bed_tracks {
@@ -1025,7 +1032,7 @@ impl<E: Events> AdmWriter<E> {
             };
             x.push_str(&format!(
                 "\t\t\t\t<audioTrackFormat audioTrackFormatID=\"AT_{id:08x}_01\" audioTrackFormatName=\"{name}\" formatDefinition=\"PCM\" formatLabel=\"0001\">\n\t\t\t\t\t<audioStreamFormatIDRef>AS_{id:08x}</audioStreamFormatIDRef>\n\t\t\t\t</audioTrackFormat>\n"
-            ));
+            ))?;
         }
         for i in 0..self.channels {
             let (id, pack) = if i < bed_tracks {
@@ -1038,16 +1045,16 @@ impl<E: Events> AdmWriter<E> {
                 "\t\t\t\t<audioTrackUID UID=\"ATU_{:08x}\" bitDepth=\"24\" sampleRate=\"{}\">\n\t\t\t\t\t<audioTrackFormatIDRef>AT_{id:08x}_01</audioTrackFormatIDRef>\n\t\t\t\t\t<audioPackFormatIDRef>{pack}</audioPackFormatIDRef>\n\t\t\t\t</audioTrackUID>\n",
                 i + 1,
                 self.sample_rate
-            ));
+            ))?;
         }
         x.push_str(
             "\t\t\t</audioFormatExtended>\n\t\t</format>\n\t</coreMetadata>\n</ebuCoreMain>\n",
-        );
+        )?;
         collapsed.sort_unstable();
         for (pos, id) in collapsed {
             ledger.note(LossKind::SizeAxesCollapsed, id, pos);
         }
-        Ok((x, blocks_total, ledger))
+        Ok((x.text, blocks_total, ledger))
     }
 }
 
@@ -1131,10 +1138,59 @@ fn zone_rectangles(
     }
 }
 
+/// The size field of a chunk of `len` bytes that may have `limit`. The field
+/// has 32 bits in RF64 too: the `ds64` written here carries the long sizes
+/// of the file and of `data` alone.
+fn chunk_size(id: &str, len: u64, limit: u32) -> io::Result<u32> {
+    u32::try_from(len)
+        .ok()
+        .filter(|&size| size <= limit)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!(
+                    "the {id} chunk would have more than the {limit} bytes its size field can say"
+                ),
+            )
+        })
+}
+
+/// The text of the `axml` chunk as it is made. It is counted before each
+/// piece is added, so a chunk too long for its size field ends the run
+/// there, not after all of it was made.
+struct Xml {
+    text: String,
+    limit: u32,
+}
+
+impl Xml {
+    fn new(limit: u32) -> Self {
+        Self {
+            text: String::with_capacity(64 * 1024),
+            limit,
+        }
+    }
+
+    fn push_str(&mut self, piece: &str) -> io::Result<()> {
+        chunk_size(
+            "axml",
+            self.text.len() as u64 + piece.len() as u64,
+            self.limit,
+        )?;
+        self.text.push_str(piece);
+        Ok(())
+    }
+}
+
 /// Writes a RIFF chunk with its pad byte.
 fn write_chunk(out: &mut impl Write, id: &[u8; 4], payload: &[u8]) -> io::Result<()> {
+    let size = chunk_size(
+        &String::from_utf8_lossy(id),
+        payload.len() as u64,
+        MAX_CHUNK_SIZE,
+    )?;
     out.write_all(id)?;
-    out.write_all(&(payload.len() as u32).to_le_bytes())?;
+    out.write_all(&size.to_le_bytes())?;
     out.write_all(payload)?;
     if payload.len() % 2 == 1 {
         out.write_all(&[0])?;
@@ -1154,22 +1210,28 @@ fn coord(v: f32) -> String {
     format!("{:.10}", f64::from(v))
 }
 
-/// `hh:mm:ss.fffff` (five fractional digits) of a sample count.
-fn timecode(samples: u64, rate: u32) -> String {
+/// A sample count in units of 10 µs, the last digit of a timecode, rounded
+/// to the nearest.
+fn ticks(samples: u64, rate: u32) -> u64 {
     let total = samples as f64 / f64::from(rate);
-    let whole = total.floor() as u64;
-    let frac = ((total - whole as f64) * 100_000.0).round() as u64;
-    let (whole, frac) = if frac >= 100_000 {
-        (whole + 1, 0)
-    } else {
-        (whole, frac)
-    };
+    let whole = total.floor();
+    // a rate of 0, which the library lets in, has no time: it saturates
+    (whole as u64)
+        .saturating_mul(100_000)
+        .saturating_add(((total - whole) * 100_000.0).round() as u64)
+}
+
+/// `hh:mm:ss.fffff` (five fractional digits) of a count of [`ticks`]. A
+/// duration is the difference of two such counts, so that a block ends at
+/// the very text the next one starts at.
+fn clock(ticks: u64) -> String {
+    let whole = ticks / 100_000;
     format!(
         "{:02}:{:02}:{:02}.{:05}",
         whole / 3600,
         (whole / 60) % 60,
         whole % 60,
-        frac
+        ticks % 100_000
     )
 }
 
@@ -1186,10 +1248,17 @@ mod tests {
 
     #[test]
     fn timecodes_use_five_fraction_digits() {
-        assert_eq!(timecode(0, 48000), "00:00:00.00000");
-        assert_eq!(timecode(64, 48000), "00:00:00.00133");
-        assert_eq!(timecode(5_075_800, 48000), "00:01:45.74583");
-        assert_eq!(timecode(2_058_304, 48000), "00:00:42.88133");
+        assert_eq!(clock(ticks(0, 48000)), "00:00:00.00000");
+        assert_eq!(clock(ticks(64, 48000)), "00:00:00.00133");
+        assert_eq!(clock(ticks(5_075_800, 48000)), "00:01:45.74583");
+        assert_eq!(clock(ticks(2_058_304, 48000)), "00:00:42.88133");
+    }
+
+    /// The library lets a rate of 0 in, and no count of samples may panic.
+    #[test]
+    fn a_rate_of_zero_saturates() {
+        assert_eq!(ticks(0, 0), 0);
+        assert_eq!(ticks(1, 0), u64::MAX);
     }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
@@ -1771,6 +1840,94 @@ mod tests {
         let x1 = cf.find("<position coordinate=\"X\">1.0000000000").unwrap();
         let x0 = cf.find("<position coordinate=\"X\">0.0000000000").unwrap();
         assert!(x1 < x0, "the 24000 state comes before the 48000 state");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A block ends at the very text the next one starts at, and the last at
+    /// the programme end, where a duration rounded on its own is 10 µs off:
+    /// 32 samples are 0.00067 s, and from 0.00067 to 0.00133 it is 0.00066.
+    #[test]
+    fn durations_are_the_difference_of_the_written_times() {
+        let dir = temp_dir("tiles");
+        let mut w = one_object_writer(&dir, 128);
+        for (pos, x) in [(0, -1.0), (32, 0.0), (64, 1.0)] {
+            let mut s = state();
+            s.pos = [x, 1.0, 0.0];
+            w.push_event(&object_event(10, pos, s));
+        }
+        w.finish().unwrap();
+        let text = written_text(&dir);
+        assert_eq!(
+            block_times(&text, 1),
+            [
+                ("00:00:00.00000", "00:00:00.00067"),
+                ("00:00:00.00067", "00:00:00.00066"),
+                ("00:00:00.00133", "00:00:00.00134"),
+            ]
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+        );
+        assert!(text.contains("end=\"00:00:00.00267\""));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The size field of a chunk has 32 bits and its largest value is no size
+    /// in RF64: the one below it is the last, and one byte more is refused by
+    /// name, as is a size the field cannot hold.
+    #[test]
+    fn a_chunk_size_is_refused_past_32_bits() {
+        let size = |len: u64| chunk_size("axml", len, MAX_CHUNK_SIZE);
+        assert_eq!(size(0xFFFF_FFFE).unwrap(), 0xFFFF_FFFE);
+        assert!(size(1 << 32).is_err());
+        let e = size(0xFFFF_FFFF).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::FileTooLarge);
+        assert_eq!(
+            e.to_string(),
+            "the axml chunk would have more than the 4294967294 bytes its size field can say"
+        );
+    }
+
+    /// The text is counted before it grows, so it never passes its limit.
+    #[test]
+    fn the_axml_text_does_not_grow_past_its_limit() {
+        let mut x = Xml::new(5);
+        x.push_str("abc").unwrap();
+        assert!(x.push_str("def").is_err());
+        assert_eq!(x.text, "abc");
+        x.push_str("de").unwrap();
+        assert_eq!(x.text, "abcde");
+    }
+
+    /// An `axml` of exactly the limit is written; one byte less room ends the
+    /// run with the file named, the new file taken back and the file that was
+    /// at the name as it was.
+    #[test]
+    fn an_axml_past_its_limit_leaves_the_file_that_was_there() {
+        let dir = temp_dir("axml-limit");
+        let path = dir.join("t.wav");
+        let write = |limit: Option<u32>| {
+            let mut w = one_object_writer(&dir, 128);
+            assert_eq!(w.axml_limit, 0xFFFF_FFFE, "what the size field can say");
+            w.axml_limit = limit.unwrap_or(w.axml_limit);
+            w.push_event(&object_event(10, 0, state()));
+            w.finish()
+        };
+        write(None).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let at = before.windows(4).position(|b| b == b"axml").unwrap() + 4;
+        let size = u32::from_le_bytes(before[at..at + 4].try_into().unwrap());
+        write(Some(size)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        std::fs::write(&path, b"the file before").unwrap();
+        let e = write(Some(size - 1)).unwrap_err();
+        assert!(matches!(&e, AdmError::Io(e) if e.kind() == io::ErrorKind::FileTooLarge));
+        let said = e.to_string();
+        assert!(
+            said.starts_with(&format!("writing {}: the axml chunk", path.display())),
+            "{said}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"the file before");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
