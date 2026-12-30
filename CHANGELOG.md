@@ -20,9 +20,26 @@ Semantic Versioning.
   can be added to one later without breaking a receiver. Another crate matches
   them with `..`: `ObjectEnd::Stopped { stats, change, .. }`. It can no longer
   build one by its fields.
+- `oadec_engine::damf::SPLIT_IS_TRUEHD` is gone: E-AC-3 takes the option too.
 
 ### Added
 
+- **E-AC-3 streams that begin with channels and go on with JOC** have the
+  outputs of objects. `--render` plays the channels, each at its own
+  loudspeaker, and the objects follow at their place (exit 0). DAMF and ADM are
+  silent up to the objects and say so (exit 7). Both were refused (exit 2). A
+  render of a stream on standard input reads up to 64 MiB ahead for the first
+  objects and refuses one with more channels before them; the same stream given
+  by its name is rendered.
+- `decode --format damf` and `adm` take `--on-layout-change split` for an
+  E-AC-3 stream, as they do for TrueHD: every part with JOC objects has a set
+  of its own, from its own zero, and the report gives its `stream_start` (frame
+  group, byte, sample) and its own `flushed_tail_samples`. The channels between
+  are in no set, which is said and is no fault. It was refused (exit 2), and
+  the library ignored it.
+- `ProgramFrame::departed_substreams`: the substreams that were counted as
+  stalled and whose last frame is in this group, with every frame they were
+  given come out.
 - **The commands read Matroska.** `oadec decode film.mkv --format damf -o film`
   and the other commands that read a stream take the TrueHD, AC-3 or E-AC-3
   track out of an MKV or MKA file themselves, by its name or from a pipe. What
@@ -56,6 +73,21 @@ Semantic Versioning.
 
 ### Changed
 
+- A render no longer exits 7 because a part of channels alone has other
+  channels than the core of the objects, where all of them are heard: a part of
+  5.1, 5.0, 3.0 or 2.0 beside objects with a 5.1.2 or 7.1 core, and of 5.0, 3.0
+  or 2.0 beside objects with a 5.1 core; nor because it has the very channels of
+  the core. Channels that change inside such a part
+  still count, each change once. Nor does it exit 7 because the substream that
+  carried the objects ends with them, however long the part of channels is; one
+  that is lost between two groups of one part still counts.
+  `info`, `verify` and a decode to channels say and return what they did.
+- A JOC payload that is not as long as it says, ahead of the first that is
+  used, no longer ends a DAMF or ADM output where channels alone follow it: it
+  is told (exit 7), and the objects behind them are written. They were refused
+  (exit 2).
+- Objects with a 5.1.2 or 7.1 core behind a damaged first frame of fewer
+  channels are written (exit 7) and no longer refused (exit 2).
 - A path that is no regular file, a named pipe for example, is read once:
   `decode` to samples reads it as it arrives, and the other commands that read
   Matroska hold what they read of it in memory.
@@ -70,6 +102,7 @@ Semantic Versioning.
 
 ### Fixed
 
+- `flushed_tail_samples` is no longer longer than the output.
 - A DAMF set holds no more than 1 048 576 events that wait for the audio, of
   at most 64 bytes each. A stream that places more ahead of it ends the run
   with exit 2, and no set is left.
