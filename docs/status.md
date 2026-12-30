@@ -66,6 +66,7 @@ oadec decode  film.thd -p 2 --start 90 -o cut.wav # from 90 s, at the next major
 oadec decode  film.thd -p 2 --start 90 --bext -o cut.wav # and a bext chunk saying the sample it starts at
 oadec decode  film.thd -p all -o film.wav         # every presentation in one pass: film.p0.wav, film.p1.wav, ...
 oadec decode  film.thd -p 2 --on-layout-change split -o film.wav   # a new file where the stream changes
+oadec decode  film.ec3 --format damf --on-layout-change split -o film   # a set for each part with objects
 oadec decode  film.thd --render binaural --hrir set.wav -o film-hp.wav   # for headphones, through an HRIR set
 oadec thd-demux dump.thd -o film.thd --core core.ac3   # a Blu-ray dump with its core inside
 oadec compare film.thd -p 2 -r ref.s32            # sample-by-sample against a reference
