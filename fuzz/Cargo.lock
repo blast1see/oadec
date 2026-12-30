@@ -147,6 +147,7 @@ dependencies = [
  "oadec-emdf",
  "oadec-engine",
  "oadec-joc",
+ "oadec-mkv",
  "oadec-spatial",
  "oadec-synth",
  "oadec-truehd",
@@ -168,6 +169,10 @@ dependencies = [
  "libfuzzer-sys",
  "oadec-fuzz",
 ]
+
+[[package]]
+name = "oadec-mkv"
+version = "0.22.0"
 
 [[package]]
 name = "oadec-render"

@@ -428,6 +428,7 @@ dependencies = [
  "oadec-emdf",
  "oadec-engine",
  "oadec-joc",
+ "oadec-mkv",
  "oadec-spatial",
  "oadec-synth",
  "oadec-truehd",
@@ -441,6 +442,10 @@ dependencies = [
  "oadec-emdf",
  "thiserror",
 ]
+
+[[package]]
+name = "oadec-mkv"
+version = "0.22.0"
 
 [[package]]
 name = "oadec-render"

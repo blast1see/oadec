@@ -16,6 +16,10 @@ use oadec_truehd::{AccessUnit, Decoder, Extractor, StreamConfig, Unit};
 
 use crate::masters::Odd;
 
+/// The writer the tests of `oadec-mkv` make their files with.
+#[path = "../../oadec-mkv/tests/common/mod.rs"]
+mod mkv;
+
 /// Pieces of one kind taken from one stream.
 const PIECES: usize = 6;
 /// Access units in the run a TrueHD target starts from.
@@ -558,7 +562,115 @@ impl Seeds {
             }
         }
         seeds.add_written();
+        seeds.add_matroska();
         Ok(seeds)
+    }
+
+    /// Small Matroska files that hold between them everything the reader
+    /// has a branch for: each lacing, a stripped header, groups with their
+    /// durations, unknown sizes, a list of tracks at the end behind two
+    /// `SeekHead`s, tracks that are refused, and timestamps that go back.
+    /// The first byte is the target's.
+    pub fn add_matroska(&mut self) {
+        use mkv::{
+            AUDIO, BLOCK, BLOCK_DURATION, BLOCK_GROUP, CLUSTER, CUES, ENCODING, ENCODINGS, INFO,
+            Lacing, SEEK_HEAD, SEGMENT, TIMESTAMP, TRACKS, VIDEO, VOID, block, cluster, ebml, el,
+            el_unknown, info, simple, track, uint,
+        };
+        let frames: [&[u8]; 4] = [&[1; 40], &[2; 300], &[3; 7], &[4; 40]];
+        let mut files = Vec::new();
+        for lacing in [Lacing::None, Lacing::Xiph, Lacing::Fixed, Lacing::Ebml] {
+            let laced = match lacing {
+                Lacing::None => &frames[..1],
+                Lacing::Fixed => &[frames[0], frames[3]],
+                _ => &frames[..],
+            };
+            let tracks = [
+                track(1, VIDEO, "V_MPEG4/ISO/AVC", &[]),
+                track(2, AUDIO, "A_TRUEHD", &uint(0x23_e383, 833_333)),
+            ];
+            let group = [
+                el(BLOCK, &block(2, 3, lacing, laced)),
+                uint(BLOCK_DURATION, 4),
+            ];
+            let blocks = [
+                simple(1, 0, Lacing::None, &[&[9; 60]]),
+                simple(2, 0, lacing, laced),
+                el(VOID, &[0; 5]),
+                el(BLOCK_GROUP, &group.concat()),
+            ];
+            files.push(mkv::file(
+                &tracks,
+                &[cluster(50, &blocks), cluster(20, &blocks)],
+            ));
+        }
+        let delay = uint(0x56aa, 6_500_000);
+        let speed = el(0x23_314f, &0.5f64.to_be_bytes());
+        let stripped = [mkv::stripping(&[0x0b, 0x77]), delay, speed].concat();
+        let zlib = el(ENCODINGS, &el(ENCODING, &el(0x5034, &uint(0x4254, 0))));
+        let tracks = [
+            track(300, AUDIO, "A_EAC3", &stripped),
+            track(3, AUDIO, "A_AC3", &zlib),
+            track(4, AUDIO, "A_AC3", &el(0x536e, b"name")),
+        ];
+        let open: Vec<u8> = (0..3)
+            .flat_map(|i| {
+                let blocks = [
+                    uint(TIMESTAMP, i * 10),
+                    simple(300, -1, Lacing::Xiph, &frames),
+                    simple(4, 0, Lacing::None, &frames[1..2]),
+                ];
+                el_unknown(CLUSTER, &blocks.concat())
+            })
+            .collect();
+        let head = [info(1_000_000), el(TRACKS, &tracks.concat())].concat();
+        let body = [&head[..], &open, &el(CUES, &[0; 20])].concat();
+        files.push([ebml(), el_unknown(SEGMENT, &body)].concat());
+        // SeekHead, clusters, SeekHead, Info, Tracks
+        let seek_head = |id: u32, at: usize| {
+            let position = el(0x53ac, &(at as u64).to_be_bytes());
+            let seek = [el(0x53ab, &id.to_be_bytes()), position].concat();
+            el(SEEK_HEAD, &el(0x4dbb, &seek))
+        };
+        let clusters = cluster(7, &[simple(4, 0, Lacing::None, &frames[..1])]);
+        let len = seek_head(TRACKS, 0).len();
+        let second = len + clusters.len();
+        let body = [
+            seek_head(SEEK_HEAD, second),
+            clusters.clone(),
+            seek_head(TRACKS, second + len + info(1_000_000).len()),
+            head,
+        ];
+        files.push([ebml(), el(SEGMENT, &body.concat())].concat());
+        // SeekHead, Tracks, clusters, and behind them the Info or the second
+        // SeekHead the first leads to: a pipe opens this one too. Whole, and
+        // cut in what is behind.
+        let tracks = el(TRACKS, &tracks.concat());
+        let last = len + tracks.len() + clusters.len();
+        for (id, behind) in [(INFO, info(2_000_000)), (SEEK_HEAD, seek_head(INFO, 0))] {
+            let body = [
+                seek_head(id, last),
+                tracks.clone(),
+                clusters.clone(),
+                behind,
+            ];
+            let whole = [ebml(), el_unknown(SEGMENT, &body.concat())].concat();
+            files.push(whole[..whole.len() - 2].to_vec());
+            files.push(whole);
+        }
+        // the longest header the shortest frame may have, and a frame too
+        // short for it
+        let long = track(1, AUDIO, "A_AC3", &mkv::stripping(&[5; 320]));
+        let blocks = [
+            simple(1, 0, Lacing::Fixed, &[frames[0]; 9]),
+            simple(1, 0, Lacing::Xiph, &frames),
+        ];
+        files.push(mkv::file(&[long], &[cluster(0, &blocks)]));
+        for file in files {
+            for first in [0, 200] {
+                self.push("mkv_demux", [&[first][..], &file].concat());
+            }
+        }
     }
 
     /// Writes the seeds as a libFuzzer corpus: a directory per target under

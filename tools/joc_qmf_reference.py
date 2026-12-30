@@ -21,7 +21,15 @@ equation gives the phase `(j - 2n + 1/2)`, the pseudocode `(2j - 2n - 1)/2`.
 analysis rather than taking it on trust.
 
     python tools/joc_qmf_reference.py --tables <ts_103420_tables.c|zip> --self-check
-    python tools/joc_qmf_reference.py --tables <...> --compare-tap <dir> [--out <json>]
+    python tools/joc_qmf_reference.py --tables <...> --compare-tap <dir> [--payloads <json>] [--out <json>]
+
+A dump holds the matrices oadec made. With `--payloads`, the symbols the
+stream was written from (`tools/joc_reference.py chain`), the matrices and the
+clip gains are worked out from those instead, by `joc_reference.frame_matrices`,
+and the chain has nothing of oadec in it but the core samples it starts from,
+which of them each input is, and the delay of the objects against them. What is not in the standard stays named as
+measured in the result: the operator, and that the matrix of a slot meets the
+samples the operator has held back by its reach.
 
 Exit codes: 0 every check held, 1 a check failed, 2 bad arguments.
 """
@@ -36,6 +44,8 @@ import zipfile
 from pathlib import Path
 
 import numpy as np
+
+import joc_reference
 
 N = 64  # subbands, and samples a time slot
 LENGTH = 640  # prototype length (clause 7.4)
@@ -189,6 +199,7 @@ DECODER_DELAY = 256  # samples the core decoder emits before the first frame's a
 FRAME = 1536
 CLIP_RAMP = 256
 TAP_FLOOR_DB = 120.0
+MATRIX_TOLERANCE = 1e-12  # as the f64 tests of crates/oadec-engine/tests/joc_configs.rs
 # slots before every input of the comparison is known: the dump drops the
 # decoder delay of the core (256 samples), the analysis window reaches 640
 # samples back and the low-band operator 20 slots further
@@ -217,15 +228,50 @@ def complex_plane(p: np.ndarray) -> np.ndarray:
     return p[..., 0] + 1j * p[..., 1]
 
 
-def clip_gain_curve(index: dict, samples: int) -> np.ndarray:
+def clip_gains(index: dict) -> dict:
+    """The clip gain each frame starts from and its own, as the dump has them."""
+    return {frame: (before, after)
+            for frame, ts, _seq, _reset, flush, before, after in index["slots"]
+            if not flush and ts == 0}
+
+
+def coded_clip_gains(payloads: list) -> dict:
+    """The same from the symbols (clause 6.3.3.2); a frame without a payload
+    keeps the gain of the one before it, and the first starts from 1."""
+    out, before = {}, 1.0
+    for f, p in enumerate(payloads):
+        own = (1 + p["clipgain_y"] / 32) * 2.0 ** (p["clipgain_x"] - 4) if p else before
+        out[f] = (before, own)
+        before = own
+    return out
+
+
+def coded_matrices(payloads: list, index: dict) -> np.ndarray:
+    """`[slot, obj, ch, sb]` for every slot of the dump, from the symbols: the
+    slots after the last frame hold its last matrices."""
+    for key, value in (("splices", 0), ("steep_reading", "measured"), ("first_frame", "printed"),
+                       ("gap", "ignore"), ("frames", len(payloads))):
+        if index[key] != value:
+            raise SystemExit(f"the dump has {key} {index[key]}, the model of the matrices {value}")
+    prev = [[[0.0] * N for _ in range(index["channels"])] for _ in range(index["objects"])]
+    slots = len(index["slots"])
+    made = np.zeros((index["lag"] + slots, index["objects"], index["channels"], N))
+    at = index["lag"]
+    for f in range(len(payloads) + 1):
+        interp = np.array(joc_reference.frame_matrices(payloads[f] if f < len(payloads) else None, prev)[0])
+        block = np.moveaxis(interp, 1, 0)[: len(made) - at]
+        made[at: at + len(block)] = block
+        at += len(block)
+    if at < len(made):
+        raise SystemExit("the dump runs on for more than a frame after the last payload")
+    return made[:slots]
+
+
+def clip_gain_curve(frames: dict, samples: int) -> np.ndarray:
     """The gain the decoder puts on the core before the analysis, by sample of
     the decode (decoder delay included): from the gain of the frame before to
     the frame's own over its first block, a straight line."""
     gain = np.ones(samples)
-    frames = {}
-    for frame, ts, _seq, _reset, flush, before, after in index["slots"]:
-        if not flush and ts == 0:
-            frames[frame] = (before, after)
     ramp = np.arange(FRAME) / CLIP_RAMP
     for f, (before, after) in frames.items():
         at = f * FRAME
@@ -236,9 +282,12 @@ def clip_gain_curve(index: dict, samples: int) -> np.ndarray:
     return gain
 
 
-def compare_tap(directory: Path, window: np.ndarray, operator: np.ndarray) -> dict:
+def compare_tap(directory: Path, window: np.ndarray, operator: np.ndarray,
+                payloads: list | None = None) -> dict:
     """Holds a dump of `examples/joc_tap.rs` to this model, stage by stage, and
-    the whole chain: each must agree to TAP_FLOOR_DB or better."""
+    the whole chain: each must agree to TAP_FLOOR_DB or better. With the
+    symbols of its payloads, the matrices are held to theirs within
+    MATRIX_TOLERANCE, and the chain is made with those."""
     tap = read_tap(directory)
     index = tap["index"]
     slots = len(index["slots"])
@@ -247,13 +296,13 @@ def compare_tap(directory: Path, window: np.ndarray, operator: np.ndarray) -> di
 
     def row(stage, ref, test, **extra):
         db = snr_db(np.asarray(ref), np.asarray(test))
-        rows.append({"stage": stage, "db": round(db, 2) if np.isfinite(db) else "identical",
+        rows.append({"stage": stage, "db": told_db(db),
                      "ok": bool(db >= TAP_FLOOR_DB), **extra})
 
     # 1. the downmix: the core, its clip gain, the analysis and the quadrature
     core = np.asarray(tap["pcm_core"])
     total = slots * N
-    gain = clip_gain_curve(index, total)
+    gain = clip_gain_curve(clip_gains(index) if payloads is None else coded_clip_gains(payloads), total)
     downmix_tap = complex_plane(np.asarray(tap["downmix"]))
     downmix_model = np.empty_like(downmix_tap)
     for k, coded in enumerate(index["inputs"]):
@@ -273,6 +322,13 @@ def compare_tap(directory: Path, window: np.ndarray, operator: np.ndarray) -> di
     # 2. the matrix: the objects are the tap's matrix over the tap's downmix
     matrix = np.asarray(tap["matrix"])
     objects_tap = complex_plane(np.asarray(tap["objects"]))
+    whose = "tap matrix"
+    if payloads is not None:
+        made = coded_matrices(payloads, index)
+        most = float(np.max(np.abs(made - matrix)))
+        rows.append({"stage": "matrix: from the symbols", "db": told_db(snr_db(made, matrix)),
+                     "ok": most <= MATRIX_TOLERANCE, "most_abs_difference": most})
+        matrix, whose = made, "matrix from the symbols"
     objects_model = np.einsum("tocs,tcs->tos", matrix, downmix_tap)
     row("objects = matrix x downmix", objects_model, objects_tap)
 
@@ -284,7 +340,7 @@ def compare_tap(directory: Path, window: np.ndarray, operator: np.ndarray) -> di
         y = synthesis(objects_tap[:, o], window)[delay:delay + n]
         row(f"synthesis object {o}", pcm[: len(y), o], y)
 
-    # 4. the chain: the model's downmix, the tap's matrix, the model's synthesis
+    # 4. the chain: the model's downmix, the matrix, the model's synthesis
     chain = np.einsum("tocs,tcs->tos", matrix, downmix_model)
     keep = slice(first * N + LENGTH, n)  # past the slots the model cannot know
     worst = np.inf
@@ -293,10 +349,16 @@ def compare_tap(directory: Path, window: np.ndarray, operator: np.ndarray) -> di
         ref = pcm[keep, o]
         if np.sum(ref ** 2) > 0:
             worst = min(worst, snr_db(ref, y[keep]))
-    rows.append({"stage": "chain: model downmix, tap matrix, model synthesis, worst object",
-                 "db": round(worst, 2), "ok": bool(worst >= TAP_FLOOR_DB)})
+    rows.append({"stage": f"chain: model downmix, {whose}, model synthesis, worst object",
+                 "db": told_db(worst), "ok": bool(worst >= TAP_FLOOR_DB)})
     return {"dump": index["what"], "slots": slots, "first_slot_compared": first,
-            "floor_db": TAP_FLOOR_DB, "ok": all(r["ok"] for r in rows), "rows": rows}
+            "floor_db": TAP_FLOOR_DB, "ok": all(r["ok"] for r in rows),
+            "measured": ["the operator on the lowest subband",
+                         "the matrix meets samples held back by the reach of the operator"],
+            "from_the_dump": ["the core samples", "the core channel and the phase shift of each input",
+                              "the delay of the objects"]
+            + (["the matrices", "the clip gains"] if payloads is None else []),
+            "rows": rows}
 
 
 # ---------------------------------------------------------------------------
@@ -307,6 +369,11 @@ def snr_db(ref: np.ndarray, test: np.ndarray) -> float:
     err = np.sum(np.abs(ref - test) ** 2)
     sig = np.sum(np.abs(ref) ** 2)
     return float("inf") if err == 0 else float(10 * np.log10(sig / err))
+
+
+def told_db(db: float) -> float | str:
+    """A ratio as the result has it: JSON has no infinity."""
+    return round(db, 2) if np.isfinite(db) else "identical" if db > 0 else "no signal"
 
 
 def best_delay(x: np.ndarray, y: np.ndarray, most: int = 2 * LENGTH) -> int:
@@ -399,13 +466,18 @@ def main() -> int:
                     help="the measurement record of the operator (evidence 49)")
     ap.add_argument("--self-check", action="store_true")
     ap.add_argument("--compare-tap", type=Path)
+    ap.add_argument("--payloads", type=Path,
+                    help="the symbols the stream of the dump was written from (joc_reference.py chain)")
     ap.add_argument("--out", type=Path, help="write the result as JSON")
     args = ap.parse_args()
     if not args.self_check and not args.compare_tap:
         ap.error("nothing to do: --self-check or --compare-tap")
+    if args.payloads and not args.compare_tap:
+        ap.error("--payloads goes with --compare-tap")
     window = read_window(args.tables)
     if args.compare_tap:
-        result = compare_tap(args.compare_tap, window, read_operator(args.operator))
+        payloads = json.loads(args.payloads.read_text(encoding="utf-8"))["frames"] if args.payloads else None
+        result = compare_tap(args.compare_tap, window, read_operator(args.operator), payloads)
         for r in result["rows"]:
             print(f"{'ok  ' if r['ok'] else 'FAIL'} {r['stage']}: {r['db']} dB")
         if args.out:
