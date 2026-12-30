@@ -902,7 +902,9 @@ events. For an undamaged stream the output is held to that of
 full scale at the peak and 2^-23 RMS, and silent where that is silent. A
 TrueHD stream needs the option named, because `--render` has
 [another timing](render.md#render-timing) by default. The example prints damage
-and does not mute it.
+and does not mute it. It renders what the reader delivers, the object
+programme: an E-AC-3 stream that begins with a part of channels alone, which
+`--render` plays, is refused, and one whose objects end stops there.
 
 #### What is kept and what can change
 
