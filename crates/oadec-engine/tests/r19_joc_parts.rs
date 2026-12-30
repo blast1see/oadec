@@ -1640,6 +1640,13 @@ fn r20_p7_a_set_is_silent_where_its_stream_begins_with_channels() {
     let bare = metadata_only("silent-metadata", &bytes);
     assert_eq!(bare.metadata, set.metadata);
     assert_eq!(bare.verdict, Verdict::Faulty);
+    let options = ObjectOptions {
+        metadata_only: true,
+        ..ObjectOptions::default()
+    };
+    let (_, report) = sets("silent-length", &bytes, &options);
+    let written = &report["object_output"]["sets"][0];
+    assert_eq!(written["samples"], set.rows.len());
 }
 
 /// Every part with objects has a set of its own, from its own first sample:
@@ -1877,6 +1884,10 @@ fn r20_p7_only_channels_that_are_not_all_heard_are_told() {
     let set = render("five-two", &[&head[..], &flat, &two, &tail].concat());
     set.says("1 mid-stream channel layout changes");
     assert_eq!(set.verdict, Verdict::Faulty);
+    // no set is of them, so none has lost any
+    let (found, _) = sets("two-split", &[&head[..], &two, &tail].concat(), &split());
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].verdict, Verdict::Clean, "{}", found[0].said);
 }
 
 /// A channel ahead of the objects that has no loudspeaker ends the render

@@ -4439,7 +4439,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     ('round 8: WP1d --joc-compat dolby said before the object output is open',
      'crates/oadec-engine/src/eac3_objects.rs',
      '            sink = Some(Behind::start(\n                open_sink_for(',
-     '            if compat == JocCompat::Dolby {\n                writeln!(remarks, "{JOC_COMPAT_DOLBY}")?;\n            }\n            sink = Some(Behind::start(\n                open_sink_for('),
+     '            if compat == JocCompat::Dolby {\n                writeln!(out, "{JOC_COMPAT_DOLBY}")?;\n            }\n            sink = Some(Behind::start(\n                open_sink_for('),
     # caught by joc_configs::the_library_decodes_the_objects_under_either_compat
     ('round 8: WP1d the library says nothing of dolby on TrueHD objects',
      'crates/oadec-engine/src/api.rs',
