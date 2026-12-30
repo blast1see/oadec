@@ -1323,16 +1323,21 @@ fn r20_p8_the_beginning_of_a_programme_is_its_own() {
     // frames before them are damaged or sound
     let sound = renumbered(&scene[0], 1);
     for before in [&other, &sound] {
-        let mut frames = vec![before.clone()];
-        for _ in 0..40 {
-            frames.extend([shortest.clone(), before.clone()]);
+        // though the first damaged frame alone may have room
+        for first in [8, 96] {
+            let mut frames = vec![before.clone(), short(&scene[0], 0, first), before.clone()];
+            for _ in 0..39 {
+                frames.extend([shortest.clone(), before.clone()]);
+            }
+            for frame in &scene[..3] {
+                frames.extend([frame.clone(), sound.clone()]);
+            }
+            let r = run(&frames, None);
+            let room = 16 * (first as u64 + 39 * 8);
+            assert_eq!(with_the_lead(&r), (room + 3 * 1536, room));
+            assert_eq!(r.stats.leading_silence_dropped, 40 * 1536 - room);
+            assert_eq!(r.stats.other_program_frames, 41 + 3);
         }
-        for frame in &scene[..3] {
-            frames.extend([frame.clone(), sound.clone()]);
-        }
-        let r = run(&frames, None);
-        assert_eq!(with_the_lead(&r), (40 * 128 + 3 * 1536, 40 * 128));
-        assert_eq!(r.stats.leading_silence_dropped, 40 * 1408);
     }
     // a frame whose checksum is right ends it, though it does not decode
     for first in [undecodable(&scene[0]), scene[0].clone()] {
