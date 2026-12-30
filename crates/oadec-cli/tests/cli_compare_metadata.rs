@@ -250,7 +250,8 @@ fn r21_p6_a_track_is_compared_as_its_stream() {
         let report = dir.compare(a, b, &[track, "2"]);
         assert_eq!(report["exit_code"], 7);
         let side = if a == &film { "a" } else { "b" };
-        assert_ne!(report[side]["faults"], json!([]), "{report}");
+        let faults = report[side]["faults"].to_string();
+        assert!(faults.contains("cut in the Matroska file"), "{report}");
     }
 }
 

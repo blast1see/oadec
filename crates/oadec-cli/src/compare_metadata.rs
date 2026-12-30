@@ -1717,6 +1717,8 @@ mod tests {
         sums: [f64; 3],
         largest: [f64; 3],
         any: i64,
+        /// The three differences at every sample.
+        apart: Vec<[f64; 3]>,
     }
 
     impl Counted {
@@ -1738,6 +1740,7 @@ mod tests {
                 any |= apart[k] > limit;
             }
             self.any += i64::from(any);
+            self.apart.push(apart);
         }
     }
 
@@ -1776,6 +1779,8 @@ mod tests {
                     (of.largest - counted.largest[k]).abs() < 1e-9,
                     "seed {seed}, field {k}"
                 );
+                let there = counted.apart[of.at as usize][k];
+                assert!((there - of.largest).abs() < 1e-9, "seed {seed}, field {k}");
                 // the mean is that of the line and not of its samples
                 let off = (of.sum - counted.sums[k]).abs() / END as f64;
                 assert!(
@@ -1847,6 +1852,18 @@ mod tests {
             [2050, 2100, 2150].map(|t| track.value(t)[0]),
             [0.0, 0.5, 1.0]
         );
+        // what an event does not give stays as it was, its ramp among it
+        let off = Update {
+            active: Some(false),
+            ..at(1.0, 100)
+        };
+        track.take(&off, 3000);
+        let place = Update {
+            pos: Some([0.0; 3]),
+            ..Update::default()
+        };
+        track.take(&place, 4000);
+        assert_eq!((track.value(4050)[0], track.active), (0.5, false));
     }
 
     #[test]
@@ -1957,5 +1974,11 @@ mod tests {
         let map = as_map(&ids, &ids[..2], &missing, &[Some(0), Some(1), None]);
         let entries: Vec<_> = map.split(',').map(|e| map_entry(e).unwrap()).collect();
         assert_eq!(partners(&ids, &ids[..2], &entries).unwrap(), missing);
+        // two exchanged by --map already, and two more that are to be
+        let ids = [10, 11, 12, 13];
+        let present = [Some(1), Some(0), Some(2), Some(3)];
+        let found = [Some(1), Some(0), Some(3), Some(2)];
+        let map = as_map(&ids, &ids, &found, &present);
+        assert_eq!(map, "10=11,11=10,12=13,13=12");
     }
 }
