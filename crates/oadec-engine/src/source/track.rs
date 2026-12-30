@@ -558,6 +558,9 @@ impl<R> TrackBytes<R> {
             seen.last.push(&bytes[known..]);
             seen.at = self.at;
         }
+        if ended && self.at == seen.at {
+            seen.stamps.finish();
+        }
         if let Some(Error::Damaged {
             offset,
             fault,

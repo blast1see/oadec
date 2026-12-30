@@ -74,6 +74,11 @@ fn on_time(stream: &[u8], laced: usize) -> Vec<Timed<'_>> {
 
 /// A file of `blocks`, a cluster to each, as track 2 with `extra` in its entry.
 fn timed(blocks: &[Timed<'_>], codec: &str, extra: &[u8]) -> Vec<u8> {
+    scaled(1_000_000, blocks, codec, extra)
+}
+
+/// [`timed`], with timestamps in steps of `scale` nanoseconds.
+fn scaled(scale: u64, blocks: &[Timed<'_>], codec: &str, extra: &[u8]) -> Vec<u8> {
     let clusters: Vec<Vec<u8>> = blocks
         .iter()
         .map(|(at, frames)| {
@@ -88,15 +93,26 @@ fn timed(blocks: &[Timed<'_>], codec: &str, extra: &[u8]) -> Vec<u8> {
             mkv::cluster(cluster as u64, &[block])
         })
         .collect();
-    mkv::file(&[mkv::track(2, AUDIO, codec, extra)], &clusters)
+    segment(scale, codec, extra, &clusters)
+}
+
+fn segment(scale: u64, codec: &str, extra: &[u8], clusters: &[Vec<u8>]) -> Vec<u8> {
+    let track = mkv::track(2, AUDIO, codec, extra);
+    let body = [mkv::info(scale), el(mkv::TRACKS, &track), clusters.concat()];
+    [mkv::ebml(), el(mkv::SEGMENT, &body.concat())].concat()
 }
 
 /// The `timestamps` of a report on `file`, and the lines said of them: the
 /// same by any size of read, through a pipe, and from two readers of which
 /// now the one is ahead and now the other.
 fn stamped(file: &[u8]) -> (Value, Vec<String>) {
+    of_file(file, false)
+}
+
+/// [`stamped`], of a file that is damaged or cut where it is `faulty`.
+fn of_file(file: &[u8], faulty: bool) -> (Value, Vec<String>) {
     let told = |track: &MkvTrack| {
-        assert!(!track.is_faulty());
+        assert_eq!(track.is_faulty(), faulty);
         let of = track.to_json()["container"]["timestamps"].clone();
         (of, track.said())
     };
@@ -297,21 +313,26 @@ fn one_tick_is_rounding() {
     }
 }
 
-/// Timestamps of a clock that is 2 % off: no step from one to the next, and
-/// 10 ms in half a second.
+/// Timestamps of a clock that is off: no step from one to the next, and 15 ms
+/// in half a second at 3 %. Up to 10 ms no line says it.
 #[test]
 fn a_clock_that_is_off_is_drift() {
     let stream = scene();
-    for (percent, runs) in [(102, "longer"), (98, "shorter")] {
+    for (percent, runs) in [(103, "longer"), (97, "shorter"), (102, "")] {
         let mut blocks = on_time(&stream, 6);
         blocks
             .iter_mut()
             .for_each(|(at, _)| *at = *at * percent / 100);
         let (of, said) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
         holds(&of, &[("gaps", 0), ("overlaps", 0)]);
-        let drift = of["drift_ns"].as_i64().unwrap() * (percent - 100).signum();
-        assert!((9 * MS..=10 * MS).contains(&drift), "{drift}");
-        assert_eq!((&of["drifts"], said.len()), (&true.into(), 1));
+        let drift = of["drift_ns"].as_i64().unwrap();
+        let all = 5 * MS * (percent - 100);
+        assert!((drift - all).abs() <= MS, "{drift}");
+        assert_eq!(of["drifts"], true);
+        assert_eq!(said.len(), usize::from(!runs.is_empty()), "{said:?}");
+        if runs.is_empty() {
+            continue;
+        }
         let line = format!(" {runs} than the sound over 0.500 s of it");
         assert!(said[0].ends_with(&line), "{said:?}");
     }
@@ -359,7 +380,7 @@ fn timestamps_of_no_unit_say_nothing_of_the_sound() {
     let stream = scene();
     let chunks: Vec<Timed<'_>> = stream[1..].chunks(1001).map(|of| (0, vec![of])).collect();
     let (of, said) = stamped(&timed(&chunks[..9], "A_TRUEHD", &[]));
-    let why = "no block with a timestamp begins where a unit of the sound does";
+    let why = "fewer than two blocks with a timestamp begin where a unit of the sound does";
     assert_eq!((&of["why_not"], said.len()), (&why.into(), 1));
 
     let frames = mkv::frames(&stream, true);
@@ -427,4 +448,284 @@ fn many_steps_are_counted_and_not_kept() {
     let all = of["gaps_ns"].as_i64().unwrap();
     assert!((5989 * MS..=5991 * MS).contains(&all), "{all}");
     assert_eq!((&of["drifts"], said.len()), (&false.into(), 1));
+}
+
+/// The first unit from the `from`th on that has a major sync.
+fn synced(frames: &[&[u8]], from: usize) -> usize {
+    let found = (from..frames.len()).find(|&k| frames[k][4..7] == [0xf8, 0x72, 0x6f]);
+    found.unwrap()
+}
+
+/// `blocks` with the one at `at` in blocks of its first `pieces` bytes and
+/// one of the rest, all at its time.
+fn split<'a>(blocks: &mut Vec<Timed<'a>>, at: usize, pieces: usize) {
+    let (ms, frames) = blocks.remove(at);
+    let (head, rest) = frames[0].split_at(pieces);
+    let bytes = head.chunks(1).chain([rest]).map(|of| (ms, vec![of]));
+    blocks.splice(at..at, bytes);
+}
+
+/// What `why_not` is there for: with it, there is no measurement at all.
+fn holds_nothing(of: &Value) {
+    let none = ["gaps", "gaps_ns", "overlaps", "overlaps_ns"];
+    holds(of, &none.map(|name| (name, 0)));
+    holds(of, &[("stray_timestamps", 0)]);
+    assert_eq!(of["steps"].as_array().unwrap().len(), 0, "{of:#}");
+    assert!(of["sound_ns"].is_null() && of["drift_ns"].is_null());
+    assert_eq!(of["drifts"], false);
+}
+
+/// Where too many blocks wait behind a gap, a stray timestamp, and one of
+/// which nothing said yet whether it is either, all that was found is taken
+/// back. Every block is still one that began with a unit or one that did not.
+#[test]
+fn blocks_that_wait_in_the_middle_take_back_what_was_measured() {
+    let stream = scene();
+    let frames = mkv::frames(&stream, true);
+    let at = synced(&frames, 20);
+    let mut blocks = on_time(&stream, 1);
+    blocks[5..].iter_mut().for_each(|(ms, _)| *ms += 20);
+    blocks[8].0 += 90;
+    blocks[at - 1].0 += 50;
+    split(&mut blocks, at, 40);
+    // the units are lost right before the one that comes in pieces
+    blocks.insert(at, (blocks[at].0, vec![&[0; 10]]));
+    let (of, said) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+    let why = "more blocks than can wait for a unit of the sound went by without one";
+    assert_eq!((&of["why_not"], said.len()), (&why.into(), 1));
+    holds_nothing(&of);
+    let told = of["blocks"].as_i64().unwrap() + of["unmatched_blocks"].as_i64().unwrap();
+    assert_eq!(told, blocks.len() as i64);
+}
+
+/// The blocks inside a unit that has begun do not wait for one: however many
+/// there are, the timestamps around it are held against the sound.
+#[test]
+fn a_unit_in_many_blocks_is_one_unit() {
+    let stream = scene();
+    for (stray, at) in [(0, 10), (2, 12)] {
+        let mut blocks = on_time(&stream, 1);
+        blocks[5..].iter_mut().for_each(|(ms, _)| *ms += 20);
+        if stray > 0 {
+            blocks[8].0 += 90;
+            blocks[11].0 += 50;
+        }
+        split(&mut blocks, at, 40);
+        let (of, _) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+        assert_eq!(of["why_not"], Value::Null);
+        holds(
+            &of,
+            &[
+                ("gaps", 1),
+                ("stray_timestamps", stray),
+                ("blocks", 600),
+                ("unmatched_blocks", 40),
+            ],
+        );
+        let long = of["gaps_ns"].as_i64().unwrap();
+        assert!((long - 20 * MS).abs() <= MS, "{long}");
+    }
+    // the first unit, which has to be found first
+    let mut blocks = on_time(&stream, 1);
+    let (_, first) = blocks.remove(0);
+    let len = first[0].len().div_ceil(36);
+    let pieces: Vec<Timed<'_>> = first[0].chunks(len).map(|of| (0, vec![of])).collect();
+    let more = pieces.len() as i64 - 1;
+    assert!(more > 32);
+    blocks.splice(0..0, pieces);
+    let (of, said) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+    assert_eq!((&of["why_not"], said.len()), (&Value::Null, 0));
+    holds(&of, &[("blocks", 600), ("unmatched_blocks", more)]);
+}
+
+/// Up to 32 blocks wait, the one of them that begins with the unit among
+/// them. Blocks of bytes that are certainly in no unit do not.
+#[test]
+fn thirty_two_blocks_can_wait() {
+    let stream = scene();
+    for (pieces, waits) in [(31, true), (32, false)] {
+        let mut blocks = on_time(&stream, 1);
+        split(&mut blocks, 0, pieces);
+        let (of, _) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+        assert_eq!(of["why_not"].is_null(), waits, "{pieces}");
+    }
+    let mut blocks = vec![(0, vec![&[0x55; 100][..]]); 1000];
+    blocks.extend(on_time(&stream, 1));
+    let (of, _) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+    assert_eq!(of["why_not"], Value::Null);
+    holds(&of, &[("blocks", 600), ("unmatched_blocks", 1000)]);
+}
+
+/// A unit the track is cut in is none, and its timestamp says nothing.
+#[test]
+fn a_unit_that_is_cut_is_no_unit() {
+    let stream = scene();
+    let mut blocks = on_time(&stream, 1);
+    blocks.truncate(6);
+    let last = blocks[5].1[0];
+    blocks[5] = (504, vec![&last[..last.len() - 4]]);
+    let (of, said) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+    holds(
+        &of,
+        &[
+            ("blocks", 5),
+            ("unmatched_blocks", 1),
+            ("gaps", 0),
+            ("sound_ns", 5 * 40 * 1_000_000_000 / 48_000),
+        ],
+    );
+    assert!(said.is_empty(), "{said:?}");
+}
+
+/// Rounding is known by the step of the timestamps, and drift that is more
+/// than a step from one block to the next cannot be told from gaps: sound for
+/// film speed in a file at that of PAL is a gap every third block.
+#[test]
+fn drift_of_more_than_a_step_a_block_is_gaps() {
+    let stream = fixture("authored-scene.ec3");
+    let blocks: Vec<Timed<'_>> = mkv::frames(&stream, false)
+        .into_iter()
+        .enumerate()
+        .map(|(k, frame)| ((k as i64 * 32 * 25 + 12) / 24, vec![frame]))
+        .collect();
+    let of_32_ms = uint(0x23_e383, 32_000_000);
+    let (of, _) = stamped(&timed(&blocks, "A_EAC3", &of_32_ms));
+    let long = (blocks.last().unwrap().0 - (blocks.len() as i64 - 1) * 32) * MS;
+    let (gaps, drift) = (&of["gaps_ns"], &of["drift_ns"]);
+    assert_eq!(gaps.as_i64().unwrap() + drift.as_i64().unwrap(), long);
+    holds(&of, &[("gaps", 21), ("overlaps", 0)]);
+}
+
+/// The step is that of the timestamps of the blocks, where the clusters of
+/// the file count in longer ones.
+#[test]
+fn a_track_that_counts_finer_than_the_clusters_has_its_own_step() {
+    let stream = scene();
+    let blocks: Vec<Vec<u8>> = on_time(&stream, 6)
+        .iter()
+        .enumerate()
+        .map(|(k, (ms, frames))| {
+            let late = if k < 10 { 500 } else { 1000 };
+            simple(2, (ms + late) as i16, Lacing::Ebml, frames)
+        })
+        .collect();
+    let finer = el(0x23_314f, &0.001f64.to_be_bytes());
+    let clusters = [mkv::cluster(0, &blocks)];
+    let (of, said) = stamped(&segment(1_000_000_000, "A_TRUEHD", &finer, &clusters));
+    holds(
+        &of,
+        &[
+            ("tick_ns", MS),
+            ("first_ns", 500 * MS),
+            ("gaps", 1),
+            ("gaps_ns", 500 * MS),
+            ("drift_ns", 0),
+        ],
+    );
+    assert_eq!(said.len(), 2, "{said:?}");
+}
+
+/// The first and the last timestamp are those of blocks with sound: not of
+/// one without a byte, at the end or ahead of damage, nor of one the file is
+/// cut at the start of.
+#[test]
+fn a_block_without_a_byte_is_neither_the_first_nor_the_last() {
+    let stream = scene();
+    let sound = on_time(&stream, 6);
+    let mut blocks = sound.clone();
+    blocks.push((999_000, vec![&[]]));
+    let last = sound.last().unwrap().0 * MS;
+    let (of, said) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+    holds(&of, &[("first_ns", 0), ("last_ns", last), ("blocks", 100)]);
+    assert!(said.is_empty(), "{said:?}");
+
+    let empty = mkv::cluster(0, &[simple(2, 999, Lacing::None, &[&[]])]);
+    // two frames, of which the first is longer than the block
+    let damaged = mkv::cluster(0, &[el(SIMPLE_BLOCK, &[0x82, 0, 0, 2, 1, 0xfe, 0])]);
+    let good: Vec<Vec<u8>> = sound
+        .iter()
+        .map(|(ms, frames)| mkv::cluster(*ms as u64, &[simple(2, 0, Lacing::Ebml, frames)]))
+        .collect();
+    let clusters = [vec![empty, damaged], good].concat();
+    let (of, said) = of_file(&segment(1_000_000, "A_TRUEHD", &[], &clusters), true);
+    holds(&of, &[("first_ns", 0), ("last_ns", last), ("blocks", 100)]);
+    assert!(
+        !said.iter().any(|line| line.starts_with("timestamps")),
+        "{said:?}"
+    );
+
+    let blocks = [
+        sound[0].clone(),
+        sound[1].clone(),
+        (999, sound[2].1.clone()),
+    ];
+    let mut file = timed(&blocks, "A_TRUEHD", &[]);
+    let bytes: usize = sound[2].1.iter().map(|frame| frame.len()).sum();
+    file.truncate(file.len() - bytes);
+    let (of, _) = of_file(&file, true);
+    holds(&of, &[("last_ns", 5 * MS), ("blocks", 2)]);
+}
+
+/// One timestamp that is held against the sound says nothing of what the
+/// others do: with others there it is not measured, and by itself it has no
+/// drift.
+#[test]
+fn one_timestamp_measures_nothing() {
+    let stream = scene();
+    let frames = mkv::frames(&stream, true);
+    let mut blocks: Vec<Timed<'_>> = vec![(0, vec![frames[0]])];
+    let (of, said) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+    assert_eq!((&of["why_not"], said.len()), (&Value::Null, 0));
+    assert!(of["drift_ns"].is_null());
+    holds(&of, &[("blocks", 1), ("sound_ns", 833_333)]);
+
+    // each from the middle of a unit to the middle of the next
+    let rest = &stream[frames[0].len()..];
+    let mut from = frames[1].len() / 2;
+    blocks[0].1.push(&rest[..from]);
+    for (k, pair) in frames[1..75].windows(2).enumerate() {
+        let len = pair[0].len() - pair[0].len() / 2 + pair[1].len() / 2;
+        blocks.push((5000 * (k as i64 + 1), vec![&rest[from..from + len]]));
+        from += len;
+    }
+    let (of, said) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+    let why = "fewer than two blocks with a timestamp begin where a unit of the sound does";
+    assert_eq!((&of["why_not"], said.len()), (&why.into(), 1));
+    holds_nothing(&of);
+    holds(&of, &[("blocks", 1), ("unmatched_blocks", 73)]);
+}
+
+/// A line for each: where it begins, the gaps, the overlaps, and the drift.
+/// Drift is told in a line above 10 ms and in the report at any length, and
+/// what is shorter than a millisecond is not told as none.
+#[test]
+fn each_thing_there_is_to_say_has_a_line() {
+    let stream = scene();
+    let mut blocks = on_time(&stream, 6);
+    for (k, (ms, _)) in blocks.iter_mut().enumerate() {
+        *ms += 40 + *ms * 3 / 100;
+        *ms += if k < 30 { 0 } else { 20 };
+        *ms -= if k < 60 { 0 } else { 5 };
+    }
+    let (of, said) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+    holds(&of, &[("gaps", 1), ("overlaps", 1)]);
+    let begins = [
+        "the sound begins at 0.040 s",
+        "1 gap",
+        "1 overlap",
+        "they run",
+    ];
+    assert_eq!(said.len(), 4, "{said:?}");
+    for (line, begin) in said.iter().zip(begins) {
+        assert!(line.starts_with(&format!("timestamps: {begin}")), "{line}");
+    }
+
+    let mut blocks = on_time(&stream, 6);
+    for (k, (at, _)) in blocks.iter_mut().enumerate() {
+        *at = *at * 1000 - 100 + if k < 30 { 0 } else { 100 };
+    }
+    let (_, said) = stamped(&scaled(1000, &blocks, "A_TRUEHD", &[]));
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].ends_with(" begins at -0.0001 s of the file"));
+    assert!(said[1].contains("1 gap in the sound, 0.0001 s in all"));
 }

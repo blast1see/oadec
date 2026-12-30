@@ -33,14 +33,14 @@ impl Draws {
     }
 }
 
-/// `stream` in reads of random sizes, with a block at each of `places`.
-fn followed(stream: &[u8], places: &[u64], draws: &mut Draws) -> Timestamps {
+/// `stream` to its end in reads of up to `most` bytes, with a block at each of
+/// `places`.
+fn followed(stream: &[u8], places: &[u64], most: usize, draws: &mut Draws) -> Stamps {
     let mut stamps = Stamps::of_truehd();
     let mut at = 0;
     let ends = places.iter().map(|&k| k as usize).chain([stream.len()]);
     for (k, end) in ends.enumerate() {
         while at < end {
-            let most = [3, 90, 5000][draws.below(3)];
             let n = (1 + draws.below(most)).min(end - at);
             stamps.read(&stream[at..at + n]);
             at += n;
@@ -49,64 +49,106 @@ fn followed(stream: &[u8], places: &[u64], draws: &mut Draws) -> Timestamps {
             stamps.mark(mark(places[k]));
         }
     }
-    stamps.found()
+    stamps.finish();
+    stamps
 }
 
-/// Every unit the decoder takes from `stream` is met where it begins, and no
-/// other: a stamp at each is matched, and the sound is that of so many units.
-/// How often it was lost, and how often a major sync was none.
-fn agrees(stream: &[u8], samples: u64, rate: u64, draws: &mut Draws, what: &str) -> [u64; 2] {
+/// Every unit the decoder takes from `stream`, to its end, is met where it
+/// begins, and no other: a stamp at each is matched, and the sound is that of
+/// so many units. How many, how often the stream was lost, and what is left
+/// at its end.
+fn agrees(stream: &[u8], samples: u64, rate: u64, draws: &mut Draws, what: &str) -> [u64; 3] {
     let mut extractor = Extractor::new();
     extractor.push(stream);
     let mut places = Vec::new();
     while let Some(unit) = extractor.next_unit().unwrap() {
         places.push(unit.offset);
     }
-    let found = followed(stream, &places, draws);
+    let left = extractor
+        .finish_with(|unit| places.push(unit.offset))
+        .unwrap();
     let units = places.len() as u64;
-    assert_eq!((found.blocks, found.unmatched), (units, 0), "{what}");
-    let ns = units * samples * 1_000_000_000 / rate;
-    assert_eq!(found.sound_ns, ns as i64, "{what}");
-    let stats = &extractor.stats;
-    [
-        stats.resyncs,
-        stats.major_sync_crc_failures + stats.foreign_syncs,
-    ]
+    let ns = (units * samples * 1_000_000_000 / rate) as i64;
+    for most in [1, 90, 5000, usize::MAX] {
+        let line = followed(stream, &places, most, draws).line;
+        let found = (line.found.blocks, line.found.unmatched_blocks);
+        assert_eq!(found, (units, 0), "{what}, up to {most}");
+        assert_eq!(line.sound.ns(), ns, "{what}, up to {most}");
+        // where no block ends a read
+        let line = followed(stream, &[], most, draws).line;
+        assert_eq!(line.sound.ns(), ns, "{what}, up to {most}");
+    }
+    [units, extractor.stats.resyncs, left]
 }
 
+/// The first units of a stream, up to one with a major sync behind `len` bytes.
+fn first_of(name: &str, len: usize) -> Vec<u8> {
+    let mut stream = fixture(name);
+    let mut extractor = Extractor::new();
+    extractor.push(&stream);
+    while let Some(unit) = extractor.next_unit().unwrap() {
+        if unit.has_major_sync && unit.offset as usize >= len {
+            stream.truncate(unit.offset as usize);
+            break;
+        }
+    }
+    stream
+}
+
+const FIXTURES: [(&str, u64, u64); 4] = [
+    ("truehd-20-44k.thd", 40, 44_100),
+    ("truehd-51-88k.thd", 80, 88_200),
+    ("mlp-51-96k.mlp", 80, 96_000),
+    ("truehd-20-192k.thd", 160, 192_000),
+];
+
+/// Sets the length of the unit `au` to `words`, and its parity right again.
+fn relength(au: &mut [u8], words: u16) {
+    let old = [au[0], au[1]];
+    au[0] = au[0] & 0xf0 | (words >> 8) as u8;
+    au[1] = words as u8;
+    let off = old[0] ^ old[1] ^ au[0] ^ au[1];
+    // the timing word takes what the length changed
+    au[2] ^= off;
+}
+
+/// 5 000 streams, damaged, cut, and mixed with what is none of theirs.
 #[test]
 fn the_units_followed_are_the_units_of_the_decoder() {
     let mut draws = Draws(0x9e37_79b9_7f4a_7c15);
-    let (mut lost, mut hurt) = (0, 0);
-    for (name, samples, rate) in [
-        ("truehd-20-44k.thd", 40, 44_100),
-        ("truehd-51-88k.thd", 80, 88_200),
-        ("mlp-51-96k.mlp", 80, 96_000),
-        ("truehd-20-192k.thd", 160, 192_000),
-    ] {
-        let whole = fixture(name);
-        for round in 0..60 {
-            let mut stream = whole.repeat(2);
-            for _ in 0..round.min(12) {
-                // the end is left whole: what a cut last unit is, only the
-                // end of the stream tells
-                let at = draws.below(whole.len());
-                match draws.below(3) {
-                    0 => stream[at] ^= 1 << draws.below(8),
-                    1 => drop(stream.drain(at..at + 1 + draws.below(300))),
-                    _ => {
-                        let sync = &whole[4..8];
-                        stream.splice(at..at, sync.iter().copied());
-                    }
+    let [mut lost, mut cut] = [0; 2];
+    let streams = FIXTURES.map(|(name, samples, rate)| (first_of(name, 1500), samples, rate));
+    for round in 0..5000 {
+        let (whole, samples, rate) = &streams[round % 4];
+        let other = &streams[if round % 4 == 2 { 0 } else { 2 }].0;
+        // the first units say what stream it is
+        let mut stream = whole.repeat(3);
+        for _ in 0..draws.below(6) {
+            let at = whole.len() + draws.below(stream.len() - whole.len());
+            match draws.below(6) {
+                0 => stream[at] ^= 1 << draws.below(8),
+                1 => drop(stream.drain(at..(at + 1 + draws.below(300)).min(stream.len()))),
+                2 => drop(stream.splice(at..at, whole[4..8].iter().copied())),
+                3 => drop(stream.splice(at..at, other.iter().copied())),
+                4 => drop(stream.splice(at..at, vec![0x55; draws.below(200)])),
+                _ if at + 4 < stream.len() => {
+                    relength(&mut stream[at..], draws.below(4096) as u16);
                 }
+                _ => {}
             }
-            let what = format!("{name} {round}");
-            let [of_these, wrong] = agrees(&stream, samples, rate, &mut draws, &what);
-            lost += of_these;
-            hurt += wrong;
+            if stream.len() <= whole.len() {
+                break;
+            }
         }
+        if draws.below(2) == 0 {
+            stream.truncate(stream.len() - draws.below(400).min(stream.len() - 1));
+        }
+        let what = format!("stream {round}");
+        let [_, resyncs, left] = agrees(&stream, *samples, *rate, &mut draws, &what);
+        lost += resyncs;
+        cut += u64::from(left > 0);
     }
-    assert!(lost > 200 && hurt > 20, "{lost} {hurt}");
+    assert!(lost > 2000 && cut > 1000, "{lost} {cut}");
 }
 
 /// The unit two bytes behind the end of another is found, and a stream of the
@@ -119,9 +161,80 @@ fn a_unit_is_found_right_behind_bytes_that_are_none() {
     for between in [&[0, 0][..], &[&[0, 0], &other[..]].concat()] {
         let stream = [&whole, between, &whole].concat();
         let what = format!("{} bytes", between.len());
-        let [lost, _] = agrees(&stream, 40, 44_100, &mut draws, &what);
+        let [_, lost, _] = agrees(&stream, 40, 44_100, &mut draws, &what);
         assert!(lost > 0, "{what}");
     }
+}
+
+/// What only the end of the stream tells: a length that is wrong and asks for
+/// more than there is, a unit that is cut, and one so short that a major sync
+/// is not looked at before it is all there is.
+#[test]
+fn the_end_of_the_stream_is_read_as_the_decoder_reads_it() {
+    let mut draws = Draws(2);
+    let whole = fixture("truehd-51-88k.thd");
+    let mut extractor = Extractor::new();
+    extractor.push(&whole);
+    let units: Vec<Vec<u8>> = std::iter::from_fn(|| extractor.next_unit().unwrap())
+        .map(|unit| unit.bytes)
+        .take(6)
+        .collect();
+    let mut agrees = |stream: &[u8], what| agrees(stream, 80, 88_200, &mut draws, what);
+
+    let mut long = units[1].clone();
+    relength(&mut long, 4095);
+    let stream = [&units[0][..], &long, &units[..3].concat()].concat();
+    assert_eq!(agrees(&stream, "a wrong length"), [4, 1, 0]);
+
+    let mut stream = units.concat();
+    stream.truncate(stream.len() - 4);
+    let left = units[5].len() as u64 - 4;
+    assert_eq!(agrees(&stream, "a cut unit"), [5, 0, left]);
+
+    // no segment is in the unit, which is nothing to the framing
+    let sync = MajorSync::parse(&units[0][4..]).unwrap();
+    let head = 4 + sync.len_bytes + 2 * usize::from(sync.substreams);
+    let mut short = units[0][..head].to_vec();
+    for at in (4 + sync.len_bytes..head).step_by(2) {
+        short[at] &= 0x7f;
+    }
+    relength(&mut short, (head / 2) as u16);
+    let odd = short[..4].iter().chain(&short[4 + sync.len_bytes..]);
+    let odd = odd.fold(0, |all, byte| all ^ byte);
+    short[3] ^= (odd >> 4 ^ odd ^ 0xf) & 0xf;
+    assert!(short.len() < 68);
+    let stream = [&[0x55; 10][..], &short].concat();
+    assert_eq!(agrees(&stream, "a short unit"), [1, 0, 0]);
+}
+
+/// A major sync of a rate there is none of begins a unit like any other: how
+/// long that sounds is not known, and it adds nothing.
+#[test]
+fn a_unit_of_a_reserved_rate_is_a_unit() {
+    let whole = first_of("truehd-51-88k.thd", 1);
+    let mut reserved = whole.clone();
+    reserved[8] = reserved[8] & 0x0f | 0x60;
+    let sync = MajorSync::parse(&whole[4..]).unwrap();
+    // the checksum of the longest major sync there is
+    let end = 4 + sync.len_bytes - 2;
+    let crc = oadec_bits::CRC16_MAJOR_SYNC.update_bytes(0, &reserved[4..end]);
+    reserved[end..end + 2].copy_from_slice(&crc.to_be_bytes());
+    let found = MajorSync::parse(&reserved[4..]).unwrap();
+    assert!(found.crc_ok && found.sampling_frequency().is_none());
+
+    let stream = [&whole[..], &reserved, &whole].concat();
+    let mut extractor = Extractor::new();
+    extractor.push(&stream);
+    let mut places = Vec::new();
+    while let Some(unit) = extractor.next_unit().unwrap() {
+        places.push(unit.offset);
+    }
+    let found = followed(&stream, &places, 100, &mut Draws(3)).found();
+    let units = places.len() as u64;
+    assert_eq!((found.blocks, found.unmatched_blocks), (units, 0));
+    assert_eq!(units % 3, 0);
+    let ns = units / 3 * 2 * 80 * 1_000_000_000 / 88_200;
+    assert_eq!(found.sound_ns, Some(ns as i64));
 }
 
 /// Of two blocks at one place the first has no byte, and so no sound: the
@@ -139,9 +252,12 @@ fn a_block_without_a_byte_gives_way_to_the_next() {
         stamps.read(&[7][..bytes]);
     }
     let found = stamps.found();
-    assert_eq!((found.blocks, found.unmatched), (3, 0));
-    assert_eq!((found.gaps, found.overlaps, found.stray), (0, 0, 0));
-    assert_eq!(found.sound_ns, 3 * ms as i64);
+    assert_eq!((found.blocks, found.unmatched_blocks), (3, 0));
+    assert_eq!(
+        (found.gaps, found.overlaps, found.stray_timestamps),
+        (0, 0, 0)
+    );
+    assert_eq!(found.sound_ns, Some(3 * ms as i64));
 }
 
 /// The time of the samples is worked out from all of them, and does not add
@@ -161,6 +277,10 @@ fn the_length_of_the_sound_is_rounded_once() {
     sound.add(40, 44_100);
     sound.add(40, 48_000);
     assert_eq!(sound.ns(), 907_029 + 833_333);
+    // a rate no sound has, which a file can state
+    let mut sound = Sound::default();
+    sound.add(30_000_000_000, 40_000_000_000);
+    assert_eq!(sound.ns(), 750_000_000);
 }
 
 /// Between two steps there is a tick of rounding, and so many of them are no
@@ -179,7 +299,7 @@ fn every_stretch_between_two_steps_may_be_off_by_a_tick() {
             gaps,
             overlaps,
             drift_ns: Some(ns),
-            ..Timestamps::default()
+            ..Timestamps::of("units")
         };
         assert_eq!(found.drifts(), drifts, "{gaps} {overlaps} {ns}");
     }

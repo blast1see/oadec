@@ -452,11 +452,14 @@ fn a_block_is_told_of_as_it_begins() {
         simple(2, 3, Lacing::Xiph, &[b"one", b"and two"]),
         simple(2, 5, Lacing::None, &[b""]),
         simple(2, -4, Lacing::None, &[b"three"]),
+        simple(2, 8, Lacing::None, &[b""]),
     ];
-    // a tick of the track is two and a half of the file, or less than one
+    // a tick of the track is two and a half of the file, or less than one, and
+    // no less than what it is
     for (scale, tick_ns, third) in [
         (2.5f64, 2_500_000, 30_000_000),
-        (0.5, 1_000_000, 38_000_000),
+        (0.5, 500_000, 38_000_000),
+        (0.000_000_25, 1, 39_999_999),
     ] {
         let of_track = el(0x23_314f, &scale.to_be_bytes());
         let file = file(
@@ -473,8 +476,9 @@ fn a_block_is_told_of_as_it_begins() {
             if n == 0 {
                 break;
             }
-            // none is told of behind what was read
-            assert!(stamps.last().unwrap().track_offset < (bytes.len() + n) as u64);
+            // none is told of behind what was read: at its end is one without
+            // a byte
+            assert!(stamps.last().unwrap().track_offset <= (bytes.len() + n) as u64);
             bytes.extend_from_slice(&few[..n]);
         }
         assert_eq!(bytes, b"oneand twothree");
@@ -482,7 +486,7 @@ fn a_block_is_told_of_as_it_begins() {
             .iter()
             .map(|of| (of.track_offset, of.frames))
             .collect();
-        assert_eq!(told, [(0, 2), (10, 1), (10, 1)]);
+        assert_eq!(told, [(0, 2), (10, 1), (10, 1), (15, 1)]);
         assert!(stamps.iter().all(|of| of.tick_ns == tick_ns));
         assert_eq!(stamps[2].timestamp_ns, Some(third));
         for (of, block) in stamps.iter().zip(&blocks[1..]) {

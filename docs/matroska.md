@@ -128,44 +128,73 @@ time with the picture: the picture itself is not looked at.
 
 - **Where it begins**: the first timestamp of the track, with the
   `CodecDelay` taken off. A decode begins there, and not at the start of the
-  film.
+  film. A block without a byte has no sound, and its timestamp does not count.
 - **A gap or an overlap**: the timestamps leave more time from one block to the
   next than there is sound in between, or less. A block that was taken out
   leaves a gap of its length. One timestamp that is out of line, with the next
   one in line again, is counted as stray and is neither.
 - **Drift**: what the timestamps run away from the sound little by little, the
-  gaps and overlaps taken off, as they do where the sound was made for another
-  speed of the film.
+  gaps and overlaps taken off, as they do where a clock was a little off.
 
-They are written in steps, of a millisecond in nearly every file. What one
-timestamp and the next part from the sound by no more than that is rounding,
-and a gap or an overlap is known as exactly as that. A drift counts as one
-where it is more than a step for each stretch between two of them.
+They are written in steps (`tick_ns`): `TimestampScale` times the
+`TrackTimestampScale` of the track, a millisecond in nearly every file. What
+one timestamp and the next part from the sound by no more than that is
+rounding, and a gap or an overlap is known as exactly as that. A drift counts
+as one where it is more than a step for each stretch between two of them.
 
-The sound of a TrueHD track is counted by its access units, found one after
-another by the rules of the decoder: units in damage that it passes over are
-not there. A unit that repeats another at a seamless branch is one, though a
-decode leaves it out. A timestamp is that of the unit that begins at the first
-byte of its block. The frames laced behind the first have none of their own,
-and are counted (`derived_frames`). The frames of an AC-3 or E-AC-3 track are
-not looked into: each lasts the `DefaultDuration` of the track, and where the
-file states none, only the beginning is known.
+That is as well what drift cannot be told by: where it comes to more than a
+step from one block to the next, it is counted as gaps or overlaps, in part or
+altogether. Sound made for film speed in a file at the speed of PAL drifts by
+4 %, so 1.3 ms in a block of 32 ms, and is reported as a gap every third block
+and the rest as drift. In a file whose steps are much finer than a millisecond
+a drift of a thousandth is gaps and nothing else. Many gaps of a few steps
+each, at an even distance, are one drift.
+
+The sound of a TrueHD track is counted by its access units, found by the same
+code that finds them for the decoder: units in damage that it passes over are
+not there, and neither is one the track is cut in. A unit that repeats another
+at a seamless branch is one, though a decode leaves it out. A timestamp is that
+of the unit that begins at the first byte of its block. The frames laced behind
+the first have none of their own, and are counted (`derived_frames`).
+
+The frames of an AC-3 or E-AC-3 track are not looked into: each lasts the
+`DefaultDuration` of the track, right or wrong, and where the file states none,
+only the beginning is known. All the frames a block says it laces are counted
+with its first byte, so a file cut in such a block has up to that much less
+sound than the report says.
 
 Where the timestamps cannot be held against the sound, `why_not` has the
-reason, and nothing is made up: no block has one, none begins with a unit, or
-more than 32 blocks in a row went by without one.
+reason, and nothing is made up: there are then no gaps, overlaps, stray
+timestamps, drift or length, not even of the part before, and only the blocks
+are counted. The reasons are that
+
+- no block has a timestamp. One more than 292 years from 0 does not count;
+- the file does not say how long a frame is, of a track whose frames are not
+  looked into;
+- fewer than two blocks begin with a unit, and others do not. One block alone
+  is held against its unit, and has no drift;
+- more than 32 blocks began before it could be told whether a unit begins at
+  the first of them. That takes some 70 bytes of a stream that was just begun
+  or lost, so blocks of a byte or two. The blocks inside a unit that has begun
+  do not wait, and neither do those in bytes that are passed over.
 
 None of this is a finding. It changes neither the output nor the exit code.
 With `--json` it is `timestamps` in `container`, with the first 256 gaps and
 overlaps and their places in the file, in the track and in the sound. As text
-there is a line on standard error for each of the three that there is
-something to say of, and none where the sound begins with the file and goes on
-as its timestamps say:
+there are up to four lines on standard error, for where the sound begins, the
+gaps, the overlaps, and the drift:
 
 ```text
 timestamps: the sound begins at 0.083 s of the file
 timestamps: 1 gap in the sound, 0.005 s in all; the first before 0.205 s of the file, at byte 98310
 ```
+
+There is none where the sound begins with the file and goes on as its
+timestamps say. A drift of up to 10 ms has no line either: it is in the report,
+and too short to matter to who only reads the lines. Where nothing was
+measured one line says why, `timestamps: not held against the sound, since`
+the reason, but for a file without timestamps, and for one that leaves the
+length of a frame out, which is no trouble with it.
 
 What is found does not depend on the number of threads or on how the file is
 read. A run that stops before the end of the track says it of what it read.
@@ -178,7 +207,7 @@ where the sound lies. `verify` and
 `metadata` say `clean` of the file too, and `info` of a `VerifyReport` has the
 `track` of the command. The findings of a decode (`Pcm`, `Objects`) are of the
 stream and of the file. The reports of a family (`api::emdf`, `api::oamd`,
-`api::verify`) are of the stream; `MkvTrack::note` adds to findings what is
+`api::verify`) are of the stream; `ContainerTrack::note` adds to findings what is
 wrong with the file, and is not called on those of a decode, which have it.
 
 ## What is read

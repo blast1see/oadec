@@ -114,8 +114,8 @@ impl Clock {
             track_scale: track.timestamp_scale,
             codec_delay_ns: track.codec_delay_ns,
             default_duration_ns: track.default_duration_ns,
-            // the cluster counts in the one, and its blocks in the other
-            tick_ns: scale.max((scale as f64 * track.timestamp_scale).round() as u64),
+            // what a block adds to its cluster makes up for how coarse that is
+            tick_ns: ((scale as f64 * track.timestamp_scale).ceil() as u64).max(1),
             blocks: 0,
             before: None,
             last: None,
