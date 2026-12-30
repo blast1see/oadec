@@ -56,7 +56,10 @@ Anything that makes the delivered output untrustworthy:
   other beds or another number of objects than the first payload of the
   stream did (of a TrueHD stream, the first since the major sync that
   declared the programme: a sound major sync that declares another one
-  starts the comparison again);
+  starts the comparison again). The first is the first that can say what the
+  programme is ([`oamd.md`](oamd.md)): a broken one before it of another number
+  of elements than the audio has channels is one such error, and the sound ones
+  after it are none;
   A payload that codes the reserved `object_size_idx` 3, or whose extended
   object element comes before its object element, is not one of these: it
   was refused (exit 7) up to 0.9.1 and is read since, the size marked and

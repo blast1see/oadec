@@ -33,7 +33,9 @@
 use std::io::{self, Read};
 
 use oadec_emdf::container::PAYLOAD_ID_OAMD;
-use oadec_spatial::program::{FIRST_OBJECT_ID, Program, bed_channel_id};
+use oadec_spatial::program::{
+    FIRST_OBJECT_ID, Program, ProgramError, bed_channel_id, names_programme,
+};
 use oadec_truehd::{
     AccessUnit, Decoder, Error as TrueHdError, decoder::ConfigChange, state::MAX_CHANNELS,
 };
@@ -700,15 +702,21 @@ impl<'a> Delivery<'a> {
                 .timeline
                 .payload_start(base, u64::from(p.offset), &p.oamd);
             let size_ok = damf::is_whole(&p.oamd);
-            if p.oamd.object_element().is_none() {
-                self.damaged(unit, 1, "incomplete OAMD payload")?;
-            } else if size_ok
-                && self
-                    .timeline
-                    .push(&p.oamd, base, u64::from(p.offset), |_| {})
-                    .is_err()
-            {
-                self.damaged(unit, 1, "OAMD does not match the active metadata programme")?;
+            // every payload an object decode counts as an error, once
+            let pushed = self
+                .timeline
+                .push(&p.oamd, base, u64::from(p.offset), |_| {});
+            if let Err(e) = pushed {
+                let reason = match e {
+                    ProgramError::NoObjectElement => "incomplete OAMD payload",
+                    ProgramError::BrokenFirst { .. } => {
+                        "damaged OAMD payload before the first of the programme"
+                    }
+                    ProgramError::ProgramChanged(_) => {
+                        "OAMD does not match the active metadata programme"
+                    }
+                };
+                self.damaged(unit, 1, reason)?;
             }
             refs.push(OamdRef {
                 unit,
@@ -945,10 +953,18 @@ impl TrueHdStream {
             }
         }
         // A parsed payload from a damaged extension can still be useful to
-        // the receiver, but cannot establish a new column assignment.
-        for p in payloads.iter().filter(|p| {
-            extra_errors == 0 && damf::is_whole(&p.oamd) && p.oamd.object_element().is_some()
-        }) {
+        // the receiver, but cannot establish a new column assignment. The
+        // first can where the timeline takes the programme of it; behind it,
+        // one that is whole.
+        for p in payloads.iter().filter(|_| extra_errors == 0) {
+            let establishes = if self.saw_metadata {
+                damf::is_whole(&p.oamd) && p.oamd.object_element().is_some()
+            } else {
+                names_programme(&p.oamd, active.elements())
+            };
+            if !establishes {
+                continue;
+            }
             let current = Program::from_oamd(&p.oamd);
             if damf::same_columns(active, &current, false).is_err() {
                 return if self.saw_metadata && out.config.is_some() {

@@ -1123,36 +1123,39 @@ fn pushed_in_pieces_a_stream_ends_where_the_sampling_frequency_changes() {
 #[test]
 fn incorrectly_sized_oamd_is_delivered_with_its_validity_flag() {
     let bytes = carrier::fixture(FIXTURE_512);
-    let (ObjectEnd::Complete(clean), _) = read(&bytes, &[873]) else {
-        panic!("fixture did not complete");
-    };
     let joc = carrier::joc_payloads(&bytes);
-    let mut spec = payload_spec(1);
-    let actual_size = spec.write().unwrap().len();
-    spec.elements[0].size = ElementSize::Bytes(16);
-    let mut partial = spec.write().unwrap();
-    partial.truncate(actual_size);
-    let bytes = carrier::with_containers(&bytes, |group| {
-        (group == 2).then(|| {
-            carrier::emdf_container(&[
-                (PAYLOAD_ID_OAMD, &partial),
+    let header = oadec_emdf::joc::JocHeader::parse(joc[0].as_ref().unwrap()).unwrap();
+    let whole = payload(header.num_objects);
+    // the size is no error; another programme is one, whatever the size, as in
+    // an object decode
+    for (objects, errors) in [(header.num_objects, 0), (1, 1)] {
+        let mut spec = payload_spec(objects);
+        let actual_size = spec.write().unwrap().len();
+        spec.elements[0].size = ElementSize::Bytes(16);
+        let mut partial = spec.write().unwrap();
+        partial.truncate(actual_size);
+        let bytes = carrier::with_containers(&bytes, |group| {
+            Some(carrier::emdf_container(&[
+                (PAYLOAD_ID_OAMD, if group == 2 { &partial } else { &whole }),
                 (PAYLOAD_ID_JOC, joc[group].as_ref().unwrap()),
-            ])
+            ]))
         })
-    })
-    .unwrap();
-    let (end, out) = read(&bytes, &[873]);
-    let ObjectEnd::Complete(stats) = end else {
-        panic!("{end:?}")
-    };
-    assert_eq!(stats.errors, clean.errors);
-    assert!(
-        !out.events
-            .iter()
-            .any(|e| e.contains("incomplete OAMD payload"))
-    );
-    assert!(out.events.iter().any(|e| e.contains("size_ok: false")));
-    assert!(out.payloads.iter().any(|p| p.0 > 2));
+        .unwrap();
+        let (end, out) = read(&bytes, &[873]);
+        let ObjectEnd::Complete(stats) = end else {
+            panic!("{end:?}")
+        };
+        assert_eq!(stats.errors, errors);
+        let decoded = render::written(&format!("size-{objects}"), &bytes, &Default::default());
+        assert_eq!(decoded.1, errors);
+        assert!(
+            !out.events
+                .iter()
+                .any(|e| e.contains("incomplete OAMD payload"))
+        );
+        assert!(out.events.iter().any(|e| e.contains("size_ok: false")));
+        assert!(out.payloads.iter().any(|p| p.0 > 2));
+    }
 }
 
 #[test]

@@ -22,7 +22,6 @@ use oadec_engine::object_stream::{
     ObjectFinding, ObjectSink, ObjectStreamOptions, SinkResult, Timeline, decode_object_reader,
 };
 use oadec_render::{Element, ElementSpec, RenderError, Renderer, Trims, layout};
-use oadec_spatial::Program;
 
 /// Where the events go: the state of the programme, the panner and the output.
 #[derive(Debug)]
@@ -86,7 +85,7 @@ impl<W: Write> Speakers<W> {
         let renderer = self.renderer.as_mut().expect("opened");
         // the first payload the timeline takes says what the programme is: one of
         // other columns than the PCM has would shut out all that are right
-        let described = Program::from_oamd(update.payload).elements();
+        let described = update.payload.object_count;
         if update.matched_columns < described.min(renderer.elements()) {
             eprintln!("unit {}: metadata of other columns, left out", update.unit);
             return Ok(());

@@ -717,13 +717,14 @@ impl Scan {
             return;
         };
         match &self.program_from_sync {
-            None => self.program_from_sync = Some(declared),
+            None => {}
             Some(program) if ms.crc_ok && *program != declared => {
-                self.program_from_sync = Some(declared);
                 self.payloads = oadec_spatial::PayloadCheck::default();
             }
-            Some(_) => {}
+            Some(_) => return,
         }
+        self.payloads.set_columns(declared.elements());
+        self.program_from_sync = Some(declared);
     }
 
     /// Whether the stream is of the FBB syntax, Meridian Lossless Packing as

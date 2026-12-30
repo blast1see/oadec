@@ -17,7 +17,7 @@ use oadec_spatial::program::{ISF_TYPES, names_programme};
 use oadec_spatial::staged::Closed;
 use oadec_spatial::{
     AdmError, AdmOptions, AdmWriter, DamfError, DamfOptions, DamfWriter, Event, Interpolation,
-    IsfPolicy, LossLedger, Program, Timeline, WarpMode, declared_trim, declared_warp,
+    IsfPolicy, LossLedger, PayloadCheck, Program, Timeline, WarpMode, declared_trim, declared_warp,
 };
 use oadec_truehd::channel::ExtraChannelMeaning;
 use oadec_truehd::{
@@ -447,13 +447,11 @@ const AHEAD_CHUNK: usize = 64 << 10;
 /// The first payloads of a TrueHD stream, read before the output opens.
 #[derive(Debug, Default)]
 struct Ahead {
-    /// The first payload that parses, whole or not, and can say what the
-    /// programme is ([`names_programme`]): the one the timeline takes the
-    /// programme of. Or one before it that moves an element: [`same_columns`]
-    /// judges each of them.
+    /// The first payload the timeline takes, whole or not: the one the
+    /// programme is that of ([`names_programme`]).
     first: Option<Oamd>,
-    /// The first whole one ([`is_whole`]), whose warp mode and trim
-    /// configurations the output declares ([`wants_whole`]).
+    /// The first whole one ([`is_whole`]) of those it takes, whose warp mode
+    /// and trim configurations the output declares ([`wants_whole`]).
     whole: Option<Oamd>,
     /// The access units the pass read.
     units: u64,
@@ -541,10 +539,11 @@ struct AheadPass {
     session: Option<Session>,
     clock: Option<(clock::Clock, bool)>,
     config: Option<StreamConfig>,
-    /// The programme of the first major sync, which the output is laid out
-    /// by; `None` where the first unit declares none, which the decode
-    /// refuses.
+    /// The programme of the first major sync that declares one, which the
+    /// output is laid out by; `None` up to it.
     sync: Option<Program>,
+    /// Judges the payloads as the timeline does.
+    payloads: PayloadCheck,
     /// The first payload moves an element of `sync` ([`same_columns`]).
     refused: bool,
     /// The channels of the presentation as the units read so far left them.
@@ -613,6 +612,7 @@ impl AheadPass {
                 .then(|| (clock::Clock::default(), opts.keep_duplicates)),
             config: None,
             sync: None,
+            payloads: PayloadCheck::default(),
             refused: false,
             channels: Channels::default(),
             ahead: Ahead::default(),
@@ -641,7 +641,7 @@ impl AheadPass {
             }
             Err(_) => None,
         };
-        if self.ahead.units == 1 {
+        if self.sync.is_none() {
             self.sync = au
                 .as_ref()
                 .and_then(|au| au.major_sync.as_ref())
@@ -683,19 +683,26 @@ impl AheadPass {
     /// Takes `oamd`, a payload of the stream, read past [`AHEAD_UNITS`]
     /// (`past`) or not: the first whole one, and the first one in the first
     /// second, judged against the major sync as it is taken. One the timeline
-    /// passes over ([`names_programme`]) is judged too, and is neither.
+    /// refuses is neither, and moves no element. Before a major sync nothing
+    /// says how many columns there are, and only a whole one is taken.
     fn met(&mut self, oamd: Oamd, past: bool) {
-        let sync = self.sync.as_ref();
-        let names = sync.is_none_or(|sync| names_programme(&oamd, sync.elements()));
-        if self.ahead.whole.is_none() && names && is_whole(&oamd) {
+        match &self.sync {
+            Some(sync) => self.payloads.set_columns(sync.elements()),
+            None if !is_whole(&oamd) => return,
+            None => {}
+        }
+        if self.payloads.take(&oamd).is_err() {
+            return;
+        }
+        if self.ahead.whole.is_none() && is_whole(&oamd) {
             self.ahead.whole = Some(oamd.clone());
         }
         if self.ahead.first.is_none() && !past {
-            self.refused =
-                sync.is_some_and(|s| same_columns(s, &Program::from_oamd(&oamd), false).is_err());
-            if self.refused || names {
-                self.ahead.first = Some(oamd);
-            }
+            self.refused = self
+                .sync
+                .as_ref()
+                .is_some_and(|s| same_columns(s, &Program::from_oamd(&oamd), false).is_err());
+            self.ahead.first = Some(oamd);
         }
     }
 
@@ -2985,6 +2992,7 @@ pub fn write(
                         // takes away what was written (below)
                         if timeline.program.is_none()
                             && let Some(ps) = &program_from_sync
+                            && names_programme(&oamd, ps.elements())
                         {
                             same_columns(ps, &Program::from_oamd(&oamd), opts.render.is_some())?;
                         }
@@ -5025,48 +5033,122 @@ mod tests {
     }
 
     /// Round 10 (G8c R1): a first payload that moves an element of the
-    /// programme of the major sync ends the pass ahead where it is read,
-    /// whole or not: the stream is refused there, and the first whole
+    /// programme of the major sync ends the pass ahead where it is read, whole
+    /// or of as many elements: the stream is refused there, and the first whole
     /// payload, wanted here, would name nothing. One that agrees and is not
-    /// whole leaves the pass looking for the first whole one.
+    /// whole leaves the pass looking for the first whole one. One that is not
+    /// whole and of another number of elements says nothing of the programme
+    /// (round 21, P8a), and moves none.
     #[test]
     fn a_first_payload_that_moves_an_element_ends_the_pass_ahead() {
         let stale = Oamd::parse(&ka10_payload(1, true)).unwrap();
-        assert!(!is_whole(&stale));
+        let whole = Oamd::parse(&ka10_payload(1, false)).unwrap();
+        assert!(!is_whole(&stale) && is_whole(&whole));
         let agrees = Program::from_oamd(&stale);
-        let moved = Program {
+        let more = Program {
             beds: vec![vec![BedChannel::LFE]],
             ..agrees.clone()
         };
+        let mut moved = more.clone();
+        moved.dynamic_objects -= 1;
+        assert_eq!(moved.elements(), agrees.elements());
         let warp = Options {
             warp: Some(Warp::Stream),
             ..sink_options(false)
         };
-        for (sync, refused) in [(agrees, false), (moved, true)] {
+        for (first, sync, taken, refused) in [
+            (&stale, &agrees, true, false),
+            (&stale, &moved, true, true),
+            (&stale, &more, false, false),
+            (&whole, &more, true, true),
+        ] {
             let mut pass = AheadPass::new(&warp, wants_whole(&warp));
-            pass.sync = Some(sync);
-            pass.met(stale.clone(), false);
-            assert!(pass.ahead.first.is_some() && pass.ahead.whole.is_none());
-            assert_eq!(pass.reads_on(), !refused, "refused: {refused}");
+            pass.sync = Some(sync.clone());
+            pass.met(first.clone(), false);
+            assert_eq!(pass.ahead.first.is_some(), taken, "{sync:?}");
+            assert_eq!(pass.reads_on(), !refused, "{sync:?}");
         }
     }
 
-    /// The pass ahead takes for the first payload the one the timeline does: a
-    /// broken one with an object more than the major sync is passed over, and
-    /// the pass goes on to the next.
+    /// The pass ahead takes for the first payload the one the timeline does,
+    /// and for the first whole one the first of that programme: what is
+    /// refused is neither, however whole it is.
     #[test]
-    fn r21_p8a_the_pass_ahead_reads_past_a_broken_first_payload() {
-        let mut broken = Oamd::parse(&ka10_payload(1, true)).unwrap();
-        let next = Oamd::parse(&ka10_payload(1, false)).unwrap();
-        let sync = Program::from_oamd(&next);
-        broken.program.dynamic_objects += 1;
-        let mut pass = AheadPass::new(&sink_options(false), false);
-        pass.sync = Some(sync);
-        pass.met(broken, false);
-        assert!(pass.ahead.first.is_none() && !pass.refused && pass.reads_on());
-        pass.met(next.clone(), false);
-        assert_eq!(pass.ahead.first, Some(next));
-        assert!(!pass.reads_on());
+    fn r21_p8a_the_pass_ahead_takes_the_payloads_the_timeline_does() {
+        let of = |stale: bool, more: usize, objects: bool| {
+            let mut oamd = Oamd::parse(&ka10_payload(1, stale)).unwrap();
+            oamd.program.dynamic_objects += more;
+            if !objects {
+                oamd.elements.remove(0);
+            }
+            oamd
+        };
+        let next = of(false, 0, true);
+        let warp = Options {
+            warp: Some(Warp::Stream),
+            ..sink_options(false)
+        };
+        let begun = || {
+            let mut pass = AheadPass::new(&warp, true);
+            pass.sync = Some(Program::from_oamd(&next));
+            pass
+        };
+        for broken in [of(true, 1, true), of(false, 1, false), of(false, 0, false)] {
+            let mut pass = begun();
+            pass.met(broken, false);
+            assert!(pass.ahead.first.is_none() && pass.ahead.whole.is_none());
+            assert!(!pass.refused && pass.reads_on());
+            pass.met(next.clone(), false);
+            assert_eq!(pass.ahead.first, Some(next.clone()));
+            assert_eq!(pass.ahead.whole, Some(next.clone()));
+            assert!(!pass.reads_on());
+        }
+        // the first of the programme is not whole, and the first whole one is
+        // of another: the one after it is looked for, past the first second too
+        for past in [false, true] {
+            let mut pass = begun();
+            pass.met(of(true, 0, true), false);
+            pass.met(of(false, 1, true), past);
+            assert!(pass.ahead.first.is_some() && pass.ahead.whole.is_none());
+            pass.met(next.clone(), past);
+            assert_eq!(pass.ahead.whole, Some(next.clone()));
+        }
+    }
+
+    /// A set can begin at a unit without a major sync, where the clock alone is
+    /// followed: the programme is that of the first that comes, and up to it a
+    /// payload is taken where it is whole.
+    #[test]
+    fn r21_p8a_the_pass_ahead_looks_for_the_first_major_sync() {
+        let units = units_in(fixture_bytes("authored-scene.mlp"));
+        let begins = |unit: &oadec_truehd::Unit| {
+            let parsed = AccessUnit::parse(&unit.bytes, None).ok();
+            parsed.and_then(|(au, _)| au.major_sync)
+        };
+        let later = (units.iter().skip(1))
+            .position(|unit| begins(unit).is_some())
+            .unwrap()
+            + 1;
+        let sync = begins(&units[later]).unwrap();
+        let options = Options {
+            metadata_only: true,
+            ..sink_options(false)
+        };
+        let mut pass = AheadPass::new(&options, true);
+        for unit in &units[1..later] {
+            assert!(pass.take(unit) && pass.sync.is_none());
+        }
+        let mut stale = Oamd::parse(&ka10_payload(1, true)).unwrap();
+        pass.met(stale.clone(), false);
+        assert!(pass.ahead.first.is_none());
+        pass.take(&units[later]);
+        assert_eq!(pass.sync, program_from_major_sync(&sync).ok());
+        // and with it, one of another count that is not whole is none
+        let mut pass = AheadPass::new(&options, true);
+        pass.sync = program_from_major_sync(&sync).ok();
+        stale.program.dynamic_objects = pass.sync.as_ref().unwrap().elements() + 1;
+        pass.met(stale, false);
+        assert!(pass.ahead.first.is_none());
     }
 
     /// The programme the pass ahead judges the first payload by is that of

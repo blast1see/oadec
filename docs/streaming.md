@@ -899,10 +899,11 @@ It does what any renderer has to do with the three events:
   state of an element is no event: taken as one, it would begin a ramp under
   way again. A payload whose `matched_columns` says that it is of other columns
   than the PCM stays off the timeline, which takes the programme of the first
-  it is given and refuses every other. The timeline of the configuration does
-  not take it from a first payload that is broken (`size_ok` is false, or it has
-  no object element) and describes another number of columns: it refuses that
-  one, and the next is the first. The trims and the bed distribution of a
+  it can and refuses every other. It takes none from a payload without an object
+  element, nor from a first one that is broken (`size_ok` is false) and
+  describes another number of columns: it refuses that one, and the next is the
+  first. The reader counts each payload the timeline of the configuration
+  refuses as damage. The trims and the bed distribution of a
   payload apply from its `first_sample`, and those of a refused one not at all.
 - `Pcm`: the block is rendered as it comes. Its metadata was there before it.
 
@@ -961,7 +962,9 @@ Not promised:
 - the samples to the last bit: a correction of the decoder changes them;
 - the types that come from other crates of the workspace: `Oamd` and what is
   in it, `BedChannel`, `Branch`, `BranchConditions`, `TimingShortfall`,
-  `OnCrcError`, `Timeline` and its events, and `JocCompat` with its rules.
+  `OnCrcError`, `Timeline` with its events, its errors (`ProgramError`) and what
+  its fields hold (`Program`, `WarpMode`, `LossLedger`, `TrimConfig`), and
+  `JocCompat` with its rules.
   Their fields and variants are not held open, so an addition to one of them
   can break a receiver that names them all.
 
