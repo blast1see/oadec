@@ -7546,7 +7546,7 @@ mod tests {
     #[test]
     fn every_rule_is_held_to_its_counter() {
         type Raise = fn(&mut Pass);
-        let table: [(RuleId, Raise); 62] = [
+        let table: [(RuleId, Raise); 63] = [
             (RuleId::FrameDecode, |p| p.decode_errors += 1),
             (RuleId::FrameCrc, |p| p.crc_failures += 1),
             (RuleId::FrameTailOverrun, |p| p.tail_overruns += 1),
@@ -7582,6 +7582,9 @@ mod tests {
             }),
             (RuleId::ProgramMissingFrame, |p| {
                 p.program.missing_substream_frames += 1
+            }),
+            (RuleId::ProgramSilenceLeftOut, |p| {
+                p.program.silence_left_out += 1
             }),
             (RuleId::EmdfMissingContainer, |p| {
                 p.emdf.containers = 1;
