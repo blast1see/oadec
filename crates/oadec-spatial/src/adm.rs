@@ -291,9 +291,9 @@ fn bed_mask_bit(ch: BedChannel) -> u16 {
 /// writes the `axml` chunk, which needs every event of an element before it
 /// can write the element's blocks.
 ///
-/// [`MemoryEvents`] keeps them in memory, as the writer always has. A store on
-/// disk (the event spool of round 5's streaming engine) implements the same
-/// trait and is handed to [`AdmWriter::create_with`]; the writer sorts and
+/// [`MemoryEvents`] keeps them in memory. A store on disk (the engine's
+/// `EventSpool`, which its ADM output uses) implements the same trait and is
+/// handed to [`AdmWriter::create_with`]; the writer sorts and
 /// reduces each element's events itself, so a store only has to give back,
 /// per element, what it was given in the order it was given, and the file is
 /// the same whichever store held them.
@@ -592,6 +592,14 @@ impl<E: Events> AdmWriter<E> {
                 self.bed_last.insert(event.id, s.clone());
             }
         }
+    }
+
+    /// The first error of the event store, which [`AdmWriter::push_event`] has
+    /// no result to give in: a caller that asks after an event can stop
+    /// there, and need not wait for [`AdmWriter::finish`] to fail with it.
+    #[must_use]
+    pub fn events_error(&self) -> Option<&io::Error> {
+        self.events_error.as_ref()
     }
 
     /// Closes the file and gives it its name. One that cannot have it is kept

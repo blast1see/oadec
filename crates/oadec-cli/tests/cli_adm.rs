@@ -407,3 +407,81 @@ fn real_interpolation_is_marked_and_refuses_the_dolby_origin_tag() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The events of an ADM file wait in a file beside it once there are many:
+/// the bytes are those of events kept in memory, part by part of a split
+/// output too, and the file is gone after. The build of the tests sends every
+/// event there for an output whose name holds `spool-at-once`.
+#[test]
+fn r21_p2_events_on_the_disk_write_the_same_adm_file() {
+    let dir = temp("spool");
+    let read = |name: &str| std::fs::read(fixture(name)).unwrap();
+    let scene = read("authored-scene.mlp");
+    let split = dir.join("split.thd");
+    std::fs::write(
+        &split,
+        [scene.clone(), read("truehd-20-44k.thd"), scene].concat(),
+    )
+    .unwrap();
+    for (input, parts, more) in [
+        (fixture("authored-scene.mlp"), 1, &[][..]),
+        (fixture("authored-scene.ec3"), 1, &["--all-events"][..]),
+        (split, 2, &["--on-layout-change", "split"][..]),
+    ] {
+        let mut wrote = Vec::new();
+        for name in ["memory", "spool-at-once"] {
+            let out = dir.join("out").join(name);
+            std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+            let mut args = vec!["decode", input.to_str().unwrap(), "--format", "adm"];
+            args.extend_from_slice(more);
+            args.extend_from_slice(&["-o", out.to_str().unwrap()]);
+            let ran = oadec(&args);
+            let files: Vec<Vec<u8>> = std::fs::read_dir(out.parent().unwrap())
+                .unwrap()
+                .map(|f| std::fs::read(f.unwrap().path()).unwrap())
+                .collect();
+            assert_eq!(files.len(), parts, "{name}: {}", stderr(&ran));
+            wrote.push((ran.status.code(), files));
+            std::fs::remove_dir_all(out.parent().unwrap()).unwrap();
+        }
+        assert!(wrote[0] == wrote[1], "{} differs", input.display());
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file for the events that cannot be made, written or read is a failed
+/// write: exit 2, what failed is named, and nothing is left.
+#[test]
+fn r21_p2_events_that_are_not_kept_exit_2_and_leave_nothing() {
+    let dir = temp("spool-refused");
+    for input in ["authored-scene.mlp", "authored-scene.ec3"] {
+        for (name, doing) in [
+            ("spool-not-made", "making a spool file in "),
+            ("spool-not-written", "writing the spool file "),
+            ("spool-not-read", "reading the spool file "),
+        ] {
+            let out = dir.join(name);
+            let ran = oadec(&[
+                "decode",
+                fixture(input).to_str().unwrap(),
+                "--format",
+                "adm",
+                "-o",
+                out.to_str().unwrap(),
+            ]);
+            let said = stderr(&ran);
+            assert_eq!(ran.status.code(), Some(2), "{input} {name}: {said}");
+            let file = dir.join(format!("{name}.wav"));
+            assert!(
+                said.contains(&format!("writing {}: {doing}", file.display())),
+                "{input}: {said}"
+            );
+            assert_eq!(
+                std::fs::read_dir(&dir).unwrap().count(),
+                0,
+                "{input} {name}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
