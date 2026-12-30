@@ -253,7 +253,7 @@ impl Source {
         if !open.metadata().is_ok_and(|of| of.is_file()) {
             let (reader, track) = arriving(open, &source.name, track)?;
             let read = Self::read_whole(&source.name, reader)
-                .with_context(|| format!("reading {}", source.name))?;
+                .map_err(|e| crate::pipeline::read_error(&source.name, e))?;
             return Ok(read.of_track(track));
         }
         let track = MkvTrack::of_file(open, &source.name, track)?;

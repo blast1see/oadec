@@ -75,6 +75,7 @@ class Audit:
         self.source_errors = None
         self.frames = 0
         self.events = 0
+        self.rounded_ends = 0
 
     def diff(self, kind, at, expected, found, count=1):
         self.counts[kind] += count
@@ -108,7 +109,8 @@ class Audit:
                           {kind: count}, {kind: found}, found - count)
         return dict(total=sum(self.counts.values()), counts=dict(self.counts),
                     differences=self.differences, frames=self.frames, events=self.events,
-                    source_errors=self.source_errors, observed_losses=dict(self.losses),
+                    source_errors=self.source_errors, rounded_ends=self.rounded_ends,
+                    observed_losses=dict(self.losses),
                     declared_losses=ledger)
 
 
@@ -130,7 +132,7 @@ class Audio:
         return self.size // (self.channels * 3)
 
 
-def caf(path):
+def caf(audit, path):
     # Apple CAF, Audio Description and Audio Data chunks; no RIFF padding.
     size = path.stat().st_size
     with path.open("rb") as f:
@@ -140,6 +142,7 @@ def caf(path):
             tag, length = unpack(f, ">4sq")
             start = f.tell()
             if length == -1 and tag == b"data":
+                audit.diff("caf-open-size", None, size - start, length)
                 length = size - start
             require(0 <= length <= size - start, f"truncated CAF {tag!r}")
             if tag == b"desc":
@@ -155,6 +158,7 @@ def caf(path):
     require(codec == b"lpcm" and flags in (0, 2) and bits == 24 and frames == 1
             and rate > 0 and int(rate) == rate and channels > 0 and packet == channels * 3
             and data[1] % packet == 0, "unsupported CAF PCM description")
+    audit.check("caf-endian", None, "big", "little" if flags & 2 else "big")
     return Audio(path, *data, int(rate), channels, bool(flags & 2))
 
 
@@ -457,6 +461,25 @@ def time_check(audit, kind, at, samples, parsed, rate, places):
         audit.diff(kind, at, samples, float(parsed * rate))
 
 
+def block_end(audit, at, start, duration, after, stop, rate):
+    # A block ends at the printed start of the next (`after`), the last one at
+    # the printed end of the audio. Up to 0.22.0 the length was rounded by
+    # itself: its end is then a unit of the last digit off, and is counted.
+    unit = Decimal(1).scaleb(-5)
+    end = start + duration
+    if after is None:
+        if abs(end * rate - stop) <= rate * unit / 2:
+            return
+        after = Decimal(stop) / rate
+    elif end == after:
+        return
+    alone = abs(duration * rate - (stop - at[2])) <= rate * unit / 2
+    if alone and abs(end - after) <= unit:
+        audit.rounded_ends += 1
+    else:
+        audit.diff("duration", at, float((after - start) * rate), float(duration * rate))
+
+
 def key_values(path):
     with path.open(encoding="utf-8") as f:
         for line in f:
@@ -718,7 +741,7 @@ def compare_damf(audit, path, config, events, trims, header, fps, stream_trim):
         if es < last.get(et, 0):
             audit.lose("out-of-order-written-as-is", [et, es])
         last[et] = es
-    return caf(pcm), tracks
+    return caf(audit, pcm), tracks
 
 
 def dbmd(audit, payload, tracks):
@@ -1060,8 +1083,10 @@ def compare_adm(audit, path, config, events, trims, header, real):
                 audit.diff("missing-event", at, sample, None)
                 continue
             stop = expected[i + 1][0] if i + 1 < len(expected) else config["frames"]
-            time_check(audit, "event-time", at, sample, timecode(block.attrib["rtime"]), audio.rate, 5)
-            time_check(audit, "duration", at, stop - sample, timecode(block.attrib["duration"]), audio.rate, 5)
+            start, duration = timecode(block.attrib["rtime"]), timecode(block.attrib["duration"])
+            time_check(audit, "event-time", at, sample, start, audio.rate, 5)
+            after = timecode(blocks[i + 1].attrib["rtime"]) if i + 1 < len(blocks) else None
+            block_end(audit, at, start, duration, after, stop, audio.rate)
             interpolation = 0 if i == 0 else state["ramp"] if real else 250
             adm_state(audit, at, block, state, interpolation, audio.rate, real)
     return audio, tracks
@@ -1151,6 +1176,8 @@ def main(argv=None):
     else:
         print(f"{summary['total']} differences across {audit.frames} PCM frames and {audit.events} events")
         print(f"Object reader reported {audit.source_errors} source errors")
+        if audit.rounded_ends:
+            print(f"{audit.rounded_ends} block ends are 10 us off the next start (no difference)")
         for diff in audit.differences:
             print("{kind} at {at}: expected {expected}, found {found}".format(**diff))
         for kind, count in sorted(ledger.items()):

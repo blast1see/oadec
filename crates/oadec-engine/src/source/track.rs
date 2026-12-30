@@ -128,7 +128,7 @@ pub fn arriving(
         if wanted.is_some()
             && let Some(e) = headed.failed.take()
         {
-            return Err(e).with_context(|| format!("reading {name}"));
+            return Err(crate::pipeline::read_error(name, e));
         }
         none_wanted(name, wanted)?;
         return Ok((Box::new(headed), None));

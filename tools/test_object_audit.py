@@ -1,6 +1,7 @@
 """Known answers built directly in the three on-disk grammars."""
 
 from contextlib import redirect_stdout
+from decimal import Decimal
 import io
 import json
 from pathlib import Path
@@ -110,11 +111,12 @@ class AuditTests(unittest.TestCase):
             encoding="utf-8")
         self.write_caf(ROWS)
 
-    def write_caf(self, rows):
-        audio = packed(rows, "big")
-        desc = struct.pack(">d4sIIIII", RATE, b"lpcm", 0, 6, 1, 2, 24)
+    def write_caf(self, rows, order="big", size=None):
+        audio = packed(rows, order)
+        desc = struct.pack(">d4sIIIII", RATE, b"lpcm", 2 if order == "little" else 0, 6, 1, 2, 24)
+        size = len(audio) + 4 if size is None else size
         self.caf.write_bytes(b"caff\0\1\0\0" + struct.pack(">4sq", b"desc", 32) + desc
-                             + struct.pack(">4sqI", b"data", len(audio) + 4, 0) + audio)
+                             + struct.pack(">4sqI", b"data", size, 0) + audio)
 
     def make_adm(self, swap=False, container=b"RF64", jump=1, transform=lambda xml: xml):
         audio = packed(ROWS, "little")
@@ -213,6 +215,15 @@ class AuditTests(unittest.TestCase):
     def test_pcm_swap(self):
         self.write_caf([(r, l) for l, r in ROWS])
         self.audit(self.atmos, 1, "pcm")
+
+    def test_caf_that_was_never_closed(self):
+        self.write_caf(ROWS, size=-1)
+        # the samples are still compared
+        self.assertEqual(self.audit(self.atmos, 1, "caf-open-size")["counts"], {"caf-open-size": 1})
+
+    def test_little_endian_caf(self):
+        self.write_caf(ROWS, order="little")
+        self.assertEqual(self.audit(self.atmos, 1, "caf-endian")["counts"], {"caf-endian": 1})
 
     def test_event_deleted(self):
         self.damf_edit("  - ID: 10\n    samplePos: 4\n    pos: [0, 0, 0]\n    gain: -6\n", "", "missing-event")
@@ -333,6 +344,43 @@ class AuditTests(unittest.TestCase):
     def test_jump_position(self):
         self.make_adm(jump=0)
         self.audit(self.wav, 1, "jumpPosition")
+
+    def test_blocks_follow_each_other(self):
+        first = 'rtime="00:00:00.00000" duration="00:00:00.00008"'
+        last = 'rtime="00:00:00.00008" duration="00:00:00.00017"'
+        self.assertEqual(self.audit(self.wav)["rounded_ends"], 0)
+        # 4 samples are 83.3 us, 8 are 166.7 us
+        for block, old, new in ((first, "00008", "00009"), (first, "00008", "00007"),
+                                (last, "00017", "00018"), (last, "00017", "00016")):
+            with self.subTest(block=block, new=new):
+                self.make_adm(transform=lambda xml: xml.replace(
+                    block, block[:-6] + new + '"', 1))
+                result = self.audit(self.wav, 1)
+                self.assertEqual(result["counts"], {"duration": 1})
+
+    def test_the_two_ways_a_block_ends(self):
+        # at 48 kHz: samples 2 (41.7 us) to 7 (145.8 us) and to 12, the end
+        def ends(start, duration, after, at=2, stop=7):
+            audit = object_audit.Audit()
+            object_audit.block_end(audit, [0, 0, at], Decimal(start), Decimal(duration),
+                                   after and Decimal(after), stop, RATE)
+            return dict(audit.counts), audit.rounded_ends
+
+        # what is left to the next start, and the 104.2 us rounded alone
+        self.assertEqual(ends("0.00004", "0.00011", "0.00015"), ({}, 0))
+        self.assertEqual(ends("0.00004", "0.00010", "0.00015"), ({}, 1))
+        # one off that neither writer has, and two
+        self.assertEqual(ends("0.00004", "0.00012", "0.00015"), ({"duration": 1}, 0))
+        self.assertEqual(ends("0.00004", "0.00010", "0.00016"), ({"duration": 1}, 0))
+        # the last block, against the end of the audio: 8 samples to 250 us
+        self.assertEqual(ends("0.00008", "0.00017", None, 4, 12), ({}, 0))
+        self.assertEqual(ends("0.00008", "0.00016", None, 4, 12), ({"duration": 1}, 0))
+        # 2 to 9 samples: 187.5 us, and 145.8 us rounded alone ends at 190
+        self.assertEqual(ends("0.00004", "0.00015", None, 2, 9), ({}, 0))
+        # 5 to 13 samples: 104.2 to 270.8 us, 166.7 us alone ends at 270
+        self.assertEqual(ends("0.00010", "0.00017", None, 5, 13), ({}, 0))
+        # 2 to 7: 41.7 to 145.8 us, 104.2 us alone ends at 140 and not at 150
+        self.assertEqual(ends("0.00004", "0.00010", None), ({}, 1))
 
     def test_adm_fields(self):
         for old, new, kind in (

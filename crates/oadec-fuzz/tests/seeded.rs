@@ -152,6 +152,8 @@ targets!(
     spool_merge,
     truehd_threads,
     truehd_threads_repaired,
+    master_damf,
+    master_adm,
     mkv_demux,
 );
 

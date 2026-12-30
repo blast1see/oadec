@@ -60,6 +60,7 @@ places in the Matroska file.
 | `decode` to samples, of every programme, of every presentation with a report, to DAMF or ADM, `--render` | read | read as it arrives |
 | `decode -p all` without a report, `decode --joc-tap`, `compare`, `eac3-blocks` | read | the track is held in memory, and nothing else of the file |
 | `thd-demux`, `repair`, `eac3-ecpl-inject`, `eac3-joc-config`, `eac3-joc-offset`, `eac3-fields` | refused | refused |
+| `master-check` | refused: it takes a finished DAMF set or ADM file | reads no pipe |
 | `rules`, `atmos-author` | read no stream | |
 
 The commands that refuse a Matroska file write a raw stream again with some of

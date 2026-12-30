@@ -401,7 +401,10 @@ fn a_call_of_the_library_knows_the_file() {
             &[&[0x82, 0, 0, 0x04, 1][..], &[1, 2, 3]].concat(),
         );
         let index = el(CUES, &[7; 99]);
-        let whole = mkv::file(&tracks, &[mkv::cluster(0, &[blocks.clone()]), index]);
+        let whole = mkv::file(
+            &tracks,
+            &[mkv::cluster(0, std::slice::from_ref(&blocks)), index],
+        );
         let damaged = mkv::file(&tracks, &[mkv::cluster(0, &[blocks, bad])]);
         for (bytes, fault) in [
             (&whole[..], None),

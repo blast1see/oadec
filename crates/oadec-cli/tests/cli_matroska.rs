@@ -1129,6 +1129,10 @@ fn a_command_that_reads_no_matroska_refuses_it() {
             vec!["eac3-fields", &film, "--json"],
             "not that place in the Matroska file",
         ),
+        (
+            vec!["master-check", &film],
+            "takes a finished master, the .atmos file of a DAMF set or an ADM BWF file",
+        ),
     ] {
         let ran = run(&args);
         assert_eq!(ran.status.code(), Some(2), "{args:?}: {}", said(&ran));
@@ -1266,18 +1270,15 @@ fn damage_that_is_not_read_past_ends_the_track() {
 fn a_file_that_cannot_be_opened_says_why() {
     let dir = Dir::new("closed");
     let folder = dir.empty("folder").to_str().unwrap().to_owned();
-    let mut closed = vec![folder, dir.at("absent")];
+    let held = dir.file("held.mkv", &wrapped("authored-scene.ec3"));
     #[cfg(windows)]
     let _held = {
         use std::os::windows::fs::OpenOptionsExt as _;
-        let film = dir.file("held.mkv", &wrapped("authored-scene.ec3"));
-        closed.push(film.clone());
-        std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(film)
-            .unwrap()
+        let mut alone = std::fs::OpenOptions::new();
+        alone.read(true).share_mode(0).open(&held).unwrap()
     };
+    let mut closed = vec![folder, dir.at("absent")];
+    closed.extend(cfg!(windows).then_some(held));
     let out = dir.at("o.wav");
     for file in &closed {
         for args in [
