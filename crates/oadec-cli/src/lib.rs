@@ -2550,12 +2550,15 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
     }
 }
 
+// Here and not in `tests`: a path in an inline module goes by way of a folder
+// of its name, `src/tests`, which is not there, and Unix does not look past it.
+#[cfg(test)]
+#[path = "../../oadec-mkv/tests/common/mod.rs"]
+mod mkv;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[path = "../../../oadec-mkv/tests/common/mod.rs"]
-    mod mkv;
 
     /// A track is out of reach of a command that is not on the list of those
     /// that read one, whichever way it goes for it.
