@@ -52,9 +52,13 @@ Semantic Versioning.
   to in `container`. A file that is cut or damaged ends the run with exit 7.
 - `oadec master-check FILE [--json]` checks a finished DAMF set or ADM BWF
   file by itself, without the stream it came from. It exits with 7 when the
-  file breaks a rule of its format and with 0 when there are only warnings.
+  file breaks a rule of its format, with 0 when there are only warnings or
+  nothing to say, and with 2 when it cannot be checked.
   [`docs/master-check.md`](docs/master-check.md) lists the rules and what no
   such check can know.
+- For library callers, the crate `oadec-mkv` reads one audio track out of a
+  Matroska file, and `oadec_spatial::inspect` is the check behind
+  `master-check`.
 - `docs/streaming.md` says what a receiver of `oadec_engine::object_stream`
   can rely on: when it is called, in which order, on which axis the samples and
   the payloads lie, where a gap lies (for JOC the `first_sample` of a `Gap` is

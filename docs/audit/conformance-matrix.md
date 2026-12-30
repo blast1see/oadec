@@ -58,6 +58,12 @@ Evidence paths are relative to `docs/audit/`. Source anchors are
 > **Revised in round 12.** The row on the coefficients without bits of a
 > coupling channel coded with the hybrid transform cites
 > `evidence/round-12-2026-12/`; the old verdict is in brackets.
+>
+> **Revised in round 20.** The rows against a second reading of the standard
+> cite `tools/eac3_reference` and the test that holds a selection of its cases,
+> `crates/oadec-eac3/src/reference_tests.rs`. Their counts over all cases and
+> over real frames were measured in the round and are not kept as evidence
+> files.
 
 ## TrueHD
 
