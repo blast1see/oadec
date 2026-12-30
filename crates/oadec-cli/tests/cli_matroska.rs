@@ -1163,6 +1163,8 @@ fn every_word_on_a_broken_file_says_so() {
     for name in ["authored-scene.mlp", "authored-scene.ec3"] {
         let sound = wrapped(name);
         let cut_in_the_index = sound[..sound.len() - 50].to_vec();
+        // the stream has a fault of its own there, and the file still is told
+        let cut_in_a_frame = sound[..sound.len() - 303 - 9].to_vec();
         let mut parts = clusters(name, &fixture(name));
         parts.push(mkv::cluster(8, &[damaged_block()]));
         let damaged = mkv::file(&tracks(name), &parts);
@@ -1170,6 +1172,11 @@ fn every_word_on_a_broken_file_says_so() {
         for (bytes, status, words) in [
             (
                 cut_in_the_index,
+                "partial",
+                "1 cut in the Matroska file, where the track ends",
+            ),
+            (
+                cut_in_a_frame,
                 "partial",
                 "1 cut in the Matroska file, where the track ends",
             ),
