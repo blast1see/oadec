@@ -20,6 +20,29 @@ pub enum ProgramError {
     /// A payload has no object element.
     #[error("payload without an object element")]
     NoObjectElement,
+    /// The first payload is not whole, and describes another number of
+    /// elements than the PCM has columns ([`Timeline::set_columns`]).
+    #[error(
+        "the first payload is not whole and describes {described} elements for {columns} columns"
+    )]
+    BrokenFirst {
+        /// The elements the payload describes.
+        described: usize,
+        /// The columns of the PCM.
+        columns: usize,
+    },
+}
+
+/// Whether what `oamd` says of the programme can be right for a stream whose
+/// PCM has `columns` columns: it describes as many elements, or it is sound,
+/// with an object element and each of its elements within its declared size.
+/// An encoder writes the first payload of a segment with another payload's
+/// size, so one that is not whole is no reason by itself, and a sound one of
+/// another count is what the stream says.
+#[must_use]
+pub fn names_programme(oamd: &Oamd, columns: usize) -> bool {
+    Program::from_oamd(oamd).elements() == columns
+        || (oamd.object_element().is_some() && oamd.elements.iter().all(|e| e.size_ok))
 }
 
 /// Judges `oamd` as the next payload of a programme and gives its object
@@ -456,6 +479,8 @@ impl Default for Extras {
 #[derive(Debug, Clone, Default)]
 pub struct Timeline {
     double_rate: bool,
+    /// The columns of the PCM, where they are known.
+    columns: Option<usize>,
     /// The program, fixed by the first payload.
     pub program: Option<Program>,
     /// Current state per element id.
@@ -708,6 +733,15 @@ impl Timeline {
         self.double_rate = matches!(rate, 88_200 | 96_000);
     }
 
+    /// Says how many columns the PCM has that the payloads are for. The first
+    /// payload is then refused where it cannot say what the programme is
+    /// ([`names_programme`]), and the next is the first. Without it, the
+    /// programme is that of the first payload whatever its state, and every
+    /// payload of another is refused.
+    pub fn set_columns(&mut self, columns: usize) {
+        self.columns = Some(columns);
+    }
+
     fn sample_scale(&self) -> u32 {
         1 + u32::from(self.double_rate)
     }
@@ -754,6 +788,15 @@ impl Timeline {
         mut emit: impl FnMut(&Event, usize, bool),
     ) -> Result<usize, ProgramError> {
         self.payloads += 1;
+        if self.program.is_none()
+            && let Some(columns) = self.columns
+            && !names_programme(oamd, columns)
+        {
+            return Err(ProgramError::BrokenFirst {
+                described: Program::from_oamd(oamd).elements(),
+                columns,
+            });
+        }
         let objects = take_payload(&mut self.program, oamd)?;
         // the programme of this payload, which is the programme of the first
         let program = Program::from_oamd(oamd);
@@ -1434,6 +1477,53 @@ mod tests {
             Err(ProgramError::ProgramChanged(_))
         ));
         assert!(check.take(&first).is_ok());
+    }
+
+    /// A timeline that knows the columns of the PCM passes over first payloads
+    /// that are broken and describe another number: they make no event and no
+    /// trim, and the next one says what the programme is. One that is whole,
+    /// or of as many elements, is taken as without the columns.
+    #[test]
+    fn r21_p8a_a_broken_first_payload_of_another_count_names_no_programme() {
+        let of = |objects: usize, whole: bool| {
+            let mut oamd = with_warp(2);
+            oamd.program.dynamic_objects = objects;
+            oamd.elements[0].size_ok = whole;
+            oamd
+        };
+        let mut bare = of(2, true);
+        bare.elements.remove(0);
+        for broken in [of(2, false), bare] {
+            let mut timeline = Timeline::new(false);
+            timeline.set_columns(1);
+            for _ in 0..2 {
+                assert!(matches!(
+                    timeline.push(&broken, 0, 0, |event| panic!("{event:?}")),
+                    Err(ProgramError::BrokenFirst {
+                        described: 2,
+                        columns: 1
+                    })
+                ));
+            }
+            assert_eq!((&timeline.program, timeline.payloads), (&None, 2));
+            assert!(timeline.losses.is_empty());
+            assert_eq!(timeline.push(&of(1, true), 40, 0, |_| {}).unwrap(), 1);
+            // behind a first one, a broken one is refused as any other is
+            assert!(matches!(
+                timeline.push(&broken, 80, 0, |_| {}),
+                Err(ProgramError::ProgramChanged(_))
+            ));
+            // and without the columns it is the first, as it was
+            let mut timeline = Timeline::new(false);
+            let _ = timeline.push(&broken, 0, 0, |_| {});
+            assert_eq!(timeline.program, Some(Program::from_oamd(&broken)));
+        }
+        for taken in [of(2, true), of(1, false)] {
+            let mut timeline = Timeline::new(false);
+            timeline.set_columns(1);
+            assert_eq!(timeline.push(&taken, 0, 0, |_| {}).unwrap(), 1);
+            assert_eq!(timeline.program, Some(Program::from_oamd(&taken)));
+        }
     }
 
     /// A payload whose trim element declares this warp mode.

@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use oadec_emdf::container::{self, PAYLOAD_ID_OAMD};
 use oadec_emdf::oamd::{BedChannel, Oamd, TRIM_CONFIGS, TrimConfig};
 use oadec_render::{Element, ElementSpec, program_elements};
-use oadec_spatial::program::ISF_TYPES;
+use oadec_spatial::program::{ISF_TYPES, names_programme};
 use oadec_spatial::staged::Closed;
 use oadec_spatial::{
     AdmError, AdmOptions, AdmWriter, DamfError, DamfOptions, DamfWriter, Event, Interpolation,
@@ -303,6 +303,7 @@ fn open_truehd_sink(
     input: &crate::output::OutputGuard,
 ) -> Result<Sink> {
     timeline.set_truehd_rate(rate);
+    timeline.set_columns(program.elements());
     open_sink_for(dir, name, program, rate, opts, first, timeline, input)
 }
 
@@ -446,8 +447,10 @@ const AHEAD_CHUNK: usize = 64 << 10;
 /// The first payloads of a TrueHD stream, read before the output opens.
 #[derive(Debug, Default)]
 struct Ahead {
-    /// The first payload that parses, whole or not: the one the timeline
-    /// takes the programme of, and the one [`same_columns`] judges.
+    /// The first payload that parses, whole or not, and can say what the
+    /// programme is ([`names_programme`]): the one the timeline takes the
+    /// programme of. Or one before it that moves an element: [`same_columns`]
+    /// judges each of them.
     first: Option<Oamd>,
     /// The first whole one ([`is_whole`]), whose warp mode and trim
     /// configurations the output declares ([`wants_whole`]).
@@ -679,17 +682,20 @@ impl AheadPass {
 
     /// Takes `oamd`, a payload of the stream, read past [`AHEAD_UNITS`]
     /// (`past`) or not: the first whole one, and the first one in the first
-    /// second, judged against the major sync as it is taken.
+    /// second, judged against the major sync as it is taken. One the timeline
+    /// passes over ([`names_programme`]) is judged too, and is neither.
     fn met(&mut self, oamd: Oamd, past: bool) {
-        if self.ahead.whole.is_none() && is_whole(&oamd) {
+        let sync = self.sync.as_ref();
+        let names = sync.is_none_or(|sync| names_programme(&oamd, sync.elements()));
+        if self.ahead.whole.is_none() && names && is_whole(&oamd) {
             self.ahead.whole = Some(oamd.clone());
         }
         if self.ahead.first.is_none() && !past {
-            self.refused = self
-                .sync
-                .as_ref()
-                .is_some_and(|s| same_columns(s, &Program::from_oamd(&oamd), false).is_err());
-            self.ahead.first = Some(oamd);
+            self.refused =
+                sync.is_some_and(|s| same_columns(s, &Program::from_oamd(&oamd), false).is_err());
+            if self.refused || names {
+                self.ahead.first = Some(oamd);
+            }
         }
     }
 
@@ -5040,6 +5046,24 @@ mod tests {
             assert!(pass.ahead.first.is_some() && pass.ahead.whole.is_none());
             assert_eq!(pass.reads_on(), !refused, "refused: {refused}");
         }
+    }
+
+    /// The pass ahead takes for the first payload the one the timeline does: a
+    /// broken one with an object more than the major sync is passed over, and
+    /// the pass goes on to the next.
+    #[test]
+    fn r21_p8a_the_pass_ahead_reads_past_a_broken_first_payload() {
+        let mut broken = Oamd::parse(&ka10_payload(1, true)).unwrap();
+        let next = Oamd::parse(&ka10_payload(1, false)).unwrap();
+        let sync = Program::from_oamd(&next);
+        broken.program.dynamic_objects += 1;
+        let mut pass = AheadPass::new(&sink_options(false), false);
+        pass.sync = Some(sync);
+        pass.met(broken, false);
+        assert!(pass.ahead.first.is_none() && !pass.refused && pass.reads_on());
+        pass.met(next.clone(), false);
+        assert_eq!(pass.ahead.first, Some(next));
+        assert!(!pass.reads_on());
     }
 
     /// The programme the pass ahead judges the first payload by is that of

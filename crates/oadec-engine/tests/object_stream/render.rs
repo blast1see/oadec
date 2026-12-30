@@ -393,28 +393,36 @@ fn the_example_passes_over_what_has_no_column_and_no_update() {
     assert_eq!(judge(&reference("passed-over", &bytes), &render), Ok(()));
 }
 
+/// `payload` with its last element declared longer than it is, as an encoder
+/// does of the first of a segment: it parses, and is not whole.
+fn not_whole(mut payload: Payload) -> Vec<u8> {
+    let whole = payload.write().unwrap().len();
+    // a size too large for what is read, and not past the payload
+    let broken = [16, 24].into_iter().find_map(|size| {
+        payload.elements.last_mut().unwrap().size = ElementSize::Bytes(size);
+        let mut bytes = payload.write().ok()?;
+        bytes.truncate(whole);
+        let parsed = oadec_emdf::oamd::Oamd::parse(&bytes).ok()?;
+        (!parsed.elements.last().unwrap().size_ok).then_some(bytes)
+    });
+    broken.expect("a payload that parses and is not whole")
+}
+
+/// A 5.1 bed and four objects, `first` in the first unit and an update of
+/// them in every fourth after it.
+fn with_first(first: Option<Vec<u8>>) -> Vec<u8> {
+    truehd_with(48_000, |unit| match unit {
+        0 => first.clone().into_iter().collect(),
+        _ if unit % 4 == 0 => vec![update(unit / 4, 4)],
+        _ => Vec::new(),
+    })
+}
+
 /// A payload that is not whole is delivered, whatever it says of the columns.
 /// First of a stream, one of other columns is left out and shuts out none of
 /// those after it; one of the columns there are is rendered as the engine does.
 #[test]
 fn the_example_leaves_out_a_first_payload_of_other_columns() {
-    let not_whole = |mut payload: Payload| {
-        let whole = payload.write().unwrap().len();
-        let last = payload.elements.last_mut().unwrap();
-        last.size = ElementSize::Bytes(16);
-        let mut bytes = payload.write().unwrap();
-        bytes.truncate(whole);
-        let parsed = oadec_emdf::oamd::Oamd::parse(&bytes).unwrap();
-        assert!(!parsed.elements.last().unwrap().size_ok);
-        bytes
-    };
-    let with_first = |first: Option<Vec<u8>>| {
-        truehd_with(48_000, |unit| match unit {
-            0 => first.clone().into_iter().collect(),
-            _ if unit % 4 == 0 => vec![update(unit / 4, 4)],
-            _ => Vec::new(),
-        })
-    };
     let render = |bytes: &[u8]| {
         let (end, render) = rendered(bytes, 257, Wrong::Nothing);
         let ObjectEnd::Complete(stats) = end else {
@@ -435,6 +443,86 @@ fn the_example_leaves_out_a_first_payload_of_other_columns() {
         judge(&reference("not-whole", &fitting), &fitting_render),
         Ok(())
     );
+}
+
+/// First payloads that are not whole and describe the columns there are but
+/// for one object fewer or more, with trims and a distribution of the bed of
+/// their own; and one that has no updates beside them.
+fn broken_firsts() -> Vec<(&'static str, Vec<u8>)> {
+    let mut bare = update_spec(5, 3);
+    bare.elements.remove(0);
+    vec![
+        ("fewer", not_whole(update_spec(5, 3))),
+        ("more", not_whole(update_spec(5, 5))),
+        ("bare", bare.write().unwrap()),
+    ]
+}
+
+/// The files the engine writes of `bytes` and how many metadata payloads it
+/// counts as errors.
+fn written(key: &str, bytes: &[u8], options: &ObjectOptions) -> (Vec<Vec<u8>>, u64) {
+    let dir = std::env::temp_dir().join(format!("object-first-{key}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let source = Source::memory(key, bytes.to_vec());
+    let done = decode_objects(&source, &dir.join("out.pcm"), options, &mut io::sink()).unwrap();
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    paths.sort();
+    let files = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    std::fs::remove_dir_all(dir).unwrap();
+    let findings = done.findings().unwrap();
+    let errors = findings.entries().iter().find_map(|line| {
+        line.strip_suffix(" metadata payload errors")
+            .map(|n| n.parse().unwrap())
+    });
+    (files, errors.unwrap_or(0))
+}
+
+/// The engine does as the example, in a render of either timing and in a
+/// DAMF set, and counts the payload it can make nothing of, alone.
+#[test]
+fn the_engine_is_not_held_to_a_broken_first_payload() {
+    let render = |timing| {
+        let mut to = RenderTo::speakers(layout("7.1.4").unwrap(), PcmForm::of(Container::Pcm));
+        to.timing = timing;
+        ObjectOptions {
+            render: Some(to),
+            ..ObjectOptions::default()
+        }
+    };
+    let outputs = [
+        ("stream", render(RenderTiming::Stream)),
+        ("player", render(RenderTiming::Player)),
+        ("damf", ObjectOptions::default()),
+    ];
+    for (output, options) in outputs {
+        let (without, errors) = written(output, &with_first(None), &options);
+        assert_eq!(errors, 0);
+        for (name, first) in broken_firsts() {
+            let (files, errors) = written(output, &with_first(Some(first)), &options);
+            assert_eq!(errors, 1, "{output}, {name}");
+            assert!(files == without, "{output}, {name}");
+        }
+    }
+}
+
+/// A sound first payload says what the programme is, also with an object more
+/// or fewer than the PCM has columns: those it shares with the PCM play.
+#[test]
+fn a_sound_first_payload_of_another_count_is_taken() {
+    for objects in [3, 5] {
+        let bytes = truehd_with(48_000, |unit| match unit % 4 {
+            0 => vec![update(unit / 4, objects)],
+            _ => Vec::new(),
+        });
+        let (_, render) = rendered(&bytes, 257, Wrong::Nothing);
+        let quiet = silent(&render);
+        assert_eq!(quiet, [3], "{objects}");
+        let reference = reference(&format!("sound-{objects}"), &bytes);
+        assert_eq!(judge(&reference, &render), Ok(()), "{objects}");
+    }
 }
 
 /// Damage and a change are told, and what was delivered is rendered to the
