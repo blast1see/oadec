@@ -533,6 +533,9 @@ pub struct ProgramFrame {
     /// groups that were left out whole. `index` does not count those.
     pub silence_left_out: u64,
     pub groups_left_out: u64,
+    /// [`Self::departed_substreams`] of the group right before this one, where
+    /// that one was left out.
+    pub departed_left_out: u32,
     /// This group carried a different set of channels from the programme's.
     /// Under [`LayoutPolicy::Fixed`] the programme's are the first group's,
     /// and the ones this group did not carry are silent; under
@@ -591,6 +594,7 @@ impl ProgramFrame {
             departed_substreams: 0,
             silence_left_out: 0,
             groups_left_out: 0,
+            departed_left_out: 0,
             layout_changed: false,
             filled: Vec::new(),
             tail: None,
@@ -783,9 +787,6 @@ struct Sub {
     /// Released frames with the group they belong to.
     ready: VecDeque<(u64, Decoded)>,
     crc_concealed: bool,
-    /// The frame taken from `ready` last was sound, so the overlap of its
-    /// audio is in the next one, damaged or not.
-    heard: bool,
 }
 
 /// A group being assembled or waiting for its substreams.
@@ -817,8 +818,6 @@ struct Merged {
     parts: Vec<Part>,
     /// The group's own channels.
     layout: ProgramLayout,
-    /// For each part, whether the frame of its substream before it was sound.
-    heard: Vec<bool>,
 }
 
 /// How much silence a [`ProgramDecoder`] may still deliver for damaged frames
@@ -868,6 +867,11 @@ impl SilenceAllowance {
         self.credit + self.reserve / Self::sample(rate)
     }
 
+    /// Adds what `bytes` damaged bytes give.
+    fn earn(&mut self, bytes: u64) {
+        self.credit += bytes * Self::SAMPLES_PER_BYTE;
+    }
+
     /// Takes as many of `samples` as fit, and says how many.
     fn spend(&mut self, samples: u64, rate: u32) -> u64 {
         let samples = samples.min(self.fits(rate));
@@ -883,9 +887,15 @@ impl SilenceAllowance {
 struct LeftOut {
     groups: u64,
     samples: u64,
-    /// Silence before a group left out, itself within the allowance.
+    /// Silence before a group left out: what of it fits, once the output has
+    /// a rate, and until then all of it.
     leading: u64,
+    /// Until then, what the groups left out give: [`GroupSlot::leading_bytes`]
+    /// and [`GroupSlot::core_bytes`].
+    leading_bytes: u64,
+    core_bytes: u64,
     crc_frames: u64,
+    /// Of the last of them.
     departed: u32,
 }
 
@@ -1309,9 +1319,14 @@ pub struct ProgramDecoder {
     seams: bool,
     /// See [`Self::with_silence_allowance`].
     silence: Option<SilenceAllowance>,
+    /// The sampling rate of the first group delivered, which is the output's:
+    /// a damaged frame may say another.
+    rate: Option<u32>,
     /// Samples the run of sound independent frames gave to the first
     /// concealed frames after it, and which they have not used.
     sound_run: u64,
+    /// The run is over: the last group had a concealed independent frame.
+    sound_run_over: bool,
     left_out: LeftOut,
     /// Groups left out so far.
     groups_left_out: u64,
@@ -1366,7 +1381,9 @@ impl ProgramDecoder {
             ecpl_model: ecpl::Model::Off,
             seams: false,
             silence: None,
+            rate: None,
             sound_run: 0,
+            sound_run_over: false,
             left_out: LeftOut::default(),
             groups_left_out: 0,
         }
@@ -1393,7 +1410,10 @@ impl ProgramDecoder {
     /// programme where its sampling rate changes.
     #[must_use]
     pub fn silence_allowance(&self) -> Option<SilenceAllowance> {
-        self.silence
+        self.silence.map(|mut allowance| {
+            allowance.earn(self.left_out.leading_bytes + self.left_out.core_bytes);
+            allowance
+        })
     }
 
     /// This decoder, if `on`, so that silence can be put before the groups it
@@ -1555,7 +1575,6 @@ impl ProgramDecoder {
             inflight: VecDeque::new(),
             ready: VecDeque::new(),
             crc_concealed: false,
-            heard: false,
         });
         self.slots.insert(key, s);
         s
@@ -1700,7 +1719,7 @@ impl ProgramDecoder {
                 self.note_withheld(input);
                 self.prefix_silence += raw.samples() as u64;
                 self.prefix_crc_frames += 1;
-                self.prefix_bytes += input.bytes.len() as u64;
+                self.prefix_bytes += input.frame_len();
             } else if self.config.programme.is_none() {
                 self.note_withheld(input);
             }
@@ -1875,7 +1894,7 @@ impl ProgramDecoder {
                 departed_substreams: 0,
                 leading_silence: std::mem::take(&mut self.prefix_silence),
                 leading_crc_frames: std::mem::take(&mut self.prefix_crc_frames),
-                core_bytes: input.bytes.len() as u64,
+                core_bytes: input.frame_len(),
                 leading_bytes: std::mem::take(&mut self.prefix_bytes),
                 members: Vec::new(),
                 core: Some(slot),
@@ -2262,49 +2281,84 @@ impl ProgramDecoder {
 
     /// Takes the silence of the group from the allowance: shortens the silence
     /// before it to what fits, and says whether the group is delivered.
+    ///
+    /// The first group delivered gives the output its rate, and with it the
+    /// silence before it a duration. Until then nothing is taken, and what a
+    /// group left out has is added to the next one's.
     fn affords(&mut self, g: &mut GroupSlot, merged: &Merged) -> bool {
-        let Some(allowance) = &mut self.silence else {
+        let Some(mut allowance) = self.silence else {
             return true;
         };
+        let core = &merged.parts[0].decoded;
+        let rate = self.rate.unwrap_or(core.header.sample_rate);
+        let left_out = &mut self.left_out;
+        if self.rate.is_none() {
+            g.leading_silence += std::mem::take(&mut left_out.leading);
+        }
+        left_out.leading_bytes += g.leading_bytes;
+        allowance.earn(left_out.leading_bytes);
+        let leading = allowance.spend(g.leading_silence, rate);
+        if core.concealed {
+            left_out.core_bytes += g.core_bytes;
+        }
+        allowance.earn(left_out.core_bytes);
+        let delivered = self.keeps(merged, g.core_bytes, &mut allowance, rate);
+        if delivered {
+            self.rate = Some(rate);
+        }
+        if self.rate.is_some() {
+            self.silence = Some(allowance);
+            let left_out = &mut self.left_out;
+            (left_out.leading_bytes, left_out.core_bytes) = (0, 0);
+            left_out.samples += g.leading_silence - leading;
+            self.stats.silence_left_out += g.leading_silence - leading;
+            g.leading_silence = leading;
+        }
+        delivered
+    }
+
+    /// Whether a group whose independent frame has `core_bytes` bytes is
+    /// delivered: it has audio, or `allowance` has room for its silence.
+    fn keeps(
+        &mut self,
+        merged: &Merged,
+        core_bytes: u64,
+        allowance: &mut SilenceAllowance,
+        rate: u32,
+    ) -> bool {
         let parts = &merged.parts;
         let core = &parts[0].decoded;
-        let (samples, rate) = (core.header.samples() as u64, core.header.sample_rate);
-        allowance.credit += g.leading_bytes * SilenceAllowance::SAMPLES_PER_BYTE;
-        let leading = allowance.spend(g.leading_silence, rate);
-        self.left_out.samples += g.leading_silence - leading;
-        self.stats.silence_left_out += g.leading_silence - leading;
-        g.leading_silence = leading;
-        let earned = g.core_bytes * SilenceAllowance::SAMPLES_PER_BYTE;
         if !core.concealed {
-            if !merged.heard[0] {
+            if std::mem::take(&mut self.sound_run_over) {
                 self.sound_run = 0;
             }
-            self.sound_run += earned;
+            self.sound_run += core_bytes * SilenceAllowance::SAMPLES_PER_BYTE;
             return true;
         }
-        allowance.credit += earned;
+        self.sound_run_over = true;
         // the parts whose channels are delivered
         let fixed = match self.config.layout {
             LayoutPolicy::Fixed => self.layout.as_ref(),
             LayoutPolicy::Follow => None,
         };
         let own = &merged.layout;
-        let delivered: Vec<usize> = if allowance.core_only {
-            vec![0]
+        let delivered: Vec<&Decoded> = if allowance.core_only {
+            vec![core]
         } else {
             (own.channels.iter().zip(&own.sources))
                 .filter(|(loc, _)| fixed.is_none_or(|programme| programme.channels.contains(loc)))
-                .map(|(_, &(part, _))| part)
+                .map(|(_, &(part, _))| &parts[part].decoded)
                 .collect()
         };
-        if delivered.iter().any(|&part| !parts[part].decoded.concealed) {
+        if delivered.iter().any(|part| !part.concealed) {
             return true;
         }
+        let samples = core.header.samples() as u64;
         if allowance.fits(rate) >= samples {
             allowance.spend(samples, rate);
             return true;
         }
-        if self.sound_run >= samples && delivered.iter().any(|&part| merged.heard[part]) {
+        if self.sound_run >= samples && delivered.iter().any(|part| part.overlaps_sound) {
             self.sound_run -= samples;
             return true;
         }
@@ -2332,18 +2386,16 @@ impl ProgramDecoder {
         left_out.samples += samples;
         left_out.leading += g.leading_silence;
         left_out.crc_frames += g.leading_crc_frames;
-        left_out.departed += g.departed_substreams;
+        left_out.departed = g.departed_substreams;
     }
 
     /// Takes the frames of the group from their queues and merges them.
     fn merge(&mut self, g: &GroupSlot, core: usize) -> Option<Merged> {
         let mut parts: Vec<Part> = Vec::with_capacity(g.members.len());
-        let mut heard = Vec::with_capacity(g.members.len());
         let mut transitions = Vec::new();
         for &s in &g.members {
             let sub = &mut self.subs[s];
             let key = sub.key;
-            let before = std::mem::take(&mut sub.heard);
             let (_, decoded) = sub.ready.pop_front()?;
             if s != core {
                 let ch = &parts[0].decoded.header;
@@ -2372,8 +2424,6 @@ impl ProgramDecoder {
                         transitions.push(parts.len());
                     }
                     sub.crc_concealed = decoded.crc_concealed;
-                    sub.heard = !decoded.concealed;
-                    heard.push(before);
                     parts.push(Part {
                         key,
                         locations: l.locations,
@@ -2416,22 +2466,15 @@ impl ProgramDecoder {
                     .filter_map(|(&loc, pcm)| pcm.last().map(|&sample| (loc, sample))),
             );
         }
-        Some(Merged {
-            parts,
-            layout,
-            heard,
-        })
+        Some(Merged { parts, layout })
     }
 
     fn assemble(&mut self, g: &GroupSlot, merged: Merged) -> ProgramFrame {
-        let Merged {
-            parts, mut layout, ..
-        } = merged;
+        let Merged { parts, mut layout } = merged;
         let left_out = std::mem::take(&mut self.left_out);
         let index = g.index - self.groups_left_out;
         let leading_silence = g.leading_silence + left_out.leading;
         let leading_crc_frames = g.leading_crc_frames + left_out.crc_frames;
-        let departed_substreams = g.departed_substreams + left_out.departed;
         // which substream a channel comes in is not what the programme is
         if let Some(before) = &self.layout {
             layout.keep_order(before);
@@ -2460,9 +2503,10 @@ impl ProgramDecoder {
                 unresolved_crc: g.unresolved_crc,
                 undecoded_dependents: g.undecoded_dependents,
                 undecoded_carrier_crc: g.undecoded_carrier_crc,
-                departed_substreams,
+                departed_substreams: g.departed_substreams,
                 silence_left_out: left_out.samples,
                 groups_left_out: left_out.groups,
+                departed_left_out: left_out.departed,
                 layout_changed,
                 filled: Vec::new(),
                 tail: None,
@@ -2518,9 +2562,10 @@ impl ProgramDecoder {
             unresolved_crc: g.unresolved_crc,
             undecoded_dependents: g.undecoded_dependents,
             undecoded_carrier_crc: g.undecoded_carrier_crc,
-            departed_substreams,
+            departed_substreams: g.departed_substreams,
             silence_left_out: left_out.samples,
             groups_left_out: left_out.groups,
+            departed_left_out: left_out.departed,
             layout_changed,
             filled,
             tail: None,
@@ -3073,6 +3118,7 @@ mod tests {
             concealed: false,
             crc_concealed: false,
             header_lost: false,
+            overlaps_sound: false,
             breaches: Vec::new(),
             seams: Vec::new(),
         }
@@ -3307,8 +3353,30 @@ mod tests {
         }
     }
 
+    /// A programme decoder that is given the frames its substreams' decoders
+    /// would hand out.
+    struct R21P1 {
+        dec: ProgramDecoder,
+        /// Whether the last frame of each substream was sound.
+        sound: [bool; 8],
+    }
+
+    impl std::ops::Deref for R21P1 {
+        type Target = ProgramDecoder;
+
+        fn deref(&self) -> &ProgramDecoder {
+            &self.dec
+        }
+    }
+
+    impl std::ops::DerefMut for R21P1 {
+        fn deref_mut(&mut self) -> &mut ProgramDecoder {
+            &mut self.dec
+        }
+    }
+
     /// A decoder that may still leave `reserve` samples at 48 kHz silent.
-    fn r21_p1_limited(reserve: u64, core_only: bool, layout: LayoutPolicy) -> ProgramDecoder {
+    fn r21_p1_limited(reserve: u64, core_only: bool, layout: LayoutPolicy) -> R21P1 {
         let config = ProgramConfig {
             layout,
             ..ProgramConfig::default()
@@ -3318,14 +3386,17 @@ mod tests {
             reserve: reserve * SilenceAllowance::sample(48_000),
             credit: 0,
         };
-        ProgramDecoder::with_config(Options::default(), config)
-            .with_silence_allowance(Some(allowance))
+        R21P1 {
+            dec: ProgramDecoder::with_config(Options::default(), config)
+                .with_silence_allowance(Some(allowance)),
+            sound: [false; 8],
+        }
     }
 
     /// Puts a group of an independent frame of `bytes` bytes and the dependent
     /// ones after it through the decoder, `true` a sound frame. Whether it is
     /// delivered.
-    fn r21_p1_group(dec: &mut ProgramDecoder, bytes: u64, sound: &[bool]) -> Option<ProgramFrame> {
+    fn r21_p1_group(dec: &mut R21P1, bytes: u64, sound: &[bool]) -> Option<ProgramFrame> {
         let frames = sound.iter().enumerate().map(|(n, &sound)| {
             let stream_type = [StreamType::Independent, StreamType::Dependent][n.min(1)];
             Decoded {
@@ -3339,7 +3410,7 @@ mod tests {
     }
 
     fn r21_p1_group_of(
-        dec: &mut ProgramDecoder,
+        dec: &mut R21P1,
         core_bytes: u64,
         leading_silence: u64,
         frames: Vec<Decoded>,
@@ -3347,8 +3418,9 @@ mod tests {
         let index = dec.next_group;
         dec.next_group += 1;
         let mut members = Vec::new();
-        for (n, frame) in frames.into_iter().enumerate() {
+        for (n, mut frame) in frames.into_iter().enumerate() {
             let slot = dec.slot_for((n.min(1) as u8, n.saturating_sub(1) as u8));
+            frame.overlaps_sound = std::mem::replace(&mut dec.sound[slot], !frame.concealed);
             dec.subs[slot].ready.push_back((index, frame));
             members.push(slot);
         }
@@ -3414,20 +3486,21 @@ mod tests {
         let last = r21_p1_group(&mut dec, 2000, &[true]).expect("a sound group");
         assert_eq!(last.index, 6, "the groups delivered are numbered on");
         assert_eq!((last.groups_left_out, last.silence_left_out), (6, 6 * 1536));
-        // of its own and of the groups before it
-        assert_eq!(last.departed_substreams, 7);
+        // of its own, and of the group right before it
+        assert_eq!((last.departed_substreams, last.departed_left_out), (1, 1));
         assert_eq!(dec.stats().silence_left_out, 25 * 1536);
         assert_eq!(dec.stats().groups, 7);
         assert!(!dec.stats().is_clean());
         let after = r21_p1_group(&mut dec, 2000, &[true]).expect("a sound group");
         assert_eq!((after.index, after.groups_left_out), (7, 0));
-        assert_eq!(after.silence_left_out, 0);
+        assert_eq!((after.silence_left_out, after.departed_left_out), (0, 0));
     }
 
     /// Without an allowance every group comes out.
     #[test]
     fn r21_p1_silence_has_no_limit_by_default() {
-        let mut dec = ProgramDecoder::new(Options::default());
+        let mut dec = r21_p1_limited(0, false, LayoutPolicy::Fixed);
+        dec.silence = None;
         assert!(dec.silence_allowance().is_none());
         for n in 0..200 {
             let frame = r21_p1_group(&mut dec, 8, &[false]).expect("every group");
@@ -3472,8 +3545,8 @@ mod tests {
             assert_eq!(kept, want, "core only: {core_only}");
         }
 
-        // a sound frame that does not fit its group is in no output, and no
-        // sound ends in the frame after it
+        // a sound frame that does not fit its group is in no output, but it
+        // ends in the frame after it
         let mut dec = r21_p1_limited(0, false, LayoutPolicy::Fixed);
         assert!(r21_p1_group(&mut dec, 2000, &[true, true]).is_some());
         let bad = Decoded {
@@ -3483,6 +3556,7 @@ mod tests {
         let mut misaligned = silence(StreamType::Dependent);
         misaligned.header.blocks = 1;
         assert!(r21_p1_group_of(&mut dec, 0, 0, vec![bad, misaligned]).is_some());
+        assert!(r21_p1_group(&mut dec, 0, &[false, false]).is_some());
         assert!(r21_p1_group(&mut dec, 0, &[false, false]).is_none());
     }
 
@@ -3502,6 +3576,13 @@ mod tests {
         assert_eq!(kept(&[95, 0]), [true, false]);
         assert_eq!(kept(&[48, 48, 0]), [true, true, true]);
         assert_eq!(kept(&[95, 0, 95, 0]), [true, false, true, false]);
+        // a run goes on where the core changes its channels
+        let mut dec = r21_p1_limited(0, false, LayoutPolicy::Fixed);
+        for _ in 0..2 {
+            dec.sound = [false; 8];
+            assert!(r21_p1_group(&mut dec, 48, &[true]).is_some());
+        }
+        assert!(r21_p1_group(&mut dec, 0, &[false]).is_some());
         assert_eq!(kept(&[2000, 0, 0]), [true, true, false]);
 
         // each of two substreams pays from the same run
@@ -3597,11 +3678,22 @@ mod tests {
         };
         let mut dec = r21_p1_limited(2000, false, LayoutPolicy::Fixed);
         assert!(r21_p1_group_of(&mut dec, 0, 3072, vec![bad()]).is_none());
-        assert_eq!(dec.stats().silence_left_out, 1072 + 1536);
+        assert_eq!(dec.stats().silence_left_out, 1536, "the output has no rate");
+        let left = |dec: &R21P1| dec.silence_allowance().unwrap().fits(48_000);
+        assert_eq!(left(&dec), 2000);
         let first = r21_p1_group(&mut dec, 0, &[true]).expect("a sound group");
         assert_eq!((first.index, first.leading_silence), (0, 2000));
         assert_eq!((first.leading_crc_frames, first.groups_left_out), (2, 1));
         assert_eq!(first.silence_left_out, 1072 + 1536);
+        assert_eq!(dec.stats().silence_left_out, 1072 + 1536);
+        assert_eq!(left(&dec), 0);
+
+        // what the bytes of groups left out give is the next decoder's too
+        let mut dec = r21_p1_limited(0, false, LayoutPolicy::Fixed);
+        for given in [128, 256] {
+            assert!(r21_p1_group_of(&mut dec, 8, 0, vec![bad()]).is_none());
+            assert_eq!(left(&dec), given);
+        }
 
         let mut dec = r21_p1_limited(2000, false, LayoutPolicy::Fixed);
         assert!(r21_p1_group_of(&mut dec, 0, 1536, vec![bad()]).is_none());

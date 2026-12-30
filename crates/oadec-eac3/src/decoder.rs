@@ -89,6 +89,11 @@ impl<'a> FrameInput<'a> {
         }
     }
 
+    /// The bytes of the frame, without those `bytes` may have behind it.
+    pub(crate) fn frame_len(&self) -> u64 {
+        self.bytes.len().min(self.header.frame_bytes) as u64
+    }
+
     /// Whether the frame's own header does not read ([`Self::lost`]).
     #[must_use]
     pub fn is_lost(&self) -> bool {
@@ -162,6 +167,8 @@ pub struct Decoded {
     /// came whether their checksum holds, which it does where only the sync
     /// word is damaged.
     pub header_lost: bool,
+    /// The frame before it was sound, and the end of its audio is in this one.
+    pub(crate) overlaps_sound: bool,
     /// What the syntax of the frame breaks of the constraints the standard
     /// puts on an encoder ([`crate::breach`]); empty for a frame that breaks
     /// none, and for one concealed.
@@ -189,6 +196,8 @@ type Told = (Decorrelation, ProgrammeScope);
 pub struct Decoder {
     imdct: Imdct,
     delay: Vec<[f64; N]>,
+    /// `delay` is of a sound frame.
+    delay_has_sound: bool,
     noise: Noise,
     opts: Options,
     on_crc_error: OnCrcError,
@@ -252,6 +261,7 @@ impl Decoder {
         Self {
             imdct: Imdct::new(),
             delay: Vec::new(),
+            delay_has_sound: false,
             noise: Noise::default(),
             opts,
             on_crc_error: OnCrcError::default(),
@@ -437,6 +447,7 @@ impl Decoder {
         self.last_header = None;
         self.trusted_channels = None;
         self.delay.fill([0.0; N]);
+        self.delay_has_sound = false;
         self.ecpl.reset();
         self.hold = None;
         self.post.reset();
@@ -650,6 +661,7 @@ impl Decoder {
         let layout = (frame.header.acmod, frame.header.lfeon);
         if self.layout != Some(layout) {
             self.delay = vec![[0.0; N]; nch];
+            self.delay_has_sound = false;
             self.layout = Some(layout);
             self.ecpl.reset();
             self.post.settle();
@@ -722,6 +734,7 @@ impl Decoder {
             concealed: concealed.is_some(),
             crc_concealed: matches!(concealed, Some(Concealment::Crc | Concealment::Header)),
             header_lost: concealed == Some(Concealment::Header),
+            overlaps_sound: std::mem::replace(&mut self.delay_has_sound, concealed.is_none()),
             breaches: std::mem::take(&mut frame.breaches),
             seams,
         };
