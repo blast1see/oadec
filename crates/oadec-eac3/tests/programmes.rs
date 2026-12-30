@@ -1319,3 +1319,43 @@ fn r21_p1_a_damaged_beginning_gives_its_bytes_to_one_programme() {
         .sum();
     assert_eq!((silence, r.stats.silence_left_out), (220_768, 89_504));
 }
+
+/// The same where the first programme has frames of one block: the seconds of
+/// the damaged ones before the first layout are then up in one programme and
+/// not in the other, and the two no longer give a frame the same place.
+#[test]
+fn r21_p1_a_late_frame_gives_its_bytes_to_one_programme() {
+    // one block of digital silence, mono
+    let block: Vec<u8> = vec![
+        0x0b, 0x77, 0x00, 0x0b, 0x02, 0x86, 0xc0, 0x00, 0x60, 0x00, 0x03, 0xdf, 0x3e, 0x7c, 0xf9,
+        0xf3, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5a, 0xdf,
+    ];
+    assert!(oadec_eac3::frame::crc_ok(&block, &header(&block)));
+    let second = renumbered(&tones()[0][0], 1);
+    let long = eight_bytes_of(&second);
+    let mut unlike = long.clone();
+    unlike[4] &= !0x30;
+    let mut frames = Vec::new();
+    for _ in 0..370 {
+        frames.extend([block.clone(), long.clone(), unlike.clone()]);
+    }
+    for _ in 0..3 {
+        frames.extend([block.clone(), second.clone()]);
+    }
+    frames.extend(std::iter::repeat_n(eight_bytes_of(&block), 2000));
+    let damaged = (370 * 2 + 2000) * 8;
+    let silent: u64 = (0..2)
+        .map(|programme| {
+            let r = limited(&frames, choose(Some(programme)).unwrap(), false);
+            assert!(r.stats.silence_left_out > 0, "programme {programme}");
+            let concealed = r.groups.iter().filter(|g| g.core().concealed);
+            let silent = concealed.map(|g| g.samples() as u64).sum::<u64>();
+            let leading: u64 = r.groups.iter().map(|g| g.leading_silence).sum();
+            (silent + leading).saturating_sub(192_096)
+        })
+        .sum();
+    assert!(
+        silent <= damaged * 16,
+        "{silent} samples for {damaged} bytes"
+    );
+}

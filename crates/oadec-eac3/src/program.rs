@@ -3471,6 +3471,19 @@ mod tests {
             });
             assert_eq!(kept, want, "core only: {core_only}");
         }
+
+        // a sound frame that does not fit its group is in no output, and no
+        // sound ends in the frame after it
+        let mut dec = r21_p1_limited(0, false, LayoutPolicy::Fixed);
+        assert!(r21_p1_group(&mut dec, 2000, &[true, true]).is_some());
+        let bad = Decoded {
+            concealed: true,
+            ..silence(StreamType::Independent)
+        };
+        let mut misaligned = silence(StreamType::Dependent);
+        misaligned.header.blocks = 1;
+        assert!(r21_p1_group_of(&mut dec, 0, 0, vec![bad, misaligned]).is_some());
+        assert!(r21_p1_group(&mut dec, 0, &[false, false]).is_none());
     }
 
     /// The overlap keeps a group for as many samples as the run of sound
