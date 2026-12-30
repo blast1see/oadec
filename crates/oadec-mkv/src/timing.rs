@@ -62,6 +62,25 @@ pub enum AnomalyKind {
     OutOfRange,
 }
 
+/// Where a block of the track begins, and when: what
+/// [`TrackReader::read_stamped`](crate::TrackReader::read_stamped) tells of
+/// it before its first byte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Stamp {
+    /// Where its first byte is in the track.
+    pub track_offset: u64,
+    /// Where the block begins in the input.
+    pub offset: u64,
+    /// Its timestamp, that of its first frame alone; `None` where it has none
+    /// or one beyond any number a timestamp has.
+    pub timestamp_ns: Option<i128>,
+    /// The step the timestamps of the track are written in, in nanoseconds.
+    pub tick_ns: u64,
+    /// The frames laced in it.
+    pub frames: u64,
+}
+
 /// A block, as its timestamp needs it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Mark {
@@ -79,6 +98,7 @@ pub(crate) struct Clock {
     track_scale: f64,
     codec_delay_ns: u64,
     default_duration_ns: Option<u64>,
+    tick_ns: u64,
     blocks: u64,
     /// The latest end before the last block, and that block's timestamp:
     /// its duration may come after it.
@@ -94,6 +114,8 @@ impl Clock {
             track_scale: track.timestamp_scale,
             codec_delay_ns: track.codec_delay_ns,
             default_duration_ns: track.default_duration_ns,
+            // what a block adds to its cluster makes up for how coarse that is
+            tick_ns: ((scale as f64 * track.timestamp_scale).ceil() as u64).max(1),
             blocks: 0,
             before: None,
             last: None,
@@ -121,7 +143,7 @@ impl Clock {
     }
 
     /// The next block of the track.
-    pub fn block(&mut self, mark: &Mark) {
+    pub fn block(&mut self, mark: &Mark) -> Stamp {
         let block = self.blocks;
         self.blocks += 1;
         let previous_ns = self.timing.last_ns;
@@ -154,6 +176,13 @@ impl Clock {
         self.before = self.timing.end_ns;
         let frames = i128::from(mark.frames);
         self.end(i128::from(self.default_duration_ns.unwrap_or(0)) * frames);
+        Stamp {
+            track_offset: mark.track_offset,
+            offset: mark.offset,
+            timestamp_ns: self.last,
+            tick_ns: self.tick_ns,
+            frames: mark.frames,
+        }
     }
 
     /// The `BlockDuration` of the last block, which stands above the

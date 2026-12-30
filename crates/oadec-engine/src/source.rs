@@ -7,9 +7,13 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context as _;
 
+mod stamps;
 mod track;
 
-pub use track::{MkvTrack, Tracks, arriving, is_matroska, is_matroska_file, opened};
+pub use stamps::{Step, Timestamps, Unmeasured};
+pub use track::{
+    ContainerTrack, MkvTrack, Tracks, arriving, is_matroska, is_matroska_file, opened,
+};
 
 /// What a command line writes for standard input where it would name a file.
 pub const STDIN: &str = "-";

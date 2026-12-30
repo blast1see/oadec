@@ -18,11 +18,11 @@
 //!
 //! Of a track of a Matroska file ([`Source::named`]) `clean` of
 //! [`VerifyReport`] and of [`Metadata`] is said of the file as well: one that
-//! is cut or damaged is not clean, as the commands have it. The reports of a
-//! family that these hold, and the findings of [`Pcm`] and [`Objects`], are
-//! of the stream the track is; what was found of the file is in the
-//! [`MkvTrack`] that [`Source::track`] gives, and
-//! its `note` adds that to findings.
+//! is cut or damaged is not clean, as the commands have it. So it is of the
+//! findings of [`Pcm`] and [`Objects`]. The reports of a family that these
+//! hold are of the stream the track is; what was found of the file is in the
+//! [`MkvTrack`] that [`Source::track`] gives: its `note` adds that to
+//! findings, and its `timestamps` say where the sound lies in the file.
 
 use std::fmt;
 use std::io::Write;

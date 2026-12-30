@@ -1,9 +1,10 @@
-//! A track of a Matroska file as the stream a command reads.
+//! A track of a file as the stream a command reads.
 //!
-//! `oadec-mkv` reads the bytes of one track out of the file. Here is what a
-//! command needs beside them: which file is one, which track is read where
-//! the command line names none, what the file was found to be missing, and
-//! where in the file a place of the track is.
+//! `oadec-mkv` reads the bytes of one track out of a Matroska file. Here is
+//! what a command needs beside them: which file is one, which track is read
+//! where the command line names none, what the file was found to be missing,
+//! where in the file a place of the track is, and what its timestamps say of
+//! the sound ([`stamps`](super::stamps)).
 
 use std::fmt::Write as _;
 use std::fs::File;
@@ -16,6 +17,7 @@ use oadec_mkv::{self as mkv, Codec, Demux, Error, Fault, TrackKind};
 use oadec_truehd::MajorSync;
 use serde_json::{Value, json};
 
+use super::stamps::{Mark, Stamps, Timestamps};
 use super::{STDIN, STDIN_NAME, Walk, Watcher, piped_stdin};
 use crate::integrity::Findings;
 use crate::output::LastBytes;
@@ -30,6 +32,9 @@ const PLACES: usize = 256;
 const SAID: usize = 8;
 /// How far apart in the file the places are that are kept of a track.
 const MARK: u64 = 4 << 20;
+/// How much is asked of the file at a time, and so how many blocks can begin
+/// before the timestamps of them are looked at.
+const CHUNK: usize = 64 << 10;
 /// The characters of a name of the file that a line shows.
 const SHOWN: usize = 120;
 
@@ -168,13 +173,52 @@ fn none_wanted(name: &str, wanted: Option<u64>) -> Result<()> {
     }
 }
 
-/// The track of a Matroska file that is read, and what has been found of
-/// it and of the file. A clone is the same track.
+/// The track of a file that is read, and what has been found of it and of
+/// the file. A clone is the same track.
 #[derive(Clone)]
-pub struct MkvTrack(Arc<State>);
+pub struct ContainerTrack(Arc<State>);
+
+/// The name [`ContainerTrack`] had while only a Matroska file had one.
+pub type MkvTrack = ContainerTrack;
+
+/// What kind of file the track is in, and which one it is there.
+enum TrackSource {
+    Matroska(mkv::Track),
+}
+
+impl TrackSource {
+    const fn number(&self) -> u64 {
+        match self {
+            Self::Matroska(track) => track.number,
+        }
+    }
+
+    /// Its timestamps, before any of it is read.
+    fn stamps(&self) -> Stamps {
+        match self {
+            Self::Matroska(track) => match track.codec {
+                Some(Codec::TrueHd) => Stamps::of_truehd(),
+                _ => Stamps::of_frames(track.default_duration_ns),
+            },
+        }
+    }
+
+    /// The track in a line.
+    fn line(&self) -> String {
+        match self {
+            Self::Matroska(track) => format!("Matroska {}", line(track)),
+        }
+    }
+
+    fn entry(&self) -> Value {
+        match self {
+            Self::Matroska(track) => entry(track),
+        }
+    }
+}
 
 struct State {
-    track: mkv::Track,
+    source: TrackSource,
     /// The size of the file; 0 where it is not known.
     size: u64,
     seen: Mutex<Seen>,
@@ -182,7 +226,6 @@ struct State {
 
 /// What the reader that got the furthest has seen. A command reads its
 /// stream more than once, and what the file is missing is missing once.
-#[derive(Default)]
 struct Seen {
     /// How far that is, in the track.
     at: u64,
@@ -198,15 +241,16 @@ struct Seen {
     ended: bool,
     summary: mkv::Summary,
     last: LastBytes,
+    stamps: Stamps,
 }
 
-impl std::fmt::Debug for MkvTrack {
+impl std::fmt::Debug for ContainerTrack {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "MkvTrack({})", self.0.track.number)
+        write!(f, "ContainerTrack({})", self.0.source.number())
     }
 }
 
-impl MkvTrack {
+impl ContainerTrack {
     /// The track to read of the regular file `file`, called `name`; `None`
     /// where that is no Matroska file.
     pub(super) fn of_file(file: File, name: &str, wanted: Option<u64>) -> Result<Option<Self>> {
@@ -263,17 +307,26 @@ impl MkvTrack {
                     ))
                 })?
         };
-        Ok(Self(Arc::new(State {
-            track,
-            size,
-            seen: Mutex::default(),
-        })))
+        let source = TrackSource::Matroska(track);
+        let seen = Mutex::new(Seen {
+            at: 0,
+            offset: 0,
+            marks: Vec::new(),
+            damages: 0,
+            places: Vec::new(),
+            stopped: None,
+            ended: false,
+            summary: mkv::Summary::default(),
+            last: LastBytes::default(),
+            stamps: source.stamps(),
+        });
+        Ok(Self(Arc::new(State { source, size, seen })))
     }
 
     /// What a report calls the track of the file `name`.
     #[must_use]
     pub fn of(&self, name: &str) -> String {
-        format!("{name} (track {})", self.0.track.number)
+        format!("{name} (track {})", self.0.source.number())
     }
 
     /// The track in the file at `path`, opened anew: it has to be the one
@@ -284,9 +337,12 @@ impl MkvTrack {
     }
 
     fn reader<R: Read + Send + 'static>(&self, demux: Demux<R>) -> Result<Bytes, Error> {
+        let TrackSource::Matroska(track) = &self.0.source;
         Ok(Box::new(TrackBytes {
-            reader: demux.select(self.0.track.key())?,
+            reader: demux.select(track.key())?,
             track: self.clone(),
+            begun: Vec::new(),
+            tick_ns: 0,
             at: 0,
             damages: 0,
             first: None,
@@ -343,11 +399,20 @@ impl MkvTrack {
     /// The line that says which track is read.
     #[must_use]
     pub fn line(&self) -> String {
-        format!("Matroska {}", line(&self.0.track))
+        self.0.source.line()
+    }
+
+    /// What the timestamps of the file say of the sound of the track, as far
+    /// as it was read. It is no finding: nothing about the stream or the exit
+    /// code depends on it.
+    #[must_use]
+    pub fn timestamps(&self) -> Timestamps {
+        self.seen().stamps.found()
     }
 
     /// What a run says of the file once the track is read: where it is
-    /// damaged, and what may be missing without a sign of damage.
+    /// damaged, what may be missing without a sign of damage, and where the
+    /// timestamps part from the sound.
     #[must_use]
     pub fn said(&self) -> Vec<String> {
         let seen = self.seen();
@@ -385,6 +450,7 @@ impl MkvTrack {
                  is there was not read: it can be another file joined to this one"
             ));
         }
+        said.extend(seen.stamps.found().said());
         said
     }
 
@@ -392,7 +458,7 @@ impl MkvTrack {
     #[must_use]
     pub fn to_json(&self) -> Value {
         let seen = self.seen();
-        let mut of = entry(&self.0.track);
+        let mut of = self.0.source.entry();
         let mut damaged: Vec<Value> = seen
             .places
             .iter()
@@ -423,6 +489,7 @@ impl MkvTrack {
             "unknown_elements": seen.summary.unknown_elements,
             "stray_blocks": seen.summary.stray_blocks,
             "data_after_segment": seen.summary.data_after_segment,
+            "timestamps": seen.stamps.found().to_json(),
         });
         of
     }
@@ -449,11 +516,15 @@ impl MkvTrack {
 
 /// The bytes of a track. Damage the file can be read past is counted and
 /// passed over, and a cut ends the track: what was read is sound, and what
-/// is wrong is the [`MkvTrack`]'s to say. Before the first byte both are
+/// is wrong is the [`ContainerTrack`]'s to say. Before the first byte both are
 /// errors, since nothing was read.
 struct TrackBytes<R> {
     reader: mkv::TrackReader<R>,
-    track: MkvTrack,
+    track: ContainerTrack,
+    /// The blocks that began in the last read, until the track is told.
+    begun: Vec<Mark>,
+    /// The step their timestamps are written in.
+    tick_ns: u64,
     at: u64,
     damages: u64,
     /// The first damage, as long as no byte was given.
@@ -466,11 +537,29 @@ impl<R> TrackBytes<R> {
         let mut seen = self.track.seen();
         let begin = self.at;
         self.at += bytes.len() as u64;
+        // another reader may have given the first of them
+        let mut at = seen.at;
+        if !self.begun.is_empty() {
+            seen.stamps.count_in(self.tick_ns);
+        }
+        for mark in self.begun.drain(..) {
+            if mark.track_offset < at {
+                continue;
+            }
+            let next = mark.track_offset;
+            seen.stamps
+                .read(&bytes[(at - begin) as usize..(next - begin) as usize]);
+            seen.stamps.mark(mark);
+            at = next;
+        }
         if self.at > seen.at {
-            // another reader may have given the first of them
+            seen.stamps.read(&bytes[(at - begin) as usize..]);
             let known = (seen.at - begin) as usize;
             seen.last.push(&bytes[known..]);
             seen.at = self.at;
+        }
+        if ended && self.at == seen.at {
+            seen.stamps.finish();
         }
         if let Some(Error::Damaged {
             offset,
@@ -510,7 +599,22 @@ impl<R: Read> Read for TrackBytes<R> {
         // a short read is the end of the track, or an error behind it
         let mut n = 0;
         while n < buf.len() {
-            match self.reader.read(&mut buf[n..]) {
+            let to = buf.len().min(n + CHUNK);
+            let (begun, tick_ns) = (&mut self.begun, &mut self.tick_ns);
+            let read = self.reader.read_stamped(&mut buf[n..to], |stamp| {
+                *tick_ns = stamp.tick_ns;
+                // of blocks without a byte the last is the one that counts
+                if begun.last().map(|of: &Mark| of.track_offset) == Some(stamp.track_offset) {
+                    begun.pop();
+                }
+                begun.push(Mark {
+                    track_offset: stamp.track_offset,
+                    offset: stamp.offset,
+                    timestamp_ns: stamp.timestamp_ns.and_then(|ns| ns.try_into().ok()),
+                    frames: stamp.frames,
+                });
+            });
+            match read {
                 Ok(0) => {
                     self.tell(&[], None, true);
                     if self.at == 0
@@ -549,7 +653,7 @@ impl<R: Read> Read for TrackBytes<R> {
 #[derive(Debug)]
 struct InFile {
     watcher: Arc<dyn Watcher>,
-    track: MkvTrack,
+    track: ContainerTrack,
 }
 
 impl Watcher for InFile {
@@ -586,7 +690,7 @@ impl Watcher for InFile {
 
 struct WalkInFile {
     walk: Box<dyn Walk>,
-    track: MkvTrack,
+    track: ContainerTrack,
     /// The byte of the track up to which nothing new is to be told.
     next: u64,
 }

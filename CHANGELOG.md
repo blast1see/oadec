@@ -15,6 +15,16 @@ Semantic Versioning.
   standard, written without sight of the decoder: the pointers, gains, codes and
   coefficients of 25 305 real frames agree, but for the choices `docs/eac3.md`
   lists. The decoder is unchanged.
+- A decode of a Matroska file says where its sound lies: when it begins, and
+  where the timestamps of the file leave a gap or an overlap or drift away from
+  it. It is `timestamps` in the `container` of a report, and a line on standard
+  error where there is something to say. Where the timestamps cannot be held
+  against the sound, the report says why and gives no measurement. Neither the
+  output nor the exit code changes. `oadec_mkv::TrackReader::read_stamped` tells
+  of each block as it begins, and `ContainerTrack::timestamps` gives what was
+  found.
+- `oadec_truehd::extract::Framer` finds the access units of a stream in bytes
+  that are somebody else's, as an `Extractor` does in its own.
 
 ### Changed
 
@@ -22,6 +32,7 @@ Semantic Versioning.
   with the Matroska file the stream was read from, as the exit code of `decode`
   has. A program that adds it by itself with `MkvTrack::note` counts it twice:
   leave that call out for these two.
+- `oadec_engine::source::MkvTrack` is another name of `ContainerTrack`.
 
 ## [0.23.0] - 2026-12-30
 

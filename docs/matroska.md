@@ -47,7 +47,8 @@ have to escape, are replaced by U+FFFD.
 The track that is read is said on standard error, and the reports call the
 stream `film.mkv (track 2)`. With `--json` the reports of `info`, `verify`,
 `au`, `emdf`, `oamd` and `decode` have it as `track`: what `--tracks` lists of
-it, and in `container` what the file came to. Offsets and sizes in a report are those of the
+it, and in `container` what the file came to, its
+[timestamps](#where-the-sound-lies) among it. Offsets and sizes in a report are those of the
 track, as `mkvextract` writes it, but for the ones in `container`, which are
 places in the Matroska file.
 
@@ -117,14 +118,96 @@ places of it, with their offsets in the file. An output is protected against
 taking the place of the file itself, whichever track is read. Progress is
 measured in the bytes of the file.
 
+### Where the sound lies
+
+A decode gives the sound of a track from its first sample to its last, one
+after another. When it is to be heard is in the timestamps of the file, and a
+file of samples does not have them. So a run holds the timestamps against the
+sound and says where the two part. This is the sound's side of whether it is in
+time with the picture: the picture itself is not looked at.
+
+- **Where it begins**: the first timestamp of the track, with the
+  `CodecDelay` taken off. A decode begins there, and not at the start of the
+  film. A block without a byte has no sound, and its timestamp does not count.
+- **A gap or an overlap**: the timestamps leave more time from one block to the
+  next than there is sound in between, or less. A block that was taken out
+  leaves a gap of its length. One timestamp that is out of line, with the next
+  one in line again, is counted as stray and is neither.
+- **Drift**: what the timestamps run away from the sound little by little, the
+  gaps and overlaps taken off, as they do where a clock was a little off.
+
+They are written in steps (`tick_ns`): `TimestampScale` times the
+`TrackTimestampScale` of the track, a millisecond in nearly every file. What
+one timestamp and the next part from the sound by no more than that is
+rounding, and a gap or an overlap is known as exactly as that. A drift counts
+as one where it is more than a step for each stretch between two of them.
+
+That is as well what drift cannot be told by: where it comes to more than a
+step from one block to the next, it is counted as gaps or overlaps, in part or
+altogether. Sound made for film speed in a file at the speed of PAL drifts by
+4 %, so 1.3 ms in a block of 32 ms, and is reported as a gap every third block
+and the rest as drift. In a file whose steps are much finer than a millisecond
+a drift of a thousandth is gaps and nothing else. Many gaps of a few steps
+each, at an even distance, are one drift.
+
+The sound of a TrueHD track is counted by its access units, found by the same
+code that finds them for the decoder: units in damage that it passes over are
+not there, and neither is one the track is cut in. A unit that repeats another
+at a seamless branch is one, though a decode leaves it out. A timestamp is that
+of the unit that begins at the first byte of its block. The frames laced behind
+the first have none of their own, and are counted (`derived_frames`).
+
+The frames of an AC-3 or E-AC-3 track are not looked into: each lasts the
+`DefaultDuration` of the track, right or wrong, and where the file states none,
+only the beginning is known. All the frames a block says it laces are counted
+with its first byte, so a file cut in such a block has up to that much less
+sound than the report says.
+
+Where the timestamps cannot be held against the sound, `why_not` has the
+reason, and nothing is made up: there are then no gaps, overlaps, stray
+timestamps, drift or length, not even of the part before, and only the blocks
+are counted. The reasons are that
+
+- no block has a timestamp. One more than 292 years from 0 does not count;
+- the file does not say how long a frame is, of a track whose frames are not
+  looked into;
+- fewer than two blocks begin with a unit, and others do not. One block alone
+  is held against its unit, and has no drift;
+- more than 32 blocks began before it could be told whether a unit begins at
+  the first of them. That takes some 70 bytes of a stream that was just begun
+  or lost, so blocks of a byte or two. The blocks inside a unit that has begun
+  do not wait, and neither do those in bytes that are passed over.
+
+None of this is a finding. It changes neither the output nor the exit code.
+With `--json` it is `timestamps` in `container`, with the first 256 gaps and
+overlaps and their places in the file, in the track and in the sound. As text
+there are up to four lines on standard error, for where the sound begins, the
+gaps, the overlaps, and the drift:
+
+```text
+timestamps: the sound begins at 0.083 s of the file
+timestamps: 1 gap in the sound, 0.005 s in all; the first before 0.205 s of the file, at byte 98310
+```
+
+There is none where the sound begins with the file and goes on as its
+timestamps say. A drift of up to 10 ms has no line either: it is in the report,
+and too short to matter to who only reads the lines. Where nothing was
+measured one line says why, `timestamps: not held against the sound, since`
+the reason, but for a file without timestamps, and for one that leaves the
+length of a frame out, which is no trouble with it.
+
+What is found does not depend on the number of threads or on how the file is
+read. A run that stops before the end of the track says it of what it read.
+
 ### In the library
 
 `Source::named` of `oadec-engine` gives the track as the source of any call,
-and `Source::track` what was found of it and of the file. `verify` and
+and `Source::track` what was found of it and of the file, `timestamps` of it
+where the sound lies. `verify` and
 `metadata` say `clean` of the file too, and `info` of a `VerifyReport` has the
 `track` of the command. The findings of a decode (`Pcm`, `Objects`) are of the
 stream and of the file. The reports of a family (`api::emdf`, `api::oamd`,
-`api::verify`) are of the stream; `MkvTrack::note` adds to findings what is
+`api::verify`) are of the stream; `ContainerTrack::note` adds to findings what is
 wrong with the file, and is not called on those of a decode, which have it.
 
 ## What is read
@@ -140,7 +223,9 @@ wrong with the file, and is not called on those of a decode, which have it.
   again is asked for the same key, so that another track of the same number is
   not taken for the first. The number is the `TrackNumber`, not the id
   `mkvextract` counts by.
-- `TrackReader` is a `Read` of the track. `ending()`, `summary()` and
+- `TrackReader` is a `Read` of the track. `read_stamped()` reads the same way
+  and tells of every block as it begins where that is in the track and in the
+  file, and its timestamp. `ending()`, `summary()` and
   `timing()` say how it ended, what was read and what the timestamps are, and
   `input_offset()` how far into the file it has come, which is what a progress
   display needs: a track is a small part of a film.
@@ -233,7 +318,8 @@ first and the last one, the latest end (with `BlockDuration`, or
 goes back, is missing or is out of range, with a count of all. It does not
 grow with the track. Only the first frame of a lace has a timestamp. A gap
 between timestamps is not looked for here: that takes the length of the coded
-frames, which the reader does not know.
+frames, which the reader does not know. The engine
+[looks for it](#where-the-sound-lies).
 
 When `Info` cannot be found, `timestamp_scale_ns()` is `None` and a tick is
 taken as a millisecond.
@@ -254,6 +340,8 @@ with arithmetic that cannot run over.
 | Bytes put back before a frame | 4 KiB, and 8 times what the block holds of it |
 | A block of the track that is read | 16 MiB, passed on in pieces |
 | Timestamp anomalies kept | 256 |
+| Gaps and overlaps kept | 256 |
+| Blocks that wait for a unit of the sound | 32 |
 
 What is done with each class of broken file, before the first byte of sound
 and after it. "Refused" is an error from `probe` or `select`; "damage" is

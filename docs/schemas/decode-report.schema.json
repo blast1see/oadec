@@ -476,7 +476,7 @@
         "container": {
           "description": "What the file came to; offsets are in the file",
           "type": "object",
-          "required": ["end", "cut_at", "damages", "damaged_at", "unknown_elements", "stray_blocks", "data_after_segment"],
+          "required": ["end", "cut_at", "damages", "damaged_at", "unknown_elements", "stray_blocks", "data_after_segment", "timestamps"],
           "properties": {
             "end": {"description": "How the track ended: with the file, where the file is cut, at damage that cannot be read past, or the decode stopped before", "enum": ["clean", "cut", "damaged", "not_reached"]},
             "cut_at": {"description": "Where a cut file ends", "type": ["integer", "null"], "minimum": 0},
@@ -497,10 +497,52 @@
             },
             "unknown_elements": {"description": "Elements passed over that the format does not have there", "type": "integer", "minimum": 0},
             "stray_blocks": {"description": "Blocks passed over of a track that is not in the list", "type": "integer", "minimum": 0},
-            "data_after_segment": {"description": "Where something follows the end of the Segment, or null", "type": ["integer", "null"], "minimum": 0}
+            "data_after_segment": {"description": "Where something follows the end of the Segment, or null", "type": ["integer", "null"], "minimum": 0},
+            "timestamps": {"$ref": "#/$defs/timestamps"}
           },
           "additionalProperties": false
         }
+      },
+      "additionalProperties": false
+    },
+    "timestamps": {
+      "description": "What the timestamps of the file say of the sound of the track, as far as it was read; no part of the verdict. Times are in nanoseconds",
+      "type": "object",
+      "required": ["first_ns", "last_ns", "tick_ns", "sound_ns", "basis", "why_not", "blocks", "derived_frames", "unmatched_blocks", "gaps", "gaps_ns", "overlaps", "overlaps_ns", "steps", "stray_timestamps", "drift_ns", "drifts"],
+      "properties": {
+        "first_ns": {"description": "The first timestamp of a block with sound: when that begins", "type": ["integer", "null"]},
+        "last_ns": {"description": "The last one: when the last of them begins", "type": ["integer", "null"]},
+        "tick_ns": {"description": "The step the timestamps are written in; 0 where none was read", "type": "integer", "minimum": 0},
+        "sound_ns": {"description": "How much sound was read; null where why_not says so", "type": ["integer", "null"], "minimum": 0},
+        "basis": {"description": "What that is counted by: the units of the stream, or the DefaultDuration of a frame", "enum": ["units", "default_duration"]},
+        "why_not": {"description": "Why the timestamps could not be held against the sound; null where they were. Where it is said, gaps, overlaps, steps and stray timestamps are 0 or empty, and drift_ns is null", "type": ["string", "null"]},
+        "blocks": {"description": "Blocks with a timestamp that begin with a unit of the sound", "type": "integer", "minimum": 0},
+        "derived_frames": {"description": "Frames laced behind the first of their block, which have no timestamp of their own", "type": "integer", "minimum": 0},
+        "unmatched_blocks": {"description": "Blocks that begin where no unit of the sound does", "type": "integer", "minimum": 0},
+        "gaps": {"description": "Places where the timestamps leave more time than there is sound", "type": "integer", "minimum": 0},
+        "gaps_ns": {"type": "integer", "minimum": 0},
+        "overlaps": {"description": "Places where they leave less", "type": "integer", "minimum": 0},
+        "overlaps_ns": {"type": "integer", "minimum": 0},
+        "steps": {
+          "description": "The first of the gaps and overlaps",
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": ["track_offset", "offset", "timestamp_ns", "sound_ns", "length_ns"],
+            "properties": {
+              "track_offset": {"description": "The first byte of the track behind it", "type": "integer", "minimum": 0},
+              "offset": {"description": "The block of that byte, in the file", "type": "integer", "minimum": 0},
+              "timestamp_ns": {"description": "The timestamp of that block", "type": "integer"},
+              "sound_ns": {"description": "The sound of the track before it", "type": "integer", "minimum": 0},
+              "length_ns": {"description": "Above 0 a gap, below 0 an overlap; as exact as the timestamps", "type": "integer"}
+            },
+            "additionalProperties": false
+          }
+        },
+        "stray_timestamps": {"description": "Single timestamps out of line, where the next is in line again", "type": "integer", "minimum": 0},
+        "drift_ns": {"description": "How far the timestamps ran from the sound beside the gaps and overlaps; above 0 they are longer; null where why_not says so and where fewer than two were held against it", "type": ["integer", "null"]},
+        "drifts": {"description": "Whether that is more than rounding", "type": "boolean"}
       },
       "additionalProperties": false
     },
