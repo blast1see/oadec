@@ -446,25 +446,19 @@ pub(crate) fn for_each_container(
     source: &Source,
     on_container: impl FnMut(&Site, ContainerResult),
 ) -> Result<Walk> {
-    let bytes = source
-        .size()
-        .with_context(|| format!("opening {}", source.name()))?;
-    let mut walk = containers_by(
+    containers_by(
         |frame| {
             crate::eac3::for_each_frame(source, frame)
                 .with_context(|| format!("reading {}", source.name()))
         },
         on_container,
-    )?;
-    walk.bytes = bytes;
-    Ok(walk)
+    )
 }
 
 pub(crate) use crate::pipeline::{FrameFn, UnitFn};
 
 /// [`for_each_container`] of the syncframes `drive` hands over, as a walk over
-/// a file or a pass over a stream read once does; the walk it returns says
-/// nothing of the length of the stream (`bytes` is 0).
+/// a file or a pass over a stream read once does.
 pub(crate) fn containers_by(
     drive: impl FnOnce(FrameFn<'_>) -> Result<(u64, u64, u64)>,
     mut on_container: impl FnMut(&Site, ContainerResult),
@@ -478,6 +472,7 @@ pub(crate) fn containers_by(
     let mut substreams: BTreeMap<(bool, u8), SubstreamContainers> = BTreeMap::new();
     let (_, sync_errors, skipped) = drive(&mut |_, frame, header| {
         walk.frames += 1;
+        walk.bytes += frame.len() as u64;
         let dependent = header.stream_type == StreamType::Dependent;
         if dependent {
             walk.dependent_frames += 1;
@@ -536,6 +531,8 @@ pub(crate) fn containers_by(
     })?;
     walk.sync_errors = sync_errors;
     walk.skipped_bytes = skipped;
+    // what is no frame was skipped, up to the end of the stream
+    walk.bytes += skipped;
     // A substream carries EMDF when a container opens in it, or when its frames
     // declare a JOC extension, which rides in one: the metadata of a programme
     // rides in one substream (TS 103 420 clauses 8.2 and 8.3.1), and the skip
@@ -613,7 +610,7 @@ fn report_truehd(source: &Source, opts: &Options, out: &mut dyn Write) -> Result
         out,
         started,
         |walk| crate::input::for_each_unit(source, |unit| walk(&unit)),
-        |_| source.size().unwrap_or(0),
+        |pass| pass.file_bytes,
         || crate::verify::join_stream_check(check),
     )
 }
@@ -902,8 +899,7 @@ pub fn report_from(
             out,
             started,
             |on_container| {
-                let mut bytes = 0;
-                let mut walk = containers_by(
+                containers_by(
                     |frame| {
                         let mut on = OnFrame(frame);
                         let end = Pass::run(
@@ -912,13 +908,10 @@ pub fn report_from(
                             watcher,
                             &mut [&mut on, checking(&mut check.borrow_mut())?],
                         )?;
-                        bytes = end.bytes;
                         Ok(ac3_totals(&end))
                     },
                     on_container,
-                )?;
-                walk.bytes = bytes;
-                Ok(walk)
+                )
             },
             verdict,
         ),

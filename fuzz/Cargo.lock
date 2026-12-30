@@ -130,6 +130,7 @@ dependencies = [
  "oadec-eac3",
  "oadec-emdf",
  "oadec-joc",
+ "oadec-mkv",
  "oadec-render",
  "oadec-spatial",
  "oadec-truehd",

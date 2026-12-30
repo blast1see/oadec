@@ -19,7 +19,7 @@ use anyhow::{Context, Result};
 use oadec_engine::api::{PcmFile, PcmOptions, PcmSink, Verdict};
 use oadec_engine::integrity::{OutputFile, Reason, Record, WrittenOutput};
 use oadec_engine::output::{Clipping, Converter, Cut, NewFile, PcmForm};
-use oadec_engine::source::{STDIN, STDIN_NAME, Watcher, piped_stdin};
+use oadec_engine::source::{STDIN, STDIN_NAME, piped_stdin};
 use oadec_engine::stream::{
     LayoutChange, PcmFrame, StreamEnd, StreamEvent, StreamOptions, StreamSink, decode_reader,
     stream_wave_header,
@@ -549,8 +549,8 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
     } else {
         oadec_engine::output::OutputGuard::default()
     };
-    let (reader, name, size): (Box<dyn io::Read + Send>, String, Option<u64>) = match stdin {
-        Some(stdin) => (Box::new(stdin), STDIN_NAME.to_string(), None),
+    let (file, name, size) = match stdin {
+        Some(_) => (None, STDIN_NAME.to_string(), None),
         None => {
             let name = asked.file.display().to_string();
             let file = File::open(&asked.file).with_context(|| format!("opening {name}"))?;
@@ -559,7 +559,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
                     .with_context(|| format!("opening {name}"))?;
             }
             let size = file.metadata().ok().map(|m| m.len());
-            (Box::new(file), name, size)
+            (Some(file), name, size)
         }
     };
     check_reports(
@@ -568,6 +568,15 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         asked.pipeline_stats.as_deref(),
     )?;
     crate::outcome::recorded_in(input.record());
+    let crate::Opened {
+        reader,
+        name,
+        watcher,
+        track,
+    } = crate::opened(file, name, Arc::new(Terminal))?;
+    if let Some(track) = &track {
+        input = input.of_track(track);
+    }
     // the guard of an output to a file looks at the end of a file input; the
     // samples of a pipe have none
     let reader = input.follow(reader);
@@ -580,7 +589,6 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
             input.clone(),
         )))
     };
-    let watcher: Arc<dyn Watcher> = Arc::new(Terminal);
     let options = StreamOptions {
         name: name.clone(),
         pcm: asked.pcm.clone(),
@@ -620,7 +628,7 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         }
         sink.streamed.record(input.record());
     }
-    let end = match decoded {
+    let mut end = match decoded {
         Ok(end) => end,
         Err(e) if to_stdout && pipe::receiver_closed(&e) => {
             writeln!(
@@ -650,6 +658,13 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
             return Err(oadec_engine::output::carrying(e, lines));
         }
     };
+    if let Some(track) = &track {
+        for line in track.said() {
+            writeln!(sink.err, "{line}")?;
+        }
+        track.note(&mut end.findings);
+        crate::tell_of_the_file(track);
+    }
     input.record().found(None, &end.findings);
     input.record().dropped_delay(None, end.dropped_delay());
     let parts = match &sink.target {
@@ -683,6 +698,9 @@ pub(crate) fn decode(asked: Asked, err: &mut dyn Write) -> Result<ExitCode> {
         report["clipped"] = clipped_json(&c);
     }
     report["delivery"] = input.record().delivery().to_json();
+    if let Some(track) = &track {
+        report["track"] = track.to_json();
+    }
     let printed = asked
         .report
         .as_ref()
