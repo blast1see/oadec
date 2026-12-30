@@ -443,6 +443,54 @@ fn an_input_that_seeks_is_read_from_where_it_stands() {
     assert_eq!(bytes, b"soundtrack");
 }
 
+/// Every block is told of as it begins, before its bytes: where it is, when,
+/// and how many frames it laces, one without a byte as well.
+#[test]
+fn a_block_is_told_of_as_it_begins() {
+    let blocks = [
+        simple(1, 9, Lacing::None, &[b"picture"]),
+        simple(2, 3, Lacing::Xiph, &[b"one", b"and two"]),
+        simple(2, 5, Lacing::None, &[b""]),
+        simple(2, -4, Lacing::None, &[b"three"]),
+    ];
+    // a tick of the track is two and a half of the file, or less than one
+    for (scale, tick_ns, third) in [
+        (2.5f64, 2_500_000, 30_000_000),
+        (0.5, 1_000_000, 38_000_000),
+    ] {
+        let of_track = el(0x23_314f, &scale.to_be_bytes());
+        let file = file(
+            &with_video(2, "A_TRUEHD", &of_track),
+            &[cluster(40, &blocks)],
+        );
+        let demux = Demux::probe(&file[..]).unwrap();
+        let key = demux.tracks()[1].key();
+        let mut reader = demux.select(key).unwrap();
+        let (mut stamps, mut bytes) = (Vec::new(), Vec::new());
+        loop {
+            let mut few = [0; 4];
+            let n = reader.read_stamped(&mut few, |of| stamps.push(of)).unwrap();
+            if n == 0 {
+                break;
+            }
+            // none is told of behind what was read
+            assert!(stamps.last().unwrap().track_offset < (bytes.len() + n) as u64);
+            bytes.extend_from_slice(&few[..n]);
+        }
+        assert_eq!(bytes, b"oneand twothree");
+        let told: Vec<_> = stamps
+            .iter()
+            .map(|of| (of.track_offset, of.frames))
+            .collect();
+        assert_eq!(told, [(0, 2), (10, 1), (10, 1)]);
+        assert!(stamps.iter().all(|of| of.tick_ns == tick_ns));
+        assert_eq!(stamps[2].timestamp_ns, Some(third));
+        for (of, block) in stamps.iter().zip(&blocks[1..]) {
+            assert!(file[of.offset as usize..].starts_with(block));
+        }
+    }
+}
+
 /// How far the input is read, for whoever shows it: past what was given
 /// out, never back, and to the end, by seek and by pipe alike.
 #[test]
