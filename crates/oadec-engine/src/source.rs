@@ -5,6 +5,12 @@ use std::io::{self, Cursor, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use anyhow::Context as _;
+
+mod track;
+
+pub use track::{MkvTrack, Tracks, arriving, is_matroska, is_matroska_file, opened};
+
 /// What a command line writes for standard input where it would name a file.
 pub const STDIN: &str = "-";
 
@@ -26,6 +32,10 @@ const HEAD: usize = crate::eac3::SNIFF_BYTES;
 /// work; and `verify --decode` decodes beside its scan. So a source is
 /// something that opens again at its beginning as often as it is asked, and
 /// that a second thread can hold: a clone of one is the same stream.
+///
+/// The stream can be a track of a Matroska file ([`Source::track`]). What is
+/// read is then the bytes of the track alone, and the offsets and sizes told
+/// of the stream are those of the track.
 #[derive(Debug, Clone)]
 pub struct Source {
     name: String,
@@ -35,6 +45,8 @@ pub struct Source {
     watcher: Option<Arc<dyn Watcher>>,
     redirected_input: crate::output::OutputGuard,
     record: crate::integrity::Record,
+    /// The track of a Matroska file the stream is, where it is one.
+    track: Option<MkvTrack>,
 }
 
 /// Who is told how far a walk over a source has got.
@@ -130,6 +142,9 @@ enum From {
     Pieces(Arc<[Box<[u8]>]>),
     /// A stream that can be read past its head once (see [`Source::once`]).
     Once(Arc<OnceStream>),
+    /// The track of the Matroska file at the path; which, [`Source::track`]
+    /// has.
+    Track(PathBuf),
 }
 
 /// The stream of [`Source::once`]: its head, held to be read as often as
@@ -169,6 +184,7 @@ impl Source {
             watcher: None,
             redirected_input: crate::output::OutputGuard::default(),
             record: crate::integrity::Record::default(),
+            track: None,
         }
     }
 
@@ -179,13 +195,17 @@ impl Source {
     /// When the file input cannot be inspected or held for reading.
     pub fn output_guard(&self) -> io::Result<crate::output::OutputGuard> {
         let guard = match &self.from {
-            From::File(path) => crate::output::OutputGuard::for_input(path)?,
+            From::File(path) | From::Track(path) => crate::output::OutputGuard::for_input(path)?,
             // what is in memory tells its end as the file would
             From::Memory(bytes) => self.redirected_input.ending_in(|last| last.push(bytes)),
             From::Pieces(pieces) => self
                 .redirected_input
                 .ending_in(|last| pieces.iter().for_each(|piece| last.push(piece))),
             From::Once(stream) => self.redirected_input.ending_as_read(&stream.last),
+        };
+        let guard = match &self.track {
+            Some(track) => guard.of_track(track),
+            None => guard,
         };
         Ok(guard.recorded(&self.record))
     }
@@ -206,37 +226,72 @@ impl Source {
             watcher: None,
             redirected_input: crate::output::OutputGuard::default(),
             record: crate::integrity::Record::default(),
+            track: None,
         }
     }
 
     /// The stream a command line names: the file at `path`, or standard
-    /// input where the path is `-`.
+    /// input where the path is `-`. Of a Matroska file it is the track
+    /// numbered `track`, or the one that is chosen without a number
+    /// (docs/matroska.md). A named pipe can be read once, so it is taken into
+    /// memory as standard input is.
     ///
     /// # Errors
-    /// What [`Source::stdin`] gives; a file is not looked at here.
-    pub fn named(path: &Path) -> io::Result<Self> {
+    /// What [`Source::stdin`] gives, what opening the file gives, and of a
+    /// Matroska file what stands in the way of reading a track of it. A file
+    /// that is not one is not looked at past its first bytes, and one that is
+    /// not there is the complaint of whoever reads it first.
+    pub fn named(path: &Path, track: Option<u64>) -> anyhow::Result<Self> {
         if path.as_os_str() == STDIN {
-            Self::stdin()
-        } else {
-            Ok(Self::file(path))
+            return Self::stdin(track);
         }
+        let source = Self::file(path);
+        let open = match File::open(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(source),
+            open => open.with_context(|| format!("opening {}", source.name))?,
+        };
+        if !open.metadata().is_ok_and(|of| of.is_file()) {
+            let (reader, track) = arriving(open, &source.name, track)?;
+            let read = Self::read_whole(&source.name, reader)
+                .map_err(|e| crate::pipeline::read_error(&source.name, e))?;
+            return Ok(read.of_track(track));
+        }
+        let track = MkvTrack::of_file(open, &source.name, track)?;
+        Ok(match &track {
+            Some(_) => Self {
+                from: From::Track(path.to_path_buf()),
+                ..source
+            }
+            .of_track(track),
+            None => source,
+        })
     }
 
-    /// Standard input, read to its end.
+    /// The source as what `track` gives, where there is one.
+    fn of_track(mut self, track: Option<MkvTrack>) -> Self {
+        if let Some(track) = &track {
+            self.name = track.of(&self.name);
+        }
+        self.track = track;
+        self
+    }
+
+    /// Standard input, read to its end; of a Matroska file, the track that
+    /// [`Source::named`] would read, and nothing else of it.
     ///
     /// A command reads its stream more than once and a pipe can be read
     /// once, so the stream is taken into memory whole before the command
     /// starts, and stays there for as long as the command runs.
     ///
     /// # Errors
-    /// When standard input is a terminal, which has no stream to give, and
-    /// when reading it fails.
-    pub fn stdin() -> io::Result<Self> {
+    /// When standard input is a terminal, which has no stream to give, when
+    /// reading it fails, and when no track of a Matroska file can be read.
+    pub fn stdin(track: Option<u64>) -> anyhow::Result<Self> {
         let redirected_input = crate::output::OutputGuard::for_stdin()?;
-        let mut source = Self::read_whole(STDIN_NAME, piped_stdin()?.lock())
-            .map_err(|e| io::Error::new(e.kind(), format!("reading standard input: {e}")))?;
+        let (reader, track) = arriving(piped_stdin()?, STDIN_NAME, track)?;
+        let mut source = Self::read_whole(STDIN_NAME, reader).map_err(of_stdin)?;
         source.redirected_input = redirected_input;
-        Ok(source)
+        Ok(source.of_track(track))
     }
 
     /// Standard input, to be read once as it arrives: the head that tells
@@ -244,13 +299,21 @@ impl Source {
     /// reads past it (see [`Source::once`]).
     ///
     /// # Errors
-    /// When standard input is a terminal, and when reading its head fails.
-    pub fn stdin_once() -> io::Result<Self> {
+    /// When standard input is a terminal, when reading its head fails, and
+    /// when no track of a Matroska file can be read.
+    pub fn stdin_once(track: Option<u64>) -> anyhow::Result<Self> {
         let redirected_input = crate::output::OutputGuard::for_stdin()?;
-        let mut source = Self::once(STDIN_NAME, piped_stdin()?)
-            .map_err(|e| io::Error::new(e.kind(), format!("reading standard input: {e}")))?;
+        let (reader, track) = arriving(piped_stdin()?, STDIN_NAME, track)?;
+        let mut source = Self::once(STDIN_NAME, reader).map_err(of_stdin)?;
         source.redirected_input = redirected_input;
-        Ok(source)
+        Ok(source.of_track(track))
+    }
+
+    /// The track of a Matroska file the stream is; `None` where the source is
+    /// the stream itself.
+    #[must_use]
+    pub const fn track(&self) -> Option<&MkvTrack> {
+        self.track.as_ref()
     }
 
     /// A stream that is read once, as it arrives, under the name a report
@@ -291,6 +354,7 @@ impl Source {
             watcher: None,
             redirected_input: crate::output::OutputGuard::default(),
             record: crate::integrity::Record::default(),
+            track: None,
         })
     }
 
@@ -327,14 +391,20 @@ impl Source {
             watcher: None,
             redirected_input: crate::output::OutputGuard::default(),
             record: crate::integrity::Record::default(),
+            track: None,
         })
     }
 
     /// The same stream with someone to tell how far each walk over it has
-    /// got. A clone of the source has the same watcher.
+    /// got. A clone of the source has the same watcher. Of a track it is told
+    /// how far the walk has got in the Matroska file.
     #[must_use]
     pub fn watched(mut self, watcher: Arc<dyn Watcher>) -> Self {
-        self.watcher = Some(watcher);
+        self.watcher = Some(match (&self.track, &self.from) {
+            // in memory the track is all there is to walk over
+            (None, _) | (_, From::Pieces(_)) => watcher,
+            (Some(track), _) => track.watched(watcher),
+        });
         self
     }
 
@@ -370,6 +440,10 @@ impl Source {
                 at: 0,
                 rest: None,
             }),
+            From::Track(path) => {
+                let track = self.track.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+                Reader::Track(TrackReader(track.open(path)?))
+            }
         })
     }
 
@@ -378,7 +452,9 @@ impl Source {
     /// by a path as well, and may even tell a size.
     pub(crate) fn is_at_hand(&self) -> bool {
         match &self.from {
-            From::File(path) => std::fs::metadata(path).is_ok_and(|of| of.is_file()),
+            From::File(path) | From::Track(path) => {
+                std::fs::metadata(path).is_ok_and(|of| of.is_file())
+            }
             From::Memory(_) | From::Pieces(_) => true,
             From::Once(_) => false,
         }
@@ -394,7 +470,7 @@ impl Source {
             From::Memory(bytes) => bytes.len() as u64,
             From::Pieces(pieces) => pieces.iter().map(|p| p.len() as u64).sum(),
             // not known until the stream has ended; a walk is told 0
-            From::Once(_) => {
+            From::Once(_) | From::Track(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
                     "the size of a stream read as it arrives is not known",
@@ -419,6 +495,11 @@ pub fn piped_stdin() -> io::Result<io::Stdin> {
         ));
     }
     Ok(stdin)
+}
+
+/// `e`, met while standard input was read.
+fn of_stdin(e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("reading standard input: {e}"))
 }
 
 /// Reads `from` to its end in pieces of `len` bytes; the last holds what was
@@ -520,6 +601,7 @@ impl Read for OnceReader {
 
 /// A [`Source`] opened for reading.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Reader {
     /// A file.
     File(File),
@@ -529,6 +611,18 @@ pub enum Reader {
     Pieces(Pieces),
     /// A stream read once, as it arrives.
     Once(OnceReader),
+    /// A track of a Matroska file.
+    Track(TrackReader),
+}
+
+/// A track of a Matroska file opened for reading: its bytes, and nothing else
+/// of the file.
+pub struct TrackReader(Box<dyn Read + Send>);
+
+impl std::fmt::Debug for TrackReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TrackReader")
+    }
 }
 
 impl Read for Reader {
@@ -538,6 +632,7 @@ impl Read for Reader {
             Self::Memory(bytes) => bytes.read(buf),
             Self::Pieces(pieces) => pieces.read(buf),
             Self::Once(once) => once.read(buf),
+            Self::Track(track) => track.0.read(buf),
         }
     }
 }
@@ -617,6 +712,7 @@ mod tests {
                 watcher: None,
                 redirected_input: crate::output::OutputGuard::default(),
                 record: crate::integrity::Record::default(),
+                track: None,
             };
             assert_eq!(source.size().expect("a size"), 1000);
             assert_eq!(all(&source), bytes, "pieces of {len}");
@@ -669,7 +765,7 @@ mod tests {
 
     #[test]
     fn a_path_names_a_file_and_a_dash_does_not() {
-        let named = Source::named(Path::new("some/stream.thd")).expect("a file");
+        let named = Source::named(Path::new("some/stream.thd"), None).expect("a file");
         assert_eq!(
             named.name(),
             Path::new("some/stream.thd").display().to_string()
@@ -679,7 +775,7 @@ mod tests {
         assert!(matches!(named.from, From::File(_)));
         // the dash by itself, and nothing that merely has one
         for path in ["-x", "./-", "--", "-.thd"] {
-            let named = Source::named(Path::new(path)).expect("a file");
+            let named = Source::named(Path::new(path), None).expect("a file");
             assert!(matches!(named.from, From::File(_)), "{path}");
         }
     }
@@ -762,5 +858,25 @@ mod tests {
         let empty = Source::once("nothing", io::empty()).expect("read");
         assert!(all(&empty).is_empty());
         assert!(all(&empty).is_empty(), "and again");
+    }
+
+    /// The bytes of an EBML header can begin an access unit, and a major sync
+    /// behind them says that they do.
+    #[test]
+    fn a_matroska_file_is_told_from_an_access_unit_that_begins_like_one() {
+        use track::is_matroska;
+        let mkv = [0x1a, 0x45, 0xdf, 0xa3];
+        for (after, told) in [
+            (&[0x9f, 0x42, 0x86, 0x81][..], true),
+            (&[0x01, 0, 0, 0], true),
+            (&[], true),
+            (&[0xf8, 0x72, 0x6f, 0xba], false),
+            (&[0xf8, 0x72, 0x6f, 0xbb], false),
+        ] {
+            assert_eq!(is_matroska(&[&mkv[..], after].concat()), told, "{after:x?}");
+        }
+        for other in [&mkv[..3], &[0x1a, 0x45, 0xdf, 0xa2, 0x9f], &[], &[0; 8]] {
+            assert!(!is_matroska(other));
+        }
     }
 }

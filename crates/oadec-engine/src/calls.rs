@@ -15,6 +15,14 @@
 //! | [`decode`] | the samples of a presentation, into a sink |
 //! | [`decode_objects`] | the object programme, as a DAMF set or an ADM BWF file |
 //! | [`metadata`] | the object audio metadata and the containers that carry it |
+//!
+//! Of a track of a Matroska file ([`Source::named`]) `clean` of
+//! [`VerifyReport`] and of [`Metadata`] is said of the file as well: one that
+//! is cut or damaged is not clean, as the commands have it. The reports of a
+//! family that these hold, and the findings of [`Pcm`] and [`Objects`], are
+//! of the stream the track is; what was found of the file is in the
+//! [`MkvTrack`] that [`Source::track`] gives, and
+//! its `note` adds that to findings.
 
 use std::fmt;
 use std::io::Write;
@@ -27,8 +35,9 @@ use crate::api::{
     VerifyOptions,
 };
 use crate::eac3;
+use crate::integrity::Findings;
 use crate::output::causes;
-use crate::source::Source;
+use crate::source::{MkvTrack, Source};
 
 /// The syntax of a stream: what its first access unit or syncframe is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -236,9 +245,11 @@ pub struct Tally {
 pub struct VerifyReport {
     /// The syntax of the stream.
     pub format: Format,
-    /// Whether the stream passed: what the exit code of `verify` says.
+    /// Whether the stream passed, and the Matroska file it is a track of:
+    /// what the exit code of `verify` says.
     pub clean: bool,
-    /// The first thing found wrong, where anything was.
+    /// The first thing found wrong, where anything was; of a stream without
+    /// a fault, what is wrong with the Matroska file it is a track of.
     pub first_problem: Option<String>,
     /// The findings, counted by severity and by rule.
     pub tally: Tally,
@@ -304,7 +315,12 @@ pub fn verify(source: &Source, options: &VerifyOptions) -> Result<VerifyReport, 
         Verified::Ac3(report) => ac3_format(source, report.syntax())?,
     };
     // a report that names a syntax is one that has something to say
-    let info = report.json().map_err(sort)?.unwrap_or_default();
+    let mut info = report.json().map_err(sort)?.unwrap_or_default();
+    let mut file = Findings::default();
+    if let Some(track) = source.track() {
+        track.put_into(&mut info);
+        track.note(&mut file);
+    }
     // the containers ride in the extra data of a TrueHD stream and in the
     // skip fields of an E-AC-3 one, and each report counts them where they are
     let protection = if format.is_ac3_family() {
@@ -314,8 +330,11 @@ pub fn verify(source: &Source, options: &VerifyOptions) -> Result<VerifyReport, 
     };
     Ok(VerifyReport {
         format,
-        clean: report.clean(),
-        first_problem: info["first_error"].as_str().map(str::to_string),
+        clean: report.clean() && file.is_clean(),
+        first_problem: info["first_error"]
+            .as_str()
+            .or_else(|| file.entries().first().map(String::as_str))
+            .map(str::to_string),
         tally: tally_of(&info["diagnostics"]),
         coverage: info["coverage"]
             .as_array()
@@ -380,6 +399,8 @@ pub struct Metadata {
     /// The containers that carry it and what else rides in them: what
     /// `oadec emdf` reports.
     pub containers: EmdfReport,
+    /// The Matroska file the stream is a track of is cut or damaged.
+    file_is_faulty: bool,
 }
 
 impl Metadata {
@@ -387,7 +408,7 @@ impl Metadata {
     /// commands say.
     #[must_use]
     pub fn clean(&self) -> bool {
-        self.objects.clean() && self.containers.clean()
+        self.objects.clean() && self.containers.clean() && !self.file_is_faulty
     }
 }
 
@@ -401,5 +422,7 @@ pub fn metadata(source: &Source) -> Result<Metadata, Error> {
     Ok(Metadata {
         objects: api::oamd(source).map_err(sort)?,
         containers: api::emdf(source).map_err(sort)?,
+        // known once the stream has been read
+        file_is_faulty: source.track().is_some_and(MkvTrack::is_faulty),
     })
 }

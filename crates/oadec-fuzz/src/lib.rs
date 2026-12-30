@@ -17,6 +17,7 @@
 //! - A function is plain Rust, so a failing input is a unit test once it is
 //!   written down.
 
+pub mod masters;
 pub mod mutate;
 pub mod parity;
 pub mod seeds;
@@ -26,7 +27,7 @@ pub mod targets;
 pub type Target = (&'static str, fn(&[u8]));
 
 /// Every target, by the name its libFuzzer wrapper and its seeds go by.
-pub const TARGETS: [Target; 18] = [
+pub const TARGETS: [Target; 21] = [
     ("truehd_extract", targets::truehd_extract),
     ("truehd_unit", targets::truehd_unit),
     ("truehd_unit_repaired", targets::truehd_unit_repaired),
@@ -45,4 +46,7 @@ pub const TARGETS: [Target; 18] = [
     ("spool_merge", targets::spool_merge),
     ("truehd_threads", targets::truehd_threads),
     ("truehd_threads_repaired", targets::truehd_threads_repaired),
+    ("master_damf", targets::master_damf),
+    ("master_adm", targets::master_adm),
+    ("mkv_demux", targets::mkv_demux),
 ];

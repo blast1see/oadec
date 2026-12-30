@@ -11,6 +11,12 @@ clauses 6.5 and 6.6 written down from the text, in plain Python floats (IEEE
     python tools/joc_reference.py check OUT.json
         recomputes every case of a vectors file and says whether it still
         holds (so a hand edit of the file cannot pass unnoticed).
+    python tools/joc_reference.py chain OUT.json --config 1|2|4 --objects N --frames N
+        writes the symbols of a payload for every frame of a stream, for the
+        whole chain: the ignored test of crates/oadec-engine/tests/joc_chain.rs
+        makes the stream of them, examples/joc_tap.rs decodes it, and
+        tools/joc_qmf_reference.py --payloads works out the matrices from the
+        same symbols with `frame_matrices`.
     python tools/joc_reference.py trees ts_103420_tables.c OUT.rs
         writes the Huffman trees of Annex A.1 for the test support's payload
         writer, from ETSI's own C tables (ts_103420v010201p0.zip), as a copy
@@ -39,7 +45,8 @@ after the symbols is here:
 Nothing here knows about the matrix alignment, the filter bank delay or the
 90-degree operator: those are oadec's decisions about where the matrix of a
 slot meets the samples, and the tests that need them work them out from oadec's
-constants.
+constants, as tools/joc_qmf_reference.py takes the last two from the record of
+their measurement.
 """
 from __future__ import annotations
 
@@ -354,6 +361,31 @@ def slots_of(interp_obj, slots):
     return [[ts, [rle(row) for row in interp_obj[ts]]] for ts in slots]
 
 
+def frame_matrices(p, prev, steep_reading="measured", sparse_reading="measured"):
+    """One frame: the payload `p` (None: a frame without one) after the
+    matrices `prev[obj][ch][sb]`, which it leaves as the next frame meets
+    them. Gives interp[obj][ts][ch][sb] and, for every object the payload
+    carries, its symbols with q[dp][ch][pb] and dq[dp][ch][pb]."""
+    interp = [[[row[:] for row in m] for _ in range(NUM_TS)] for m in prev]
+    coded = {}
+    for o in sorted(p["objects"], key=lambda o: o["obj"]) if p else []:
+        obj, nch = o["obj"], len(prev[o["obj"]])
+        nb = NUM_BANDS[o["num_bands_idx"]]
+        qi = o["quant_idx"]
+        if o["sparse"]:
+            q = [sparse(i, v, nch, nb, qi, sparse_reading) for i, v in zip(o["channel_idx"], o["vec"])]
+        else:
+            q = [dense(m, nch, nb, qi) for m in o["mtx"]]
+        dq = [[[dequantize(v, qi) for v in row] for row in qd] for qd in q]
+        bmap = band_map(nb)
+        dq_sb = [[[d[ch][bmap[sb]] for sb in range(SUBBANDS)] for ch in range(nch)] for d in dq]
+        offsets = [b + 1 for b in o["offset_ts_bits"]]
+        interp[obj] = interpolate(prev[obj], dq_sb, o["steep"], offsets, NUM_TS, steep_reading)
+        prev[obj] = dq_sb[-1]
+        coded[obj] = (o, offsets, q, dq)
+    return interp, coded
+
+
 def run_case(name, axes, options, frames):
     steep_reading = options.get("steep", "measured")
     sparse_reading = options.get("sparse", "measured")
@@ -365,32 +397,16 @@ def run_case(name, axes, options, frames):
     prev = [[[0.0] * SUBBANDS for _ in range(nch)] for _ in range(nobj)]
     out_frames = []
     for f, (p, slots) in enumerate(frames):
-        interp = [[[row[:] for row in prev[o]] for _ in range(NUM_TS)] for o in range(nobj)]
+        interp, coded = frame_matrices(p, prev, steep_reading, sparse_reading)
         expect = []
-        present = {o["obj"]: o for o in (p["objects"] if p else [])}
-        for obj in range(nobj):
-            o = present.get(obj)
-            if o is None:
-                continue
-            nb = NUM_BANDS[o["num_bands_idx"]]
-            qi = o["quant_idx"]
-            if o["sparse"]:
-                q = [sparse(i, v, nch, nb, qi, sparse_reading) for i, v in zip(o["channel_idx"], o["vec"])]
-            else:
-                q = [dense(m, nch, nb, qi) for m in o["mtx"]]
-            dq = [[[dequantize(v, qi) for v in row] for row in qd] for qd in q]
-            bmap = band_map(nb)
-            dq_sb = [[[d[ch][bmap[sb]] for sb in range(SUBBANDS)] for ch in range(nch)] for d in dq]
-            offsets = [b + 1 for b in o["offset_ts_bits"]]
-            interp[obj] = interpolate(prev[obj], dq_sb, o["steep"], offsets, NUM_TS, steep_reading)
-            prev[obj] = dq_sb[-1]
+        for obj, (o, offsets, q, dq) in coded.items():
             expect.append({"obj": obj, "num_bands_idx": o["num_bands_idx"], "sparse": o["sparse"],
-                           "quant_idx": qi, "steep": o["steep"], "offset_ts": offsets,
+                           "quant_idx": o["quant_idx"], "steep": o["steep"], "offset_ts": offsets,
                            "q": q, "dq": dq,
                            "slots": slots_of(interp[obj], slots)})
         # objects that hold are listed too, so a hold is checked
         for obj in range(nobj):
-            if obj not in present:
+            if obj not in coded:
                 expect.append({"obj": obj, "hold": True,
                                "slots": slots_of(interp[obj], slots[:2])})
         z = []
@@ -406,6 +422,41 @@ def run_case(name, axes, options, frames):
             "frames": out_frames}
 
 
+def chain(dmx_config, num_objects, num_frames, seed):
+    """The payloads of a stream for the whole chain: every coding of an
+    object at random, now and then an object the payload does not carry and a
+    frame without a payload, and a clip gain that moves. The counter runs on
+    from 0, so nothing is spliced. A payload is kept to what fits a skip
+    field (511 bytes with its container): the more objects, the fewer bands."""
+    import random
+    r = random.Random(seed)
+    nch = NUM_CHANNELS[dmx_config]
+    frames = []
+    for f in range(num_frames):
+        if f % 11 == 7:
+            frames.append(None)
+            continue
+        objects = []
+        for obj in range(num_objects):
+            if f and r.random() < 0.1:
+                continue
+            quant, steep = r.randrange(2), r.random() < 0.3
+            points = 1 + (r.random() < 0.3)
+            offsets = sorted(r.sample(range(1, 25), points)) if steep else ()
+            if r.random() < 0.5:
+                bands = r.randrange(8 if num_objects == 1 else 3)
+                sels = [[(r.randrange(nch), r.uniform(-2, 2)) for _ in range(NUM_BANDS[bands])]
+                        for _ in range(points)]
+                objects.append(sparse_object(obj, sels, nch, quant, bands, steep, offsets))
+            else:
+                bands = r.randrange(6 if num_objects == 1 else 1)
+                gains = [[[r.uniform(-1, 1) for _ in range(NUM_BANDS[bands])] for _ in range(nch)]
+                         for _ in range(points)]
+                objects.append(dense_object(obj, gains, quant, bands, steep, offsets))
+        frames.append(payload(dmx_config, num_objects, objects, f, (r.choice([3, 4, 5]), r.randrange(32))))
+    return {"generator": "tools/joc_reference.py chain", "seed": seed, "frames": frames}
+
+
 def cases():
     return [run_case(*c) for c in case_specs()]
 
@@ -417,6 +468,12 @@ def main(argv=None) -> int:
     v.add_argument("out")
     c = sub.add_parser("check")
     c.add_argument("vectors")
+    h = sub.add_parser("chain")
+    h.add_argument("out")
+    h.add_argument("--config", type=int, choices=sorted(NUM_CHANNELS), required=True)
+    h.add_argument("--objects", type=int, required=True)
+    h.add_argument("--frames", type=int, required=True)
+    h.add_argument("--seed", type=int, default=20261229)
     t = sub.add_parser("trees")
     t.add_argument("tables_c")
     t.add_argument("out")
@@ -427,6 +484,10 @@ def main(argv=None) -> int:
                 "cases": cases()}
         with open(args.out, "w", encoding="utf-8") as f:
             json.dump(data, f, separators=(",", ":"))
+        return 0
+    if args.cmd == "chain":
+        with open(args.out, "w", encoding="utf-8") as f:
+            json.dump(chain(args.config, args.objects, args.frames, args.seed), f)
         return 0
     if args.cmd == "check":
         with open(args.vectors, encoding="utf-8") as f:

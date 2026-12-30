@@ -31,6 +31,7 @@ pub use oadec_spatial::staged::{Cut, Delivered};
 
 use crate::decode::{PcmSink, WavOut, WavSample, WavSpec};
 use crate::integrity::{Reason, Record, WrittenOutput};
+use crate::source::MkvTrack;
 
 mod tail;
 use tail::Ending;
@@ -736,6 +737,15 @@ impl OutputGuard {
     /// so that an output of it is partial where that of a file is.
     pub fn follow(&mut self, reader: Box<dyn io::Read + Send>) -> Box<dyn io::Read + Send> {
         self.ending.follow(reader)
+    }
+
+    /// The guard of an input that is a Matroska file, of which `track` is
+    /// read: whether it is cut is asked of the track, and what is protected
+    /// stays the file.
+    #[must_use]
+    pub fn of_track(mut self, track: &MkvTrack) -> Self {
+        self.ending = Ending::Track(track.clone());
+        self
     }
 
     /// The guard of an input whose last bytes are kept in `last` as they are
