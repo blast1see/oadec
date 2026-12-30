@@ -9,7 +9,7 @@ use std::{
 };
 
 /// What it depends on: the engine, the crate of the metadata in a payload,
-/// and what it writes with.
+/// those of the programme and the panner, and what it writes with.
 const MANIFEST: &str = r#"
 [package]
 name = "outside-consumer"
@@ -20,6 +20,8 @@ edition = "2024"
 anyhow = "1"
 oadec-emdf = { path = OADEC_EMDF }
 oadec-engine = { path = OADEC_ENGINE }
+oadec-render = { path = OADEC_RENDER }
+oadec-spatial = { path = OADEC_SPATIAL }
 serde_json = "1"
 
 [workspace]
@@ -114,11 +116,11 @@ fn check(dir: &Path, bin: &str) -> (bool, String) {
     )
 }
 
-/// The example compiles there as it stands. A match on a finding or on a stop
+/// The examples compile there as they stand. A match on a finding or on a stop
 /// that leaves no room for more fields does not, and neither does a sink that
 /// keeps what it is lent.
 #[test]
-fn a_crate_outside_the_workspace_compiles_the_example() {
+fn a_crate_outside_the_workspace_compiles_the_examples() {
     let engine = Path::new(env!("CARGO_MANIFEST_DIR"));
     let crates = engine.parent().unwrap();
     let folder = Folder::new();
@@ -126,17 +128,23 @@ fn a_crate_outside_the_workspace_compiles_the_example() {
     let bin = dir.join("src/bin");
     let manifest = MANIFEST
         .replace("OADEC_EMDF", &quoted(&crates.join("oadec-emdf")))
-        .replace("OADEC_ENGINE", &quoted(engine));
+        .replace("OADEC_ENGINE", &quoted(engine))
+        .replace("OADEC_RENDER", &quoted(&crates.join("oadec-render")))
+        .replace("OADEC_SPATIAL", &quoted(&crates.join("oadec-spatial")));
     fs::write(dir.join("Cargo.toml"), manifest).unwrap();
     // the versions the workspace was built with, which are here already
     fs::copy(crates.join("../Cargo.lock"), dir.join("Cargo.lock")).unwrap();
-    let example = fs::read(engine.join("examples/object_dump.rs")).unwrap();
-    fs::write(bin.join("object_dump.rs"), example).unwrap();
+    for example in ["object_dump", "object_render"] {
+        let name = format!("{example}.rs");
+        fs::copy(engine.join("examples").join(&name), bin.join(&name)).unwrap();
+    }
     fs::write(bin.join("closed.rs"), CLOSED).unwrap();
     fs::write(bin.join("keeps.rs"), KEEPS).unwrap();
 
-    let (compiles, said) = check(dir, "object_dump");
-    assert!(compiles, "{said}");
+    for example in ["object_dump", "object_render"] {
+        let (compiles, said) = check(dir, example);
+        assert!(compiles, "{said}");
+    }
 
     let (compiles, said) = check(dir, "closed");
     assert!(!compiles);

@@ -834,6 +834,35 @@ fn peak(reader: impl Read) -> Result<(u32, ObjectEnd), ObjectError> {
 assert!(matches!(peak(std::io::empty()), Err(ObjectError::NoObjects)));
 ```
 
+#### A renderer of your own
+
+[`object_render`](../crates/oadec-engine/examples/object_render.rs) is a whole
+renderer over this reader, to begin one of your own from. It takes a stream to
+7.1.4 as interleaved little-endian 32-bit floats, in the channel order it prints:
+
+```sh
+cargo run --release -p oadec-engine --example object_render -- input.thd output.f32le
+```
+
+It does what any renderer has to do with the three events:
+
+- `Opened`: an element of the panner for each column, in their order.
+- `Metadata`: the payload goes on an `oadec_spatial::Timeline`, which gives each
+  element's new state, the sample it begins at and the length of its ramp. An
+  update that repeats the state of an element is no event: taken as one, it
+  would begin a ramp under way again. The trims and the bed distribution of
+  the payload apply from its `first_sample`.
+- `Pcm`: the block is rendered as it comes. Its metadata was there before it.
+
+The panner is `oadec-render`; another one takes its place behind the same
+events. For an undamaged stream the output is held to that of
+`oadec decode --render 7.1.4 --render-timing stream`: on TrueHD at 48 and
+96 kHz and on JOC, however the input is cut, each loudspeaker within 2^-20 of
+full scale at the peak and 2^-23 RMS, and silent where that is silent. A
+TrueHD stream needs the option named, because `--render` has
+[another timing](render.md#render-timing) by default. The example prints damage
+and does not mute it.
+
 #### What is kept and what can change
 
 While the module is called experimental, any release can change it. This is
