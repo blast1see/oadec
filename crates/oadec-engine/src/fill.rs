@@ -38,9 +38,10 @@ const TOO_MUCH: &str = "there would be more silence than sound";
 ///
 /// What says how much is missing is a number in the stream, so that a few
 /// bytes could ask for hours. All the silence together is never longer than
-/// what was read before it and the longest place there can be.
+/// what was read before it and the longest place there can be. The programmes
+/// of one decode have one between them.
 #[derive(Debug, Default, Clone, Copy)]
-struct Budget {
+pub(crate) struct Budget {
     read: u64,
     silence: u64,
 }
@@ -148,8 +149,9 @@ struct Place {
     sound: bool,
     /// Its channels are not those of the programme.
     changed: bool,
-    /// What is the same all through one programme.
-    programme: (Option<JocHeader>, u32, usize, usize, u8),
+    /// What is the same all through one programme, the coded channel each of
+    /// its channels is taken from among it.
+    programme: (Option<JocHeader>, u32, usize, Vec<(usize, usize)>, u8),
 }
 
 impl Place {
@@ -176,7 +178,7 @@ impl Place {
                 header,
                 core.header.sample_rate,
                 frame.samples(),
-                frame.channels(),
+                frame.layout.sources.clone(),
                 core.bsi.dialnorm,
             ),
         }
@@ -203,7 +205,7 @@ pub(crate) struct Filler {
     /// The group behind a place, and the samples missing there.
     held: Option<(ProgramFrame, u64)>,
     /// In samples.
-    budget: Budget,
+    pub(crate) budget: Budget,
 }
 
 /// A frame group on its way out.

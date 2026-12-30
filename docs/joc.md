@@ -417,6 +417,30 @@ that the decoder relies on. Clause numbers refer to that document.
   3 and 4; every input is held back by its reach all the same, which is what
   keeps the matrix alignment one for all five configurations.
 
+  **The whole chain, from the transmitted symbols.** The same reference makes
+  the matrices of a stream for the numpy model of the banks
+  (`tools/joc_qmf_reference.py --payloads`), which until then took them from a
+  dump of oadec's own. On six authored streams (configurations 1, 2 and 4, one
+  object and sixteen, every coding, slope and number of data points mixed,
+  with absent objects and frames without a payload), the matrices of the
+  decode are within 5·10⁻¹⁶ of the reference's and the objects 284 to 285 dB
+  from the model's, where 120 dB is asked. What the chain still takes from
+  oadec is the core it starts from, which core channel each input is and
+  whether it carries the phase shift, and the delay of the objects. Two things
+  in it are measurements and not the standard: the operator on the lowest
+  subband, and that the matrix of a slot meets samples held back by the reach
+  of that operator. `crates/oadec-engine/tests/joc_chain.rs` says how the
+  streams are made, and holds the matrices of a decode to the reference's in
+  every test run.
+
+- **The formats on the way.** The core decoder works in 64-bit float and hands
+  its samples over in 32 bits, half a unit in the last place at most
+  (2⁻²⁴ of the sample). The object path is 64-bit float throughout. An object
+  sample becomes a 24-bit one within half a step, 2⁻²⁴ of full scale, away
+  from zero from the middle of two, and held to the range past full scale
+  (`joc_chain.rs`, against the 64-bit samples of the same decode). What a
+  render adds is in [render.md](render.md#the-arithmetic).
+
 - **Two data points take the one-point readings, unmeasured.** No stream has
   two data points, so the measured steep switch `ts < joc_offset_ts - 1` is
   carried to the second offset as it stands, and smooth interpolation with two
@@ -740,13 +764,15 @@ ahead of the first that declares JOC are channels alone, and owe no container.
 | | The objects end | They begin again | The downmix configuration, the channels, the number of objects or the programme of the metadata change |
 |---|---|---|---|
 | `--format damf`, with `--metadata-only` too, and `adm` | ends, partial, exit 7 | -- | ends, partial, exit 7 |
+| the same with `--on-layout-change split` | the set ends, whole | the next set begins | the set ends, whole, and the next begins |
 | `--render` | goes on with the channels | goes on with the objects | ends, partial, exit 7 |
 | a decode to samples | the channels, as ever | the same | the same |
 | `verify` | `joc.program_change`, exit 7 | `joc.program_change`, exit 7 | `joc.program_change`, exit 7; where the programme of the metadata alone changes, `oamd.unusable`, exit 7 |
 
 A file of objects has one programme, and its columns have no place for
 channels, so it ends as it does at every change of layout
-([`output.md`](output.md#when-output-files-open)). No sample is written to a
+([`output.md`](output.md#when-output-files-open)), or, under
+`--on-layout-change split`, goes on in another. No sample is written to a
 column that is not its own.
 
 A render has loudspeakers. In a part without objects each channel plays at the
@@ -754,17 +780,26 @@ place of its bed channel, at the level it is coded at and without a clip gain,
 trims or bed distribution, the LFE among them: what the metadata of the objects
 had made of the beds does not hold for it. A part of other channels than the
 objects' core has, 7.1 for one, plays as its independent substream has it,
-which carries the whole sound in 5.1; a run says so and exits 7, as at every
-change of the channels. The channels take the place of the objects over the 256
-samples in which the core itself goes from one programme to the other, the
-overlap of its transform, so there is neither a hole nor a step, and nothing
-moves in time: past those samples the part is the decode of the channels,
-sample for sample. A run says where each part begins, and exits 0 where nothing
-else is wrong. A part whose independent substream has a channel the core of the
-objects does not (one back surround, say) ends the render as it ends a file of
-objects: partial, exit 7, with nothing left out unsaid. Behind objects with a
-5.1.2 or 7.1 core a part of 5.1 plays whole, and the run still exits 7 for the
-change of the channels, as a decode of the channels does.
+which carries the whole sound in 5.1; a run says so and exits 7. The channels
+take the place of the objects over the 256 samples in which the core itself
+goes from one programme to the other, the overlap of its transform, so there is
+neither a hole nor a step, and nothing moves in time: past those samples the
+part is the decode of the channels, sample for sample. A run says where each
+part begins, and exits 0 where nothing else is wrong. A part whose independent
+substream has a channel the core of the objects does not (one back surround,
+say) ends the render as it ends a file of objects: partial, exit 7, with
+nothing left out unsaid. A part of fewer channels than the core of the objects
+has plays whole, and that they are others is no fault (from round 20; up to
+0.22.0 the run exited 7 for it): 5.1, 5.0, 3.0 or 2.0 beside objects with a
+5.1.2 or 7.1 core, and 5.0, 3.0 or 2.0, or any other of the channels of 5.1,
+beside objects with a 5.1 core. The substream that carried the objects ends
+there with all its frames given, and that is no fault of the render either,
+however long the part is; one that stops and is flushed inside a part, of
+objects or of channels alone, is one. A decode of the channels has one layout
+and still exits 7 there. So does a render where the channels change inside such
+a part, back to those the stream began with too: a programme with fewer channels
+and one that lost a substream look the same there. Every such change counts
+once.
 
 Where the objects begin again, they take the place of the channels over the 256
 samples from the first one their own metadata places them at, which is mostly
@@ -779,6 +814,59 @@ point, whatever `--joc-compat` says. Its counter is mostly 0, a splice. Where
 objects follow objects Dolby's decoder is silent for 961 samples at one, and so
 are they here by default; where objects follow channels it is not. In the one
 stream this was compared on, its channels sound to the end, with no sample of
-silence, and its objects follow at once from their own first data point. A
-stream that begins with channels alone and has its first payload later is
-refused by the object outputs as before (exit 2), and `verify` tells of it.
+silence, and its objects follow at once from their own first data point.
+
+**A stream that begins with channels alone** (round 20; the object outputs
+refused it up to 0.22.0) has the outputs of one whose objects begin again:
+
+| | The channels ahead of the first objects |
+|---|---|
+| `--render` | play, each at its own loudspeaker and from the first sample on; exit 0 where nothing else is wrong |
+| `--format damf`, with `--metadata-only` too, and `adm` | are not written: their time is silent, the objects follow at their place in the stream, and the run says so and exits 7 |
+| the same with `--on-layout-change split` | are in no set: the first begins with the objects, and says where that is; exit 0 where nothing else is wrong ([`streaming.md`](streaming.md#the-parts-of-an-e-ac-3-programme)) |
+| a decode to samples | the channels, as ever |
+| `verify` | `joc.program_change`, exit 7 |
+
+The rule is that of the parts behind objects: a render has a place for channels
+and plays them, a file of objects has none and does not pass one off for the
+other. What is said above of the parts of a render holds for this one, the
+channels that have no loudspeaker included; where those are the first of the
+stream, there is no output and the exit code is 2. The core is decoded through
+from one part to the next and never begins anew. So the first 1,215 samples of
+the objects can hold what the filter banks had of the channels before them, and
+from there on a set has those of their own frames alone, sample for sample where
+the dither of the core is off (its sequence runs on from part to part). A
+render has them once the objects have come in and reached their first place,
+which takes a stream that begins with them a ramp from silence.
+
+A render has to know the objects before it writes its first sample, and a file
+in which none come is refused before anything is decoded. So a file that begins
+with channels alone is read a second time, for its metadata alone and up to the
+first objects, for a render and for a set alike; one that begins with objects is
+read once. Of a stream read as it arrives, a render holds at most 64 MiB for it,
+14 minutes at 640 kbit/s, and lets go of them as it plays them; one with more
+channels ahead than that is refused (exit 2), and the same stream given by its
+name is not. Of a track of a Matroska file it is the bytes of the track that
+count, not those of the file. A set of a stream read as it arrives is not held up: nothing is
+read ahead of it and nothing held.
+
+A file can change between the two readings. A render ends before first objects
+that are others than those it was laid out for (another JOC layout, programme
+or core): partial, exit 7. One that comes to its end without any objects says
+so and exits 7.
+
+A JOC payload that is not as long as it says is not used. Ahead of the first
+that is, it is told (exit 7) and begins no objects, so that no output ends where
+channels alone follow it.
+
+A stream in which no objects come is refused (exit 2) as before: a file before
+anything is decoded, and for a set a stream read as it arrives once it has
+ended. An error of reading ahead of the first objects is told as one.
+
+`--fill-missing` compares the groups on both sides of a gap and knows nothing of
+the parts. Two things follow. Every group whose core has other channels than the
+first group of the stream counts as one beside which the programme changes, so
+no gap is filled in objects with a 5.1.2 core behind channels of 5.1, or in a
+second set of another core; the gap is told, and why it was left. And where the
+programme of the metadata changes over a gap while the JOC layout does not, the
+silence goes to the set before it, and the next set begins behind it.

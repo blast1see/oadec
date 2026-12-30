@@ -205,7 +205,7 @@ fn main() -> Result<()> {
     let end = decode_object_reader(reader, &ObjectStreamOptions::default(), &mut dump)?;
     let (stats, stop) = match end {
         ObjectEnd::Complete(stats) => (stats, None),
-        ObjectEnd::Stopped { stats, change } => (stats, Some(format!("{:?}", change.reason))),
+        ObjectEnd::Stopped { stats, change, .. } => (stats, Some(format!("{:?}", change.reason))),
         _ => bail!("the reader ended in a way this example does not know"),
     };
     dump.pcm.flush()?;

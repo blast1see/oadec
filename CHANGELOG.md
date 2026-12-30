@@ -6,6 +6,124 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+- `oadec_engine::source::Source::named`, `stdin` and `stdin_once` take the
+  number of the wanted track, and return `anyhow::Result`.
+- `oadec_engine::source::Reader` has the variant `Track`, and is
+  `#[non_exhaustive]`: a `match` on it needs a wildcard arm.
+- `oadec_engine::Metadata` has a private field and cannot be built outside the
+  crate. Its `clean` is of the Matroska file as well.
+- `oadec_engine::object_stream`: the variants of `ObjectFinding` that have
+  fields (`Branch`, `Duplicate`, `MissedOutput`, `Gap`, `CarrierCrc`,
+  `Damaged`) and `ObjectEnd::Stopped` are `#[non_exhaustive]`, so that a field
+  can be added to one later without breaking a receiver. Another crate matches
+  them with `..`: `ObjectEnd::Stopped { stats, change, .. }`. It can no longer
+  build one by its fields.
+- `oadec_engine::damf::SPLIT_IS_TRUEHD` is gone: E-AC-3 takes the option too.
+
+### Added
+
+- **E-AC-3 streams that begin with channels and go on with JOC** have the
+  outputs of objects. `--render` plays the channels, each at its own
+  loudspeaker, and the objects follow at their place (exit 0). DAMF and ADM are
+  silent up to the objects and say so (exit 7). Both were refused (exit 2). A
+  render of a stream on standard input reads up to 64 MiB ahead for the first
+  objects and refuses one with more channels before them; the same stream given
+  by its name is rendered.
+- `decode --format damf` and `adm` take `--on-layout-change split` for an
+  E-AC-3 stream, as they do for TrueHD: every part with JOC objects has a set
+  of its own, from its own zero, and the report gives its `stream_start` (frame
+  group, byte, sample) and its own `flushed_tail_samples`. The channels between
+  are in no set, which is said and is no fault. It was refused (exit 2), and
+  the library ignored it.
+- `ProgramFrame::departed_substreams`: the substreams that were counted as
+  stalled and whose last frame is in this group, with every frame they were
+  given come out.
+- **The commands read Matroska.** `oadec decode film.mkv --format damf -o film`
+  and the other commands that read a stream take the TrueHD, AC-3 or E-AC-3
+  track out of an MKV or MKA file themselves, by its name or from a pipe. What
+  they write is what they write of the extracted track. `--track N` names the
+  track by its `TrackNumber`; without it the only readable track is read, or
+  the only default one of several ([`docs/matroska.md`](docs/matroska.md)).
+- `oadec info FILE --tracks` lists the tracks of a Matroska file, and which of
+  them can be read.
+- Reports on a track of a Matroska file have `track`, with what the file came
+  to in `container`. A file that is cut or damaged ends the run with exit 7.
+- `oadec master-check FILE [--json]` checks a finished DAMF set or ADM BWF
+  file by itself, without the stream it came from. It exits with 7 when the
+  file breaks a rule of its format, with 0 when there are only warnings or
+  nothing to say, and with 2 when it cannot be checked.
+  [`docs/master-check.md`](docs/master-check.md) lists the rules and what no
+  such check can know.
+- For library callers, the crate `oadec-mkv` reads one audio track out of a
+  Matroska file, and `oadec_spatial::inspect` is the check behind
+  `master-check`.
+- `docs/streaming.md` says what a receiver of `oadec_engine::object_stream`
+  can rely on: when it is called, in which order, on which axis the samples and
+  the payloads lie, where a gap lies (for JOC the `first_sample` of a `Gap` is
+  behind its place, which is the `base_sample` of the metadata of the unit it
+  names), that damage is told and not muted, that a call delivers one section,
+  and what is kept, what can be added and how a breaking change comes. The
+  module stays experimental, and what it delivers has not changed.
+- An example renderer over the experimental `oadec_engine::object_stream`,
+  `cargo run --release -p oadec-engine --example object_render -- input.thd
+  output.f32le`: the objects of a TrueHD or E-AC-3 JOC stream to 7.1.4 through
+  the public API alone, to begin a renderer of your own from
+  (`docs/streaming.md`, *A renderer of your own*). For an undamaged stream it is
+  held to `oadec decode --render 7.1.4 --render-timing stream`. It exits with 1
+  where the stream has damage or stops, and leaves no file for an input it
+  refuses.
+- `tools/eac3_reference` works out the stages of an AC-3 and E-AC-3 decode from
+  the text of the standard alone. The tests hold the decoder to it
+  ([`docs/eac3.md`](docs/eac3.md)).
+- The arithmetic of the render is held by tests to bounds derived from its
+  formats, and [`docs/render.md`](docs/render.md) says what each step costs.
+- `tools/joc_qmf_reference.py --payloads` checks the whole JOC chain from the
+  transmitted symbols, with matrices worked out by `tools/joc_reference.py`
+  instead of taken from a dump.
+
+### Changed
+
+- A render no longer exits 7 because a part of channels alone has other
+  channels than the core of the objects, where all of them are heard: a part of
+  5.1, 5.0, 3.0 or 2.0 beside objects with a 5.1.2 or 7.1 core, and of 5.0, 3.0
+  or 2.0 beside objects with a 5.1 core; nor because it has the very channels of
+  the core. Channels that change inside such a part
+  still count, each change once. Nor does it exit 7 because the substream that
+  carried the objects ends with them, however long the part of channels is; one
+  that is lost between two groups of one part still counts.
+  `info`, `verify` and a decode to channels say and return what they did.
+- A JOC payload that is not as long as it says, ahead of the first that is
+  used, no longer ends a DAMF or ADM output where channels alone follow it: it
+  is told (exit 7), and the objects behind them are written. They were refused
+  (exit 2).
+- Objects with a 5.1.2 or 7.1 core behind a damaged first frame of fewer
+  channels are written (exit 7) and no longer refused (exit 2).
+- A path that is no regular file, a named pipe for example, is read once:
+  `decode` to samples reads it as it arrives, and the other commands that read
+  Matroska hold what they read of it in memory.
+- The `duration` of an ADM block is the difference of the written times, so the
+  blocks of an object no longer overlap or leave a gap of 10 µs. Start times are
+  unchanged.
+- An E-AC-3 programme whose dependent substreams change places, so that the
+  same channels come in another order, is no change of layout any more: the
+  output is neither cut nor split, and `verify` finds nothing.
+- The programmes of `--programme all` have one limit between them on the
+  silence `--fill-missing` puts in, instead of one each.
+
+### Fixed
+
+- `flushed_tail_samples` is no longer longer than the output.
+- A DAMF set holds no more than 1 048 576 events that wait for the audio, of
+  at most 64 bytes each. A stream that places more ahead of it ends the run
+  with exit 2, and no set is left.
+- An ADM file whose `axml` chunk would pass the 32 bits of its size field is
+  refused by name (exit 2) before the text is too long. It was written with a
+  wrong size.
+- `tools/object_audit.py` reads a CAF file of open size, checks the byte order
+  of its samples, and checks that the blocks of an ADM object join.
+
 ## [0.22.0] - 2026-12-29
 
 ### Breaking

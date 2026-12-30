@@ -16,6 +16,11 @@ the codecs apart, and what the checks of a TrueHD stream have still to look
 at. The first samples are on standard output as soon as the first units have
 decoded, long before the stream has ended.
 
+A Matroska file can be piped in as it is (`oadec decode - -o film.wav <
+film.mkv`): what is read of it is one audio track, chosen as
+[`matroska.md`](matroska.md) says, and nothing else of the file is held. Below,
+the stream is then that track.
+
 ## Which decode takes which path
 
 | `decode --format pcm\|wav\|caf\|w64` | Path |
@@ -328,13 +333,24 @@ ADM BWF), and in the counts of `warp-mode-dropped` and
 a declared loss, so the exit code is the same (`docs/exit-codes.md`); the
 audio and the events are the same too.
 
+The metadata events of a DAMF set wait until the audio has come to them, so
+that one past the end can be left out. A payload can place its events up to 87
+seconds ahead, and any number of them, so no more than 1 048 576 events wait at
+a time, of at most 64 bytes each. A stream that goes over that ends the run as
+a failed write of the `.atmos.metadata` file does (exit 2, the set taken back;
+[`output.md`](output.md)), and the error says how many wait and for which
+sample. A library caller that never tells `DamfWriter` of its frames is not
+held to it: its events wait until the set is closed.
+
 `--joc-tap` (hidden, a measurement of the JOC decode) runs a second decode of
 the stream, so with it standard input is still taken whole.
 
 ## A render from standard input
 
 *Round 11.* `decode --render LAYOUT -` reads standard input once, as it
-arrives, and writes the file a render of the file writes:
+arrives, and writes the file a render of the file writes (an E-AC-3 stream
+that begins with channels alone is held up to its first objects, 64 MiB of it at
+most: [`joc.md`](joc.md#where-the-objects-end)):
 
 ```text
 mkvextract tracks input.mkv 1:/dev/stdout | oadec decode - --render 7.1.4 -o film-714.wav
@@ -412,9 +428,8 @@ A decode to a file does what it always did when the option is absent: a
 TrueHD stream ends its output at the change, and an E-AC-3 one keeps its
 layout. Since round 19 an AC-3 family stream ends its output, of samples or of
 objects, where its sampling frequency changes, exit 7 ([`eac3.md`](eac3.md)).
-An object output takes `split` alone, and of a TrueHD stream alone
-(below); `stop` and `fixed` with it, and `split` with the object output of an
-E-AC-3 programme or with `--render`, are refused (exit 2).
+An object output takes `split` alone (below); `stop` and `fixed` with it, and
+any of the three with `--render`, are refused (exit 2).
 
 ### An object output that splits
 
@@ -472,6 +487,46 @@ the decode takes them after it. The verdict is the one `split` gives samples:
 a change the decode followed is not a fault by itself, and every other rule
 still counts ([`exit-codes.md`](exit-codes.md#a-decode-to-standard-output)).
 Without the option the object output ends at the change, as it always did.
+
+#### The parts of an E-AC-3 programme
+
+`--format damf` or `adm` of an E-AC-3 stream with `--on-layout-change split`
+(round 20; refused before, exit 2) writes a set for each part of the programme
+that has objects, named as above:
+
+```text
+oadec decode in.ec3 --format damf --on-layout-change split -o out
+```
+
+A set begins where objects begin, or become others ([`joc.md`](joc.md#where-the-objects-end)
+says what makes them others), and ends where they end. A part of channels
+alone is in no set: it has no objects to write, the run says how many frame
+groups that were, and `--render` or a decode to samples has their sound. Each
+set begins at its own time 0. Where that is in the stream is said with the
+summary of the set, and is in the report as `stream_start` of each of
+`object_output.sets`: the frame group, the byte it begins at, and the sample.
+
+```text
+DAMF: 12032 frames x 25 channels (0:00:00.251) in out.atmos.audio
+the set begins at frame group 3 (byte 4608), sample 4608 of the stream (0:00:00.096)
+split at frame group 11 (byte 18944): the JOC objects end, and the channels go on alone
+```
+
+A set is what its own frames alone decode to, but for its first 1,215 samples,
+which can hold what the filter banks had of the part before it, and for the
+sequence of the dither, which runs on. The parts are laid out one by one as
+they come and nothing is held, so a file, a pipe and a track of a Matroska file
+give the same sets. A pipe is not read ahead. A file that begins with channels
+alone is read a second time up to its first objects, for its metadata alone, so
+that one without any is refused before anything is decoded
+([`joc.md`](joc.md#where-the-objects-end)). The loss reports are named as those
+of a TrueHD stream are. A stream in which one set of objects lasts from its
+first frame to its last gives the one set it gives without the option.
+
+A change that was followed is no fault by itself, and neither are the channels
+in no set: exit 0 where nothing else is wrong. A change of the sampling
+frequency ends the output, as without the option: partial, exit 7. The hidden
+`--joc-tap` is of one output and is refused with it (exit 2).
 
 A TrueHD decoder that follows a change decodes the unit of the change once,
 with the new configuration, and starts every substream again there, as at
@@ -692,16 +747,20 @@ holds it to that.
 
 ### Object PCM and typed metadata
 
-`oadec_engine::object_stream` is experimental, may change. It reads TrueHD
+`oadec_engine::object_stream` is experimental, may change;
+[what is kept](#what-is-kept-and-what-can-change) says how far. It reads TrueHD
 presentation 3 or E-AC-3 JOC programme 0 on the caller's thread. Use it with a
 raw elementary stream and an `ObjectSink`. Callbacks borrow their payloads and
 PCM for the duration of the call, and the next read waits until the callback
-returns.
+returns. A receiver copies what it keeps; the compiler holds it to that. After
+an error, whether of the sink, the reader or the decode, there is no further
+callback.
 
-`Opened` gives the rate and the bed, ISF and dynamic columns in stream order.
-For a unit or group, its `Finding` events precede its `Metadata`, which
-precedes any PCM the unit releases. Findings can also arrive before
-`Opened`, including from input that ultimately has no object programme.
+`Opened` comes once and gives the rate and the bed, ISF and dynamic columns in
+stream order. Units and groups are told of in their order. For each, its
+`Finding` events precede its `Metadata`, which precedes any PCM the unit
+releases. Findings can also arrive before `Opened`, including from input that
+ultimately has no object programme.
 
 `Metadata` carries each typed OAMD payload in source order with its container
 offset and effective sample. A discarded TrueHD access unit duplicate
@@ -716,8 +775,20 @@ too, and its bytes are told as a byte gap with the number of its own group,
 before that status. An element size
 discrepancy is reported by `size_ok`.
 
-PCM blocks use interleaved signed 24-bit values stored in `i32`. The first
-sample of each block counts samples delivered since the start of the call.
+The effective sample, `first_sample`, has the container offset in it already:
+adding `container_offset` again is one offset too many. An OAMD block states a
+`block_offset_factor` of its own, in steps of 32 samples. With `f` for the
+factor of the configuration, a block and its ramp are at
+
+```text
+begin  = first_sample + 32 * block.block_offset_factor * f
+length = block.ramp_duration * f
+```
+
+PCM blocks use interleaved signed 24-bit values stored in `i32`, clipped to
+-8,388,608 to 8,388,607. The first sample of each block counts samples
+delivered since the start of the call, the axis of every `first_sample`, and
+`ObjectStats::samples` is what they come to.
 The section number is always zero in this version. TrueHD timing events
 report branches, duplicates and gaps on this axis, and gaps add no samples.
 A gap of zero bytes is one that the clocks of a TrueHD stream or the JOC
@@ -725,16 +796,41 @@ sequence counter show, with the samples it lost where they are known: the same
 lengths `verify` gives, each the shortest its count allows.
 Other E-AC-3 byte gaps are delivered with the first frame group starting after them,
 or after the final PCM if no group follows. JOC rows can arrive after the
-group that describes them. A configuration change completes pending audio
-for the old configuration and returns `ObjectEnd::Stopped` with a typed
-reason; `JocEnded` is the one where the JOC objects of an E-AC-3 stream end and
-its channels go on alone. The last 1,217 JOC samples before a stop or EOF are synthesised with
-silence after them and match a file decode cut at that point. An input or
-sink error stops delivery at the point of failure.
+group that describes them.
+
+The `first_sample` of a finding is how many samples were delivered when it was
+told. For a TrueHD `Gap` that is its place. For a JOC `Gap` it is behind the
+place, because the synthesis still holds samples of the groups before it, and
+before `Opened` the silence the stream begins with is not delivered yet. The
+place of a gap is the `base_sample` of the metadata of the unit it names, where
+that unit brings any.
+
+Damage is told and not muted. `oadec decode` mutes a burst after missing access
+units of a TrueHD stream ([After a loss](truehd.md#after-a-loss)) unless it is given
+`--on-burst keep`; this reader delivers what was decoded there, which can be
+noise at full scale, and tells the loss as a `Gap`. A receiver that plays what
+it is given has to decide for itself what it does behind a `Gap`, a
+`MissedOutput` or a `Damaged`. A TrueHD unit that cannot be decoded is silence,
+and is told as `Damaged`. A concealed E-AC-3 frame is silence in the channels
+only it has, and is told as `Damaged` or as a concealed carrier. The objects go
+on from the channels that were decoded, with the matrices of the group before:
+a group whose core is sound is not silent because its carrier is concealed.
+What a restart of the JOC sequence counter does to the objects is no damage but
+part of making them, under the rules of `joc_compat`, as in a decode to files.
+
+A call delivers one section. A configuration change completes pending audio for
+the old configuration and returns `ObjectEnd::Stopped` with a typed reason;
+`JocEnded` is the one where the JOC objects of an E-AC-3 stream end and its
+channels go on alone. A programme that follows is not opened. Reading on into
+it may come later, as an option that has to be asked for: the default stays one
+`Opened` and a stop at the change. The last 1,217 JOC samples before a stop or
+EOF are synthesised with silence after them and match a file decode cut at that
+point. An input or sink error stops delivery at the point of failure.
 
 TrueHD reports `MissedOutput` when a restart closes an interval with a late
-unit. If a late unit is still pending, it is reported before `ConfigChange`
-or the final result. Its `first_sample` marks delivery when the report was
+unit, unless the restart is a jump that is told with the late unit in it, as
+the `delivery_shortfall` of its `Branch`. If a late unit is still pending, it is
+reported before `ConfigChange` or the final result. Its `first_sample` marks delivery when the report was
 made, and the shortfall identifies the late unit.
 
 `Complete` with `errors: 0` is not a conformance verdict. Use `oadec verify`
@@ -780,6 +876,89 @@ fn peak(reader: impl Read) -> Result<(u32, ObjectEnd), ObjectError> {
 assert!(matches!(peak(std::io::empty()), Err(ObjectError::NoObjects)));
 ```
 
+#### A renderer of your own
+
+[`object_render`](../crates/oadec-engine/examples/object_render.rs) is a whole
+renderer over this reader, to begin one of your own from. It takes a stream to
+7.1.4 as interleaved little-endian 32-bit floats, in the channel order it prints:
+
+```sh
+cargo run --release -p oadec-engine --example object_render -- input.thd output.f32le
+```
+
+It does what any renderer has to do with the three events:
+
+- `Opened`: an element of the panner for each column, in their order. For
+  TrueHD the timeline below is told the rate (`set_truehd_rate`), which sets
+  its clock at 88.2 and 96 kHz.
+- `Metadata`: the payload goes on an `oadec_spatial::Timeline`, with its
+  `base_sample` and `container_offset` and not its `first_sample`, which has
+  the offsets in it already. The timeline gives each element's new state, the
+  sample it begins at and the length of its ramp. An update that repeats the
+  state of an element is no event: taken as one, it would begin a ramp under
+  way again. A payload whose `matched_columns` says that it is of other columns
+  than the PCM stays off the timeline, which takes the programme of the first
+  it is given and refuses every other. The trims and the bed distribution of
+  the payload apply from its `first_sample`.
+- `Pcm`: the block is rendered as it comes. Its metadata was there before it.
+
+The panner is `oadec-render`; another one takes its place behind the same
+events. For an undamaged stream the output is held to that of
+`oadec decode --render 7.1.4 --render-timing stream`: on TrueHD at 48 and
+96 kHz and on JOC, however the input is cut, each loudspeaker within 2^-20 of
+full scale at the peak and 2^-23 RMS, and silent where that is silent. A
+TrueHD stream needs the option named, because `--render` has
+[another timing](render.md#render-timing) by default. The example prints damage
+and does not mute it. It renders what the reader delivers, the object
+programme: an E-AC-3 stream that begins with a part of channels alone, which
+`--render` plays, is refused, and one whose objects end stops there.
+
+The example exits with 0 for a stream rendered whole and without errors, and
+else with 1: also where the output is whole and the stream has damage, which
+the message says. An input that is refused leaves no file, and a file that is
+there is not written over.
+
+#### What is kept and what can change
+
+While the module is called experimental, any release can change it. This is
+what it is meant to keep, and what a change to it is measured by; it becomes a
+promise when the word is taken away.
+
+Kept as they are:
+
+- the names in `object_stream`, the signatures of `decode_object_reader` and
+  `ObjectSink::on_event`, and the type, meaning, unit and time axis of every
+  field;
+- what is said above of the callbacks, their order, the axis of the samples,
+  the place of a payload, the damage that is told and not muted, and the one
+  section of a call;
+- the delivery under `ObjectStreamOptions::default()`: a new way to deliver is
+  a new option, and its default is the old way.
+
+Can be added in any release, so a receiver is written to pass over it:
+
+- a variant of any enum, among them an event and a finding: match with a `_`
+  arm;
+- a field of any struct, and of a variant of `ObjectFinding` or of
+  `ObjectEnd::Stopped`: match with `..`. The fields of `ObjectColumn` are an
+  identity to compare, and stay;
+- a method of `ObjectSink`, with a body.
+
+Not promised:
+
+- the words of `Damaged::reason` and of an error, and what `{:?}` writes;
+- how many rows a block has, and how soon after its unit PCM is released;
+- the samples to the last bit: a correction of the decoder changes them;
+- the types that come from other crates of the workspace: `Oamd` and what is
+  in it, `BedChannel`, `Branch`, `BranchConditions`, `TimingShortfall`,
+  `OnCrcError`, and `JocCompat` with its rules. Their fields and variants are
+  not held open, so an addition to one of them can break a receiver that names
+  them all.
+
+A change that breaks a receiver comes with a new minor version while the major
+version is 0, and with a new major version after that, never with a patch
+release. The changelog names it under "Breaking" with what to write instead.
+
 ### Auditing a DAMF set or ADM BWF
 
 ```sh
@@ -806,8 +985,8 @@ carry. The object stream starts at sample zero. The auditor
 checks that origin against the output timestamps and against FFOA or the
 BWF time reference when present. A TrueHD stream whose decode fills a timing
 gap with silence always differs, since the reader adds no samples for the gap.
-The reader mutes nothing either: decode a TrueHD stream that lost access units
-with `--on-burst keep` to compare it.
+The reader does not mute a burst either: decode a TrueHD stream that lost
+access units with `--on-burst keep` to compare it.
 A gap the decode [leaves as it is](truehd.md#damaged-access-units)
 makes no such difference.
 

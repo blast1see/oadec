@@ -340,13 +340,16 @@ pub fn run(source: &Source, index: u64, json_out: bool) -> Result<()> {
         Err(e) => return Err(e),
         Ok(_) => {}
     }
-    let Some(v) = found else {
+    let Some(mut v) = found else {
         let frames = if started { seen + 1 } else { 0 };
         return Err(anyhow!(
             "the stream has {frames} frames; there is no frame {index}"
         ));
     };
     if json_out {
+        if let Some(track) = crate::track_read() {
+            v["track"] = track.to_json();
+        }
         println!("{}", serde_json::to_string_pretty(&v)?);
     } else {
         print_text(&v);

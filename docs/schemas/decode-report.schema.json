@@ -129,6 +129,7 @@
             7
           ]
         },
+        "track": {"$ref": "#/$defs/track"},
         "delivery": {"$ref": "#/$defs/delivery"},
         "object_output": {
           "type": "object",
@@ -207,7 +208,23 @@
                   "parts": {"type": "array", "items": {"type": "string"}},
                   "samples": {"type": "integer", "minimum": 0},
                   "channels": {"type": "integer", "minimum": 0},
-                  "rate": {"type": "integer", "minimum": 0}
+                  "rate": {"type": "integer", "minimum": 0},
+                  "stream_start": {
+                    "description": "Of an E-AC-3 stream whose parts have a set each: where in the stream the set begins, as its first frame group, the byte that begins at and the sample of the core it begins with. The samples of the set count from there",
+                    "type": "object",
+                    "required": ["unit", "byte", "sample"],
+                    "properties": {
+                      "unit": {"type": "integer", "minimum": 0},
+                      "byte": {"type": "integer", "minimum": 0},
+                      "sample": {"type": "integer", "minimum": 0}
+                    },
+                    "additionalProperties": false
+                  },
+                  "flushed_tail_samples": {
+                    "description": "Of the same sets: the samples at the end of the set that are made with silence after its last frame, as length.flushed_tail_samples of a delivery",
+                    "type": "integer",
+                    "minimum": 1
+                  }
                 },
                 "additionalProperties": false
               }
@@ -289,6 +306,7 @@
         "bytes": {"type": "integer", "minimum": 0},
         "combined_exit_code": {"enum": [0, 2, 4, 7]},
         "unassigned_crc_syncframes": {"type": "integer", "minimum": 1},
+        "track": {"$ref": "#/$defs/track"},
         "delivery": {"$ref": "#/$defs/delivery"},
         "programmes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/member"}}
       },
@@ -303,6 +321,7 @@
         "format": {"enum": ["TrueHD", "MLP"]},
         "bytes": {"type": "integer", "minimum": 0},
         "combined_exit_code": {"enum": [0, 2, 4, 7]},
+        "track": {"$ref": "#/$defs/track"},
         "delivery": {"$ref": "#/$defs/delivery"},
         "presentations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/member"}}
       },
@@ -434,6 +453,51 @@
             "sample": {"description": "The first sample muted, in the output", "type": "integer", "minimum": 0},
             "samples": {"description": "The samples per channel from there to the end of the stretch", "type": "integer", "minimum": 1},
             "channels": {"description": "The channels muted", "type": "integer", "minimum": 1}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "track": {
+      "description": "The track of a Matroska file that was decoded; not there for a raw stream",
+      "type": "object",
+      "required": ["number", "uid", "type", "codec", "codec_id", "language", "name", "default", "enabled", "container"],
+      "properties": {
+        "number": {"description": "The TrackNumber, which --track takes", "type": "integer", "minimum": 1},
+        "uid": {"description": "The TrackUID; null where the file states none", "type": ["integer", "null"], "minimum": 1},
+        "type": {"const": "audio"},
+        "codec": {"enum": ["TrueHD", "AC-3", "E-AC-3"]},
+        "codec_id": {"type": "string"},
+        "language": {"type": "string"},
+        "name": {"type": ["string", "null"]},
+        "default": {"type": "boolean"},
+        "enabled": {"type": "boolean"},
+        "container": {
+          "description": "What the file came to; offsets are in the file",
+          "type": "object",
+          "required": ["end", "cut_at", "damages", "damaged_at", "unknown_elements", "stray_blocks", "data_after_segment"],
+          "properties": {
+            "end": {"description": "How the track ended: with the file, where the file is cut, at damage that cannot be read past, or the decode stopped before", "enum": ["clean", "cut", "damaged", "not_reached"]},
+            "cut_at": {"description": "Where a cut file ends", "type": ["integer", "null"], "minimum": 0},
+            "damages": {"description": "The damaged places", "type": "integer", "minimum": 0},
+            "damaged_at": {
+              "description": "The first of them",
+              "type": "array",
+              "maxItems": 257,
+              "items": {
+                "type": "object",
+                "required": ["offset", "fault"],
+                "properties": {
+                  "offset": {"type": "integer", "minimum": 0},
+                  "fault": {"type": "string"}
+                },
+                "additionalProperties": false
+              }
+            },
+            "unknown_elements": {"description": "Elements passed over that the format does not have there", "type": "integer", "minimum": 0},
+            "stray_blocks": {"description": "Blocks passed over of a track that is not in the list", "type": "integer", "minimum": 0},
+            "data_after_segment": {"description": "Where something follows the end of the Segment, or null", "type": ["integer", "null"], "minimum": 0}
           },
           "additionalProperties": false
         }

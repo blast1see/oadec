@@ -655,9 +655,9 @@ fn r19_p2_the_loss_reports_of_the_parts_take_their_names_once_all_are_on_the_dis
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Split of an object output is for a TrueHD stream: the object output of
-/// an E-AC-3 programme and a render refuse it, and an object output still
-/// refuses stop and fixed.
+/// A render refuses split, and so does an object output with the tap of the
+/// JOC decode, which is of one output; an object output refuses stop and
+/// fixed.
 #[test]
 fn object_split_is_refused_where_it_has_no_sets_to_write() {
     let dir = temp("damf-refused");
@@ -665,8 +665,20 @@ fn object_split_is_refused_where_it_has_no_sets_to_write() {
     for (stream, args, words) in [
         (
             "authored-scene.ec3",
-            vec!["--format", "damf", "--on-layout-change", "split"],
-            "the object output of an E-AC-3 programme takes no --on-layout-change",
+            vec![
+                "--format",
+                "damf",
+                "--on-layout-change",
+                "split",
+                "--joc-tap",
+                "tap",
+            ],
+            "--joc-tap reads the objects of one output",
+        ),
+        (
+            "authored-scene.ec3",
+            vec!["--render", "2.0", "--on-layout-change", "split"],
+            "--on-layout-change and --start are of a decode of channels",
         ),
         (
             "authored-scene.mlp",
@@ -690,5 +702,90 @@ fn object_split_is_refused_where_it_has_no_sets_to_write() {
         assert!(said.contains(words), "{stream} {args:?}: {said}");
     }
     assert!(!dir.join("out.atmos").exists() && !dir.join("out.wav").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `frame` as dependent substream `id`, and with the channel map `map` where
+/// one is given: the same audio, said to be other channels.
+fn dependent(frame: &[u8], id: u8, map: Option<u16>) -> Vec<u8> {
+    let mut frame = frame.to_vec();
+    frame[2] = frame[2] & !0x38 | id << 3;
+    if let Some(map) = map {
+        // the map follows compre, compr where there is one, and chanmape
+        let at = if frame[50 / 8] >> (7 - 50 % 8) & 1 == 1 {
+            60
+        } else {
+            52
+        };
+        for k in 0..16 {
+            let (byte, shift) = ((at + k) / 8, 7 - (at + k) % 8);
+            frame[byte] = frame[byte] & !(1 << shift) | ((map >> (15 - k) & 1) as u8) << shift;
+        }
+    }
+    oadec_eac3::repair::fix_crcs(&mut frame).expect("a whole syncframe");
+    frame
+}
+
+/// A programme of twelve channels in two dependent substreams, Ls, Rs, Lrs and
+/// Rrs in one and Vhl, Vhr, Lts and Rts in the other, that change places after
+/// twenty of forty groups. The channels are the same, so the programme is: no
+/// policy cuts or splits the output, `verify` finds nothing, and in either
+/// order of the channels each goes on where it was, as in the stream whose
+/// substreams stay where they are.
+#[test]
+fn r20_p8_channels_that_change_substreams_are_no_change_of_layout() {
+    let dir = temp("places");
+    let stream = |swapped: bool| -> Vec<u8> {
+        let groups = groups(&fixture("eac3-71-tones.ec3")).into_iter();
+        let frames = groups.enumerate().flat_map(|(n, group)| {
+            let (rear, height) = (None, Some(0x0014));
+            let [first, second] = if swapped && n >= 20 {
+                [height, rear]
+            } else {
+                [rear, height]
+            };
+            [
+                group[0].clone(),
+                dependent(&group[1], 0, first),
+                dependent(&group[1], 1, second),
+            ]
+        });
+        frames.flatten().collect()
+    };
+    let (stays, swaps) = (stream(false), stream(true));
+    let group = 1536 * 12 * 4;
+    // the group in which the overlap is of the one that had the number before
+    let same = |one: &[u8], two: &[u8]| {
+        one.len() == 40 * group
+            && two.len() == one.len()
+            && one[..20 * group] == two[..20 * group]
+            && one[21 * group..] == two[21 * group..]
+    };
+    let mut orders = Vec::new();
+    for order in ["interchange", "stream"] {
+        let args = ["--order", order, "--no-dither"];
+        let want = alone(&dir, "stays", &stays, &args);
+        for policy in ["stop", "fixed", "split"] {
+            let what = format!("{order}, {policy}");
+            let out = dir.join(format!("{order}-{policy}.wav"));
+            let args = [&args[..], &["--on-layout-change", policy]].concat();
+            let ran = decode(&dir, "swaps", &swaps, &args, &out);
+            assert_eq!(ran.status.code(), Some(0), "{what}: {}", text(&ran.stderr));
+            let file = std::fs::read(&out).expect("written");
+            let (channels, _, data) = wave(&file);
+            assert_eq!(channels, 12, "{what}");
+            assert!(same(data, &want), "{what}");
+            assert!(!dir.join(format!("{order}-{policy}.002.wav")).exists());
+        }
+        let args = [&["--format", "pcm"], &args[..]].concat();
+        let ran = decode(&dir, "swaps", &swaps, &args, Path::new("-"));
+        assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stderr));
+        assert!(same(&ran.stdout, &want), "{order}, to standard output");
+        orders.push(want);
+    }
+    assert!(orders[0] != orders[1]);
+    let input = dir.join("swaps.in");
+    let ran = oadec(&["verify", input.to_str().unwrap()]);
+    assert_eq!(ran.status.code(), Some(0), "{}", text(&ran.stdout));
     std::fs::remove_dir_all(&dir).ok();
 }

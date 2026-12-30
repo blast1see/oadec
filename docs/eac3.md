@@ -589,7 +589,10 @@ extend it. Four clauses settle everything a decoder needs.
   out with its own channels, flagged where they change and counted in
   `layout_follows`, which is not a fault; a substream that leaves the programme
   is flushed at the group it is missing from, so its last frame is delivered
-  without waiting for the pending window. On the command line
+  without waiting for the pending window. A group that carries the same
+  channels in another order is no change under either policy: dependent
+  substreams that change places name the same channels, and the group is put in
+  the order of the one before it. On the command line
   `decode --on-layout-change split` decodes with `Follow` and writes each
   layout to a file of its own (`docs/streaming.md`); `fixed`, and a decode to
   a file without the option, decode with `Fixed`. Under `--core-only` it is
@@ -1216,7 +1219,7 @@ if frames follow each other in its first 64 KiB: four of them, each with a
 header that reads and the next sync word where it ends, or fewer that end with
 the stream itself, but not one alone. A sync word is two bytes and stands in
 any 64 KiB by chance, so it says nothing by itself. A TrueHD stream is looked
-for first, and an MP4 or Matroska file is refused as before: its frames are not
+for first, and an MP4 file is refused as before: its frames are not
 one run of bytes. The bytes before the first frame are skipped and told
 (`frame.sync` and `frame.skipped`, exit 7), of a file as of a pipe, and the
 output is that of the stream from its first whole frame on. Up to 0.21.0 a
@@ -1521,6 +1524,85 @@ other stream and head begins at a sample. Without the option every report
 and exit code is what it was, and the rate `--require-disc bd` reads is
 too: the sum of F.6.2.2 changes none of the corpus
 (`audit/evidence/round-11-2026-12/p5-eac3-profiles.json`).
+
+## The stages held to a second reading of the standard
+
+Most of what the sections above say was found against other decoders, and a
+test written by the author of the code it tests repeats the author's reading.
+`tools/eac3_reference` is a second reading: a program that works out the
+stages of a decode from the text of TS 102 366 V1.4.1 alone, written without
+sight of this decoder and frozen before the two were compared.
+`crates/oadec-eac3/src/reference_tests.rs` holds the decoder to it.
+
+**What is verified this way.** The tables of the allocation, the frame
+strategies, the sub-bands and default structures and the notch are compared
+row by row, and the window with table 6.33. The stages are compared on chosen
+cases, which visit a part of the rows of some tables: 249 of the 256 of
+`latab`, all 64 of `baptab`, and two of the 32 notches.
+
+| Stage | Clause | Agreement |
+|---|---|---|
+| Exponents, D15, D25 and D45 | 6.1 | exact |
+| Bit allocation, delta segments included | 6.2.2 | exact, pointer by pointer |
+| Mantissas and their groups, over two blocks | 6.3 | exact from pointer 6 on; below it within 2^-16 of full scale, since the levels are held to 15 bits |
+| Rematrixing, with and without coupling and extension | 6.5, E.2.3.2 | as far as the 15 bits a coefficient is held in allow, bin by bin |
+| Standard coupling, with phase flags and the default bands | 6.4, E.1.3.3 | the product rounded down to 15 bits |
+| Inverse transform, long and short, and the overlap | 6.9.4, steps 1 to 6 without the saturation | within 1e-12 of the sum of the coefficients, with this decoder's window |
+| The window | table 6.33 | within 6e-6, of five decimals printed |
+| Spectral extension, with its notch | E.2.6 | within 1e-12 of the sum of what it is made from |
+
+The dither and the noise of the extension are the decoder's own in these
+tests: the standard leaves them open, and the reference takes them as given.
+
+**On real frames** the same stages were compared outside the tests, on 237
+frames chosen for the tools they use from 79 files. Some of the files hold the
+same stream: by content these are 218 frames, 1 308 blocks, of 74 streams.
+Nothing was found but what is listed below. The reference decoded the
+exponents, the pointers and the mantissas from the bits. Everything else it was
+told, out of this decoder's own parse: the strategies, the parameters of the
+allocation, the coordinates, band structures and flags, and the bit positions
+where the exponents and the mantissas begin. A field of the syntax misread by
+the decoder would then have been misread for both. The order of the stages was
+the decoder's as well: that rematrixing comes before the extension rests on
+the measurement against Dolby's decoder above, and is not shown by this
+comparison.
+
+Where the two differ, the difference is one this page describes:
+
+- The line of clause 6.2.2.1 for the SNR offset, read with the precedence of C,
+  shifts by the sum of 4 and the fine offset. The reference has that as its
+  default and the reading of this decoder, a shift and then a sum, behind a
+  keyword, and the keyword is on in the comparison. The clause on the fields
+  gives them steps of 3 and 0,1875 dB, which only the second has, and with the
+  first no block of the real frames that has a fine offset ends at the bit
+  where the next one begins.
+- The default coupling band structure is indexed by the number of the sub-band
+  here, and by its place in the coupled range in the default of the reference;
+  this too was compared with the keyword on. Streams settle it: in 11 980
+  frames of four files the two readings give different numbers of bands, and so
+  of coordinates to read, and this decoder reads every one of those frames.
+- The allocation of an enhanced coupling channel that begins at band 13 has a
+  low-frequency compensation the clause does not give it
+  ([above](#the-bit-allocation-where-enhanced-coupling-begins-at-its-lowest-sub-band)).
+  The tests compare such a channel from band 22 on.
+- A mantissa code above its range is read as the highest of the range; the
+  standard gives it no value.
+- The clause saturates its output. This decoder hands out what the transform
+  gives.
+- Exponents come in groups of three, and the last group of a channel can reach
+  past its last coefficient. The decoder refuses a frame whose exponents leave
+  the range of 0 to 24 there as well, where the reference looks only at the
+  ones in use. The standard does not say which. None of 162 147 frames in 80
+  files, 75 streams by content, does it.
+
+**What is not**: the reading of a syncframe as a whole, on real frames for the
+reason above, and in the tests because their frames come from a writer that
+knows the syntax as the decoder does (`tools/eac3_reference/frames.py`). A
+field that writer and decoder both take for another would not show. Neither do
+the adaptive hybrid transform and its pointers, the synthesis of enhanced
+coupling, in either profile, transient pre-noise processing, and the generators
+of the dither and the noise. The sign of a phase flag has been compared on
+written frames only: no stream at hand has one set.
 
 ## Delta bit allocation, on frames written for it
 

@@ -15,7 +15,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{Builder, JoinHandle};
 use std::time::Instant;
 
@@ -33,12 +33,18 @@ use oadec_spatial::{LossKind, LossLedger, Program, Timeline, WarpMode, declared_
 use serde_json::{Value, json};
 
 use crate::behind::{Behind, Joined};
-use crate::damf::{Options, TimedOamd, Warp, note_no_warp_mode_for, open_sink_for};
+use crate::damf::{
+    Options, SetDone, Sets, Sink, SinkSummary, TimedOamd, Warp, note_no_warp_mode_for,
+    open_sink_for,
+};
 use crate::decode::format_duration;
 use crate::eac3::{Cut, Rate, RateStop, for_each_cut, for_each_cut_read};
 use crate::fill::{self, Fill, Filler};
 use crate::integrity::{Findings, JOC_TAIL, Missing, MissingBasis, Verdict};
-use crate::joc_part::{JocChange, JocGroup, JocWatch, Stop, bed_channels, stands_after};
+use crate::joc_part::{
+    JocChange, JocGroup, JocSeen, JocWatch, Stop, are_the_same, bed_channels, channel_of,
+    is_made_of, stands_after,
+};
 use crate::missing::{JocCounter, JocSeq, MissingList};
 use crate::object_stream::{
     CarrierCrc, Delivery, ObjectCodec, ObjectError, ObjectFinding, ObjectStopReason,
@@ -47,7 +53,9 @@ use crate::object_stream::{
 use crate::pipeline::Ac3Gap;
 use crate::source::{Walk, Watcher};
 
+mod ahead;
 mod tap;
+use ahead::{Asking, Begins, First, look_ahead, own_channels};
 pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
 pub use tap::{
     ClipGainStart, JocTap, TapOptions, TapSlot, TapStart, check_tap_dir, tap_args, tap_to_dir,
@@ -451,6 +459,8 @@ struct Pipeline {
     object_samples: Vec<Vec<f64>>,
     /// Coded channel index of every JOC input channel.
     joc_inputs: Vec<usize>,
+    /// The coded channels, in their order: every frame group is fed in it.
+    chans: Vec<ChannelLoc>,
     sources: Vec<Source>,
     /// Per JOC object: the element it is written as, where the program uses
     /// it.
@@ -963,6 +973,7 @@ impl Pipeline {
             frame_slots: Vec::new(),
             object_samples: Vec::new(),
             joc_inputs,
+            chans: chans.to_vec(),
             sources,
             object_element,
             queues: (0..elements).map(|_| VecDeque::new()).collect(),
@@ -1025,6 +1036,18 @@ impl Pipeline {
         added
     }
 
+    /// The programme begins with channels alone, all of them heard from the
+    /// first row on: [`Self::objects_end`] without anything before it.
+    fn channels_begin(&mut self) -> Vec<BedChannel> {
+        let added = self.objects_end(&self.chans.clone());
+        self.turns = vec![Turn {
+            at: 0,
+            from: 1.0,
+            to: 1.0,
+        }];
+        added
+    }
+
     /// Objects begin again with the next frame. The channels play on until
     /// [`Self::objects_placed`] says from where the objects have a place.
     fn objects_begin(&mut self) {
@@ -1063,7 +1086,7 @@ impl Pipeline {
     /// are decoded to their end.
     fn flushed_tail(&self) -> u64 {
         if self.turns.is_empty() {
-            return JOC_TAIL;
+            return JOC_TAIL.min(self.taken);
         }
         (1..=JOC_TAIL.min(self.taken))
             .rev()
@@ -1420,19 +1443,33 @@ impl Pipeline {
         self.queues.len()
     }
 
+    /// Whether `frame` was laid out for the channels the pipeline has.
+    fn is_laid_out(&self, frame: &ProgramFrame) -> bool {
+        frame.layout.channels == self.chans
+    }
+
     fn feed_group(&mut self, frame: &ProgramFrame, joc: Option<&Joc>) {
-        if self.flat && frame.layout_changed {
-            // the channels of the programme alone would be a part of these:
-            // the independent substream has the whole sound in the fewest
-            let core = &frame.parts[0];
-            let silence = vec![0.0; frame.samples()];
-            let of = |loc| core.locations.iter().position(|l| l == loc);
-            let channels: Vec<&[f32]> = (frame.layout.channels.iter())
-                .map(|loc| of(loc).map_or(&silence[..], |ch| &core.decoded.pcm[ch]))
-                .collect();
+        let same = self.is_laid_out(frame);
+        if same && !(self.flat && frame.layout_changed) {
+            let channels: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
             return self.frame(&channels, joc);
         }
-        let channels: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
+        let silence = vec![0.0; frame.samples()];
+        // the channels of the programme alone would be a part of these: the
+        // independent substream has the whole sound in the fewest
+        let alone = self.flat && !is_made_of(frame, &self.chans);
+        let core = &frame.parts[0];
+        let of = |loc: ChannelLoc| {
+            if alone {
+                let coded = core.locations.iter().position(|own| *own == loc)?;
+                Some(&core.decoded.pcm[coded][..])
+            } else {
+                channel_of(frame, loc)
+            }
+        };
+        let channels: Vec<&[f32]> = (self.chans.iter())
+            .map(|loc| of(*loc).unwrap_or(&silence))
+            .collect();
         self.frame(&channels, joc);
     }
 
@@ -1444,7 +1481,7 @@ impl Pipeline {
             return self.feed_group(tail, None);
         }
         let zeros = vec![0.0; frame.samples()];
-        self.frame(&vec![zeros.as_slice(); frame.channels()], None);
+        self.frame(&vec![zeros.as_slice(); self.chans.len()], None);
     }
 
     fn flush_rows(&mut self, core_samples: u64, rows_written: u64) -> usize {
@@ -1501,7 +1538,7 @@ impl FramePayloads {
         self.joc.as_ref().map(Joc::header).or(self.joc_reserved)
     }
 
-    fn wait_for_programme(&self, frame: &ProgramFrame, leading: bool) -> bool {
+    pub(crate) fn wait_for_programme(&self, frame: &ProgramFrame, leading: bool) -> bool {
         frame.metadata_part().decoded.crc_concealed
             || self.joc_refused
             || ((frame.unresolved_crc || leading)
@@ -1673,9 +1710,45 @@ struct Tally {
     broken_containers: u64,
     /// Where the sequence counter shows that frame groups are missing.
     missing: MissingList,
+    /// Frame groups of channels alone before the first objects of an output
+    /// that has no place for them.
+    silenced: u64,
+    /// Of the groups the decoder counts as of other channels than the first,
+    /// those known to be heard whole ([`Self::channels_of`]), or that no
+    /// output is of.
+    followed: u64,
+    /// Groups it does not count so and that are not known to be heard whole.
+    cut: u64,
+    /// Of the substreams the decoder counts as stalled, those whose last frame
+    /// is in the group just taken ([`ProgramFrame::departed_substreams`]).
+    leaving: u64,
+    /// And those that left where a part ends ([`Self::parts_at`]).
+    departed: u64,
+    /// A render has begun with channels, before objects that were found ahead
+    /// and have not come yet.
+    awaits: bool,
 }
 
 impl Tally {
+    /// Counts a group of the output by its channels, where they are not all
+    /// heard or not those of the group before: once either way.
+    fn channels_of(&mut self, frame: &ProgramFrame, heard_whole: bool) {
+        if frame.layout_changed {
+            self.followed += u64::from(heard_whole);
+        } else {
+            self.cut += u64::from(!heard_whole);
+        }
+    }
+
+    /// Takes the next group, which has the last frames of `leaving`
+    /// substreams, and whether a part `ends` before it: the substreams that
+    /// left with the group before it left with their part then, and were lost
+    /// inside it where not.
+    fn parts_at(&mut self, ends: bool, leaving: u32) {
+        let left = std::mem::replace(&mut self.leaving, leaving.into());
+        self.departed += if ends { left } else { 0 };
+    }
+
     /// The verdict of the object decode, from what it counted, what the
     /// programme assembly found and what the writers could not carry.
     fn findings(&self, stats: &oadec_eac3::ProgramStats, losses: &LossLedger) -> Findings {
@@ -1712,13 +1785,23 @@ impl Tally {
             "dependent frames with no independent substream",
         );
         f.note(stats.location_errors, "unreadable channel maps");
-        f.note(stats.layout_changes, "mid-stream channel layout changes");
+        f.note(
+            stats.layout_changes.saturating_sub(self.followed) + self.cut,
+            "mid-stream channel layout changes",
+        );
+        f.note(
+            self.silenced,
+            "frame groups of channels alone before the first JOC objects, silence in their place",
+        );
         f.note(
             stats.duplicate_substream_frames,
             "substream frames repeated within one group",
         );
+        // a programme of other substreams can follow where a part ends, and
+        // one that leaves there with all its frames given takes nothing from
+        // an output
         f.note(
-            stats.stalled_substreams,
+            stats.stalled_substreams.saturating_sub(self.departed),
             "substreams flushed after they stopped supplying frames",
         );
         f.note(
@@ -1742,9 +1825,21 @@ impl Tally {
                 Stop::Ends(_) => {
                     "mid-stream configuration change (the JOC objects end); the output ends there"
                 }
+                Stop::Channels(_) => {
+                    "mid-stream configuration change (the channels before the JOC objects); the \
+                     output ends there"
+                }
+                Stop::Others(_) => {
+                    "mid-stream configuration change (the JOC objects are not those the stream \
+                     had when it was read ahead); the output ends there"
+                }
             };
             f.note(1, what);
         }
+        f.note(
+            u64::from(self.awaits && self.layout_stop.is_none() && self.rate_stop.is_none()),
+            "stream without the JOC objects it had when it was read ahead",
+        );
         f.note(self.joc_missing, crate::eac3::JOC_MISSING);
         f.note(self.broken_containers, crate::eac3::BROKEN_CONTAINERS);
         f.note(self.missing.filled(), "gaps filled with silence");
@@ -2043,8 +2138,8 @@ impl JocStream {
                 Some(ObjectStopReason::SampleRate)
             } else {
                 match stop {
-                    Some(Stop::Ends(_)) => Some(ObjectStopReason::JocEnded),
-                    Some(Stop::Layout(_)) => Some(ObjectStopReason::JocMapping),
+                    Some(Stop::Ends(_) | Stop::Channels(_)) => Some(ObjectStopReason::JocEnded),
+                    Some(Stop::Layout(_) | Stop::Others(_)) => Some(ObjectStopReason::JocMapping),
                     _ if frame.layout_changed && payloads.joc.is_some() => {
                         Some(ObjectStopReason::JocMapping)
                     }
@@ -2406,7 +2501,8 @@ pub fn joc_pcm_tapped(
 pub struct Written {
     opts: Options,
     rate: u32,
-    sink: crate::damf::SinkSummary,
+    /// The last set, or the only one.
+    sink: SinkSummary,
     elapsed: f64,
     payloads: u64,
     restatements: u64,
@@ -2423,6 +2519,13 @@ pub struct Written {
     stats: oadec_eac3::ProgramStats,
     /// `--joc-compat`, for the loss report's `policy`.
     compat: JocCompat,
+    /// Under `--on-layout-change split`, the sets before the last, whose
+    /// summary is `sink` and whose losses are `losses`.
+    earlier: Vec<SetDone>,
+    /// Where each set lies in the stream.
+    spans: Vec<Span>,
+    /// Frame groups of channels alone that no output is of.
+    outside: u64,
     /// What the loss report is not written over, where one is asked for.
     input: crate::output::OutputGuard,
 }
@@ -2431,8 +2534,18 @@ impl Written {
     /// Machine-readable details of the output, before the integrity verdict.
     #[must_use]
     pub fn output_report(&self) -> serde_json::Value {
-        let mut report =
-            crate::damf::output_report(&self.opts, [&self.sink].into_iter(), &self.losses);
+        let mut report = crate::damf::output_report(&self.opts, self.sets(), &self.all_losses());
+        if self.opts.split {
+            // each set is on a clock of its own
+            for (k, span) in self.spans.iter().enumerate() {
+                let set = &mut report["object_output"]["sets"][k];
+                set["stream_start"] =
+                    json!({"unit": span.group, "byte": span.byte, "sample": span.sample});
+                if span.tail > 0 && self.opts.joc.low_fir.is_none() {
+                    set["flushed_tail_samples"] = json!(span.tail);
+                }
+            }
+        }
         report["units"] = serde_json::json!(self.frames);
         report["bytes"] = serde_json::json!(self.bytes);
         report["format"] = serde_json::json!("E-AC-3");
@@ -2446,10 +2559,28 @@ impl Written {
         crate::damf::target(&self.opts)
     }
 
+    /// What each set wrote, in order: one, or more under
+    /// `--on-layout-change split`.
+    fn sets(&self) -> impl Iterator<Item = &SinkSummary> {
+        self.earlier
+            .iter()
+            .map(|set| &set.summary)
+            .chain([&self.sink])
+    }
+
+    /// What every set lost.
+    fn all_losses(&self) -> LossLedger {
+        let mut all = self.losses.clone();
+        for set in &self.earlier {
+            all.merge(&set.losses);
+        }
+        all
+    }
+
     /// Says on stderr what was decoded and written, and what the output
     /// could not carry.
     pub fn print_summary(&self, err: &mut dyn Write) -> io::Result<()> {
-        let (summary, tally, rate, elapsed) = (&self.sink, &self.tally, self.rate, self.elapsed);
+        let (tally, rate, elapsed) = (&self.tally, self.rate, self.elapsed);
         let of = if self.opts.render.is_some() {
             "a render"
         } else {
@@ -2471,23 +2602,46 @@ impl Written {
                 stop.group, stop.from, stop.to, self.rows_written
             )?;
         }
-        writeln!(
-            err,
-            "{}: {} frames x {} channels ({}) in {}{}",
-            crate::damf::output_name(&self.opts),
-            summary.frames,
-            summary.channels,
-            format_duration(summary.frames as f64 / f64::from(rate.max(1))),
-            summary.shown.display(),
-            summary.note
-        )?;
-        crate::damf::print_said(summary, err)?;
+        for (summary, span) in self.sets().zip(&self.spans) {
+            let hz = f64::from(rate.max(1));
+            writeln!(
+                err,
+                "{}: {} frames x {} channels ({}) in {}{}",
+                crate::damf::output_name(&self.opts),
+                summary.frames,
+                summary.channels,
+                format_duration(summary.frames as f64 / hz),
+                summary.shown.display(),
+                summary.note
+            )?;
+            crate::damf::print_said(summary, err)?;
+            if self.opts.split && span.sample > 0 {
+                writeln!(
+                    err,
+                    "the set begins at frame group {} (byte {}), sample {} of the stream ({})",
+                    span.group,
+                    span.byte,
+                    span.sample,
+                    format_duration(span.sample as f64 / hz)
+                )?;
+            }
+            if let Some((group, byte, why)) = &span.ended {
+                writeln!(err, "split at frame group {group} (byte {byte}): {why}")?;
+            }
+        }
+        if self.opts.split && self.outside > 0 {
+            writeln!(
+                err,
+                "{} frame groups of channels alone are in no set",
+                self.outside
+            )?;
+        }
         crate::damf::note_non_profile(&self.opts, err)?;
         writeln!(
             err,
             "metadata: {} payloads, {} events ({} restating payloads, {} out-of-order events), {} payload errors; {} frames without JOC, {} without OAMD",
             self.payloads,
-            summary.events,
+            self.sets().map(|set| set.events).sum::<u64>(),
             self.restatements,
             self.out_of_order,
             tally.payload_errors,
@@ -2520,35 +2674,46 @@ impl Written {
                 tally.tail_overruns
             )?;
         }
-        crate::damf::print_losses(self.target(), &self.losses, err)?;
+        crate::damf::print_losses(self.target(), &self.all_losses(), err)?;
         Ok(())
     }
 
-    /// Writes the loss ledger as JSON where the options ask for it.
+    /// Writes the loss ledger as JSON where the options ask for it: of each
+    /// set, under `--on-layout-change split`, to a file named as the set is
+    /// (`losses.json`, `losses.002.json`), its samples counted from the start
+    /// of the set.
     ///
     /// # Errors
-    /// When the file cannot be written.
+    /// When a file cannot be written.
     pub fn write_loss_report(&self) -> Result<()> {
-        crate::damf::write_loss_report(
-            self.target(),
-            &self.losses,
-            self.opts.loss_report.as_deref(),
-            &self.opts.joc.json(),
-            compat_policy(self.compat).as_ref(),
-            &self.input,
-        )
+        let ledgers = self.earlier.iter().map(|set| &set.losses);
+        let mut reports = Vec::new();
+        let made = (ledgers.chain([&self.losses]).enumerate()).try_for_each(|(k, losses)| {
+            let path = self.opts.loss_report.as_deref();
+            let path = path.map(|path| crate::damf::set_path(path, k + 1));
+            reports.extend(crate::damf::loss_report(
+                self.target(),
+                losses,
+                path.as_deref(),
+                &self.opts.joc.json(),
+                compat_policy(self.compat).as_ref(),
+                &self.input,
+            )?);
+            Ok(())
+        });
+        crate::damf::finish_loss_reports(made, reports)
     }
 
     /// Everything that was found wrong or lost.
     #[must_use]
     pub fn findings(&self) -> Findings {
-        self.tally.findings(&self.stats, &self.losses)
+        self.tally.findings(&self.stats, &self.all_losses())
     }
 
     /// Writes delivery findings using the checksum policy that produced the output.
     pub fn report_findings(&self, findings: &Findings, err: &mut dyn Write) -> io::Result<Verdict> {
         if self.tally.crc_concealed + self.tally.headers_lost > 0 {
-            crate::eac3::report_concealment(findings, true, self.losses.declared_loss(), err)
+            crate::eac3::report_concealment(findings, true, self.all_losses().declared_loss(), err)
         } else {
             findings.report(err)
         }
@@ -2594,6 +2759,75 @@ pub fn run_as(
     written.print_summary(err)?;
     written.write_loss_report()?;
     Ok(written.report_findings(&written.findings(), err)?)
+}
+
+/// What a stream without objects is refused with.
+const NO_JOC: &str = "the first frame carries no JOC payload";
+
+/// Where a set of the output lies in the stream.
+#[derive(Debug)]
+struct Span {
+    /// Its first frame group, the byte that begins at, and the sample of the
+    /// core.
+    group: u64,
+    byte: u64,
+    sample: u64,
+    /// See [`Pipeline::flushed_tail`].
+    tail: u64,
+    /// The frame group it ended before, the byte that begins at, and why: a
+    /// set of `--on-layout-change split` with something behind it.
+    ended: Option<(u64, u64, Stop)>,
+}
+
+/// What the pipelines of the sets came to.
+#[derive(Debug, Default)]
+struct Counted {
+    rows: u64,
+    frames: u64,
+    splices: u64,
+    seq_gaps: u64,
+}
+
+impl Counted {
+    fn add(&mut self, pl: &Pipeline) {
+        self.frames += pl.frames;
+        self.splices += pl.splices;
+        self.seq_gaps += pl.seq_gaps;
+    }
+}
+
+/// What an output, or a set of it, still has to come when its last frame group
+/// has been taken.
+struct LastRows<'a> {
+    /// The samples of its core; the output is as long as those minus the
+    /// decoder delay.
+    samples: u64,
+    /// The rows written so far.
+    written: &'a mut u64,
+    fade_start: Option<u64>,
+    closed: &'a mut Counted,
+    span: Option<&'a mut Span>,
+}
+
+impl LastRows<'_> {
+    /// Puts the rows `pl` still has to give into `rows`, and says how many
+    /// elements a row has.
+    fn of(&mut self, pl: &mut Pipeline, rows: &mut Vec<i32>) -> usize {
+        let n = pl.flush_rows(self.samples, *self.written);
+        let elements = pl.take_rows(n, rows);
+        fade_object_start(rows, elements, *self.written, self.fade_start);
+        *self.written += n as u64;
+        self.closed.add(pl);
+        if let Some(span) = &mut self.span {
+            span.tail = pl.flushed_tail();
+        }
+        elements
+    }
+
+    /// How long it is where no audio is written.
+    fn without_audio(&self) -> u64 {
+        self.samples.saturating_sub(DECODER_DELAY as u64)
+    }
 }
 
 /// The sample at which `oamd`, a payload at sample `at`, first says where the
@@ -2649,6 +2883,9 @@ pub fn write_as(
     remarks: &mut dyn Write,
 ) -> Result<Written> {
     crate::damf::check_metadata_options(opts)?;
+    if opts.split && opts.render.is_some() {
+        bail!(crate::damf::SPLIT_IS_OBJECTS);
+    }
     // held until the output is written, so the input keeps its identity
     let input = source.output_guard()?;
     let started = Instant::now();
@@ -2681,6 +2918,49 @@ pub fn write_as(
         core.samples = false;
     }
     let policy = opts.joc.on_crc_error.unwrap_or_default();
+    // the objects are followed twice: where the output ends is asked ahead of
+    // the groups, on the thread that decodes them
+    let sparse = if opts.sparse_as_printed {
+        SparseReading::AsPrinted
+    } else {
+        SparseReading::Measured
+    };
+    let channels_play = opts.render.is_some();
+    let refuse = |why: String| {
+        let e = anyhow::Error::msg(why);
+        if channels_play {
+            e.context(crate::render::NO_OBJECTS)
+        } else {
+            e
+        }
+    };
+    // Channels alone can come before the first objects. A render plays them
+    // beside those; any other output is of the objects, and leaves the time of
+    // the channels silent, or out where every part has a set of its own. Such
+    // an output is not held up by a stream read as it arrives. One that can be
+    // read again is looked into where its decode comes to channels alone.
+    let opening = |begins: Begins| -> Result<Option<Box<First>>> {
+        match begins {
+            Begins::Alone => Err(refuse(NO_JOC.to_string())),
+            Begins::Unknown => Err(refuse(format!(
+                "{NO_JOC}, and no objects come in the first 64 MiB of a stream read as it \
+                 arrives; the same stream given by its name is read up to them"
+            ))),
+            Begins::Before(first) => Ok(channels_play.then_some(first)),
+            Begins::Otherwise => Ok(None),
+        }
+    };
+    let (mut first, mut may_begin_alone) = (None, !channels_play && !source.is_at_hand());
+    let mut again = None;
+    if channels_play && source.is_once() {
+        let (begins, whole) = look_ahead(source, policy, opts, sparse)?;
+        may_begin_alone = matches!(begins, Begins::Before(_));
+        first = opening(begins)?;
+        again = Some(whole);
+    }
+    let stream = again.as_ref().unwrap_or(source);
+    let mut asking = Asking::new(source.is_at_hand());
+    let beginning: Mutex<Option<Result<Begins>>> = Mutex::new(None);
     let mut decoder = ProgramDecoder::with_config(core, core_config(opts))
         .with_crc_policy(policy)
         .keeping_seams(opts.fill_missing);
@@ -2691,16 +2971,10 @@ pub fn write_as(
     let mut core_samples: u64 = 0;
     let mut tally = Tally::default();
     let mut joc_counter = JocCounter::default();
-    // the objects are followed twice: where the output ends is asked ahead of
-    // the groups, on the thread that decodes them
-    let sparse = if opts.sparse_as_printed {
-        SparseReading::AsPrinted
-    } else {
-        SparseReading::Measured
-    };
-    let channels_play = opts.render.is_some();
-    let mut watch = JocWatch::new(channels_play);
+    // what ends the output is asked of the one that is ahead
+    let mut watch = JocWatch::new(channels_play).following(opts.split);
     let mut ahead = JocWatch::new(channels_play);
+    ahead.behind_channels(first.as_deref().map(First::found));
     let mut frames_without_joc: u64 = 0;
     let mut frames_without_oamd: u64 = 0;
     let mut rate = 48_000u32;
@@ -2709,6 +2983,20 @@ pub fn write_as(
     let mut leading_frames = 0;
     let mut told_of_others = false;
     let mut fade_start = None;
+    // the channels the output is made of, and those of the group before where
+    // that was channels alone
+    let mut chans: Vec<ChannelLoc> = Vec::new();
+    let mut flat_before: Option<Vec<ChannelLoc>> = None;
+    // the output, or under split the sets of it, each on a clock of its own:
+    // it begins at `origin`, the sample of the core of the group `begins_at`
+    let mut sets = Sets::new(opts.all_events);
+    let mut spans: Vec<Span> = Vec::new();
+    let mut origin: u64 = 0;
+    let mut begins_at: Option<(u64, u64)> = None;
+    let mut closed = Counted::default();
+    let mut outside: u64 = 0;
+    let mut behind_channels = false;
+    let mut begins_alone_at_all = false;
     // the rows of a frame, in a buffer every frame of the delivery uses
     let mut rows: Vec<i32> = Vec::new();
 
@@ -2734,8 +3022,29 @@ pub fn write_as(
         }
         let carrier = &frame.metadata_part().decoded;
         let payloads = programme_payloads(frame, sparse);
-        let (group, change, _) = watch.take(frame, &payloads);
-        let wait = program.is_none() && payloads.wait_for_programme(frame, core_samples > 0);
+        if program.is_none()
+            && let Some(begins) = beginning
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        {
+            let begins = begins?;
+            may_begin_alone = matches!(begins, Begins::Before(_));
+            first = opening(begins)?;
+        }
+        let (group, change, stop) = watch.take(frame, &payloads);
+        tally.parts_at(
+            change.is_some() || stop.is_some(),
+            frame.departed_substreams,
+        );
+        let seen = JocSeen::with(frame, &payloads);
+        // channels alone before the first objects, or between two sets
+        let alone = may_begin_alone && group == JocGroup::Before && seen.is_channels()
+            || group == JocGroup::Channels && seen.is_channels();
+        let unsaid = behind_channels && group == JocGroup::Before && seen.sound && seen.declares;
+        behind_channels |= alone;
+        begins_alone_at_all |= alone && frame_index == 0;
+        let wait = alone || payloads.wait_for_programme(frame, core_samples > 0);
         let FramePayloads {
             oamd: oamds,
             joc,
@@ -2750,8 +3059,8 @@ pub fn write_as(
             broken_containers,
         } = payloads;
         // a frame of channels alone owes no container
-        let container_failed = container_failed && group != JocGroup::Channels;
-        let joc_lost = group == JocGroup::Lost && !container_failed;
+        let container_failed = container_failed && group != JocGroup::Channels && !alone;
+        let joc_lost = (group == JocGroup::Lost || unsaid) && !container_failed;
         tally.joc_missing += u64::from(joc_lost);
         tally.broken_containers += broken_containers;
         if tally.first_error.is_none() {
@@ -2803,18 +3112,6 @@ pub fn write_as(
         if oamds.is_empty() && !carrier.crc_concealed {
             frames_without_oamd += 1;
         }
-        let frame_start = core_samples;
-        if let Some(samples) = joc_counter.frame(frame, joc_seq) {
-            let missing = Missing {
-                byte_offset: frame.offset,
-                sample: Some(frame_start),
-                samples,
-                filled: false,
-                unfilled: None,
-                basis: MissingBasis::JocSequence,
-            };
-            tally.missing.push(fill::settled(missing, asked));
-        }
         if let Some(Some(Fill::Filled(groups))) = asked
             && let Some((pl, w)) = pipeline.as_mut().zip(sink.as_mut())
         {
@@ -2828,12 +3125,55 @@ pub fn write_as(
                 w.end_unit(remarks)?;
             }
         }
+        if opts.split
+            && let Some(stop) = stop
+        {
+            if let Some(mut w) = sink.take() {
+                // the set ends with the group before this one, as a stream
+                // that ends there does
+                let mut last = LastRows {
+                    samples: core_samples - origin,
+                    written: &mut rows_written,
+                    fade_start,
+                    closed: &mut closed,
+                    span: spans.last_mut(),
+                };
+                if let Some(mut pl) = pipeline.take() {
+                    let elements = last.of(&mut pl, &mut rows);
+                    w.write_frames(rows.chunks_exact(elements), elements);
+                } else {
+                    sets.metadata_frames = Some(last.without_audio());
+                }
+                if let Some(span) = spans.last_mut() {
+                    span.ended = Some((frame_index, frame.offset, stop));
+                }
+                sets.close(w, frame_index, frame.offset, &mut timeline, remarks)?;
+            }
+            closed.rows += rows_written;
+            (rows_written, fade_start, program) = (0, None, None);
+            (origin, begins_at) = (core_samples, None);
+        }
+        // in the samples of the output, where a set that ended here is as long
+        // as it was written
+        if let Some(samples) = joc_counter.frame(frame, joc_seq) {
+            let missing = Missing {
+                byte_offset: frame.offset,
+                sample: Some(closed.rows + core_samples - origin),
+                samples,
+                filled: false,
+                unfilled: None,
+                basis: MissingBasis::JocSequence,
+            };
+            tally.missing.push(fill::settled(missing, asked));
+        }
+        let (at_group, at_byte) = *begins_at.get_or_insert((frame_index, frame.offset));
+        let frame_start = core_samples - origin;
         if let Some((pl, w)) = pipeline.as_mut().zip(sink.as_mut())
             && let Some(change) = change
         {
             match change {
                 JocChange::Ends => {
-                    let added = pl.objects_end(&frame.layout.channels);
+                    let added = pl.objects_end(&chans);
                     if !added.is_empty() {
                         w.add_channels(added);
                     }
@@ -2848,53 +3188,73 @@ pub fn write_as(
                 }
             }
         }
-        let others = group == JocGroup::Channels && frame.layout_changed;
-        if others
-            && !told_of_others
-            && let Some(w) = sink.as_mut()
-        {
-            let names: Vec<&str> = (frame.parts[0].locations.iter())
-                .map(|channel| channel.name())
-                .collect();
-            writeln!(
-                w.remarks(),
-                "frame group {frame_index}: the channels are not those of the programme; \
-                 {} of the independent substream play",
-                names.join(" ")
-            )?;
-        }
-        told_of_others = others;
+        let has_objects = joc.is_some() || joc_reserved.is_some();
+        tally.awaits &= !has_objects || oamds.is_empty();
         if program.is_none() {
-            if wait {
+            let begins_alone = alone && first.is_some();
+            if wait && !begins_alone {
                 leading_frames += 1;
                 core_samples += frame.samples() as u64;
+                if alone {
+                    tally.silenced += u64::from(!opts.split);
+                    outside += 1;
+                }
+                tally.followed += u64::from(alone && frame.layout_changed);
+                if alone && opts.split {
+                    // the next set begins behind the channels
+                    (origin, begins_at) = (core_samples, None);
+                }
                 return Ok(());
             }
-            // A payload with a reserved extension still says what the downmix
-            // and the objects are, so a stream that starts with one decodes
-            // from the zero history of clause 6.6.5 instead of not at all.
-            let refuse = |why: &str| {
-                let e = anyhow::anyhow!("{why}");
-                if opts.render.is_some() {
-                    e.context(crate::render::NO_OBJECTS)
-                } else {
-                    e
+            let first = match first.take().filter(|_| begins_alone) {
+                Some(first) => first,
+                None => {
+                    // A payload with a reserved extension still says what the
+                    // downmix and the objects are, so a stream that starts
+                    // with one decodes from the zero history of clause 6.6.5
+                    // instead of not at all.
+                    let Some(header) = joc.as_ref().map(Joc::header).or(joc_reserved) else {
+                        return Err(refuse(NO_JOC.to_string()));
+                    };
+                    let Some(Payload { oamd: o, .. }) = oamds.first() else {
+                        return Err(refuse(
+                            "the first frame carries no Object Audio Metadata".to_string(),
+                        ));
+                    };
+                    Box::new(First {
+                        header,
+                        clip_gain: joc.as_ref().map(|j| j.clipgain),
+                        oamd: o.clone(),
+                        channels: own_channels(frame),
+                    })
                 }
             };
-            let Some(header) = joc.as_ref().map(Joc::header).or(joc_reserved) else {
-                return Err(refuse("the first frame carries no JOC payload"));
-            };
-            let Some(Payload { oamd: o, .. }) = oamds.first() else {
-                return Err(refuse("the first frame carries no Object Audio Metadata"));
+            chans.clone_from(&first.channels);
+            let (header, o) = (first.header, &first.oamd);
+            sets.opened += 1;
+            let later = sets.opened > 1;
+            let set_name = sets.name(&name);
+            if later {
+                crate::damf::check_object_files(&input, &dir.join(&set_name), opts)?;
+                let report = opts.loss_report.as_deref();
+                let report = report.map(|path| crate::damf::set_path(path, sets.opened));
+                crate::damf::check_loss_report(&input, report.as_deref())?;
+            }
+            // what a set after the first says is under its name
+            let mut said_of_it = Vec::new();
+            let out: &mut dyn Write = if later {
+                &mut said_of_it
+            } else {
+                &mut *remarks
             };
             let p = Program::from_oamd(o);
             if opts.metadata_only {
-                Pipeline::routing(&header, &p, &frame.layout.channels, remarks)?;
+                Pipeline::routing(&header, &p, &chans, out)?;
             } else {
                 pipeline = Some(Pipeline::new(
                     &header,
                     &p,
-                    &frame.layout.channels,
+                    &chans,
                     opts.clip_gain,
                     opts.flat_quadrature,
                     if opts.steep_as_printed {
@@ -2903,7 +3263,7 @@ pub fn write_as(
                         SteepReading::Measured
                     },
                     &opts.joc,
-                    remarks,
+                    out,
                 )?);
             }
             if let Some(pl) = pipeline.as_mut() {
@@ -2912,25 +3272,38 @@ pub fn write_as(
             if asked_warp == Some(Warp::Stream) && declared_warp(o).is_none() {
                 note_no_warp_mode_for(
                     opts,
-                    "the first payload of this stream declares no warp mode",
-                    remarks,
+                    if later {
+                        "the first payload of this set declares no warp mode"
+                    } else {
+                        "the first payload of this stream declares no warp mode"
+                    },
+                    out,
                 )?;
             }
             // written on a thread of its own, a batch of frames at a time
             sink = Some(Behind::start(
-                open_sink_for(dir, &name, &p, rate, opts, Some(o), &mut timeline, &input)?,
+                open_sink_for(
+                    dir,
+                    &set_name,
+                    &p,
+                    rate,
+                    opts,
+                    Some(o),
+                    &mut timeline,
+                    &input,
+                )
+                .inspect_err(|e| sets.failed |= crate::damf::is_failed_write(e))?,
                 FRAMES_PER_BATCH,
             ));
             // said once the first frame has given the objects a pipeline and
             // the output is open: a run refused before that never ran the mode
-            let said = said && !opts.metadata_only;
+            let said = said && !opts.metadata_only && !later;
             if let Some(line) = compat_line(compat).filter(|_| said) {
-                writeln!(remarks, "{line}")?;
+                writeln!(out, "{line}")?;
             }
-            let clip = match &joc {
-                Some(j) => format!(
-                    "clip gain {:.3}{}",
-                    j.clipgain,
+            let clip = match first.clip_gain {
+                Some(clip_gain) => format!(
+                    "clip gain {clip_gain:.3}{}",
                     if opts.clip_gain && !opts.metadata_only {
                         " (applied)"
                     } else {
@@ -2941,7 +3314,7 @@ pub fn write_as(
                     .to_string(),
             };
             writeln!(
-                remarks,
+                out,
                 "program: {} bed channels, {} dynamic objects, {} JOC objects over {} downmix channels (config {}), {clip}",
                 p.bed_channels().len(),
                 p.dynamic_objects,
@@ -2949,8 +3322,25 @@ pub fn write_as(
                 header.num_channels,
                 header.dmx_config,
             )?;
+            for line in String::from_utf8_lossy(&said_of_it).lines() {
+                writeln!(remarks, "set {set_name}: {line}")?;
+            }
+            if tally.silenced > 0 {
+                writeln!(
+                    remarks,
+                    "frame group {frame_index}: {}; the time of the channels is silent",
+                    JocChange::Starts
+                )?;
+            }
+            spans.push(Span {
+                group: at_group,
+                byte: at_byte,
+                sample: origin,
+                tail: 0,
+                ended: None,
+            });
             program = Some(p);
-            if let Some(pl) = pipeline.as_ref() {
+            if let Some(pl) = pipeline.as_mut() {
                 let elements = pl.queues.len();
                 let silence = vec![0; elements];
                 let w = sink.as_mut().expect("created above");
@@ -2961,8 +3351,50 @@ pub fn write_as(
                     rows_written += count as u64;
                 }
                 fade_start = (frame_start > 0).then_some(frame_start);
+                if begins_alone {
+                    tally.awaits = true;
+                    w.add_channels(pl.channels_begin());
+                    writeln!(
+                        w.remarks(),
+                        "frame group {frame_index}: channels alone before the first JOC objects, \
+                         each at its own loudspeaker"
+                    )?;
+                }
             }
         }
+        // what is heard of a group of other channels than the objects have
+        let flat = pipeline.as_ref().is_some_and(|pl| pl.flat);
+        let laid_out = frame.layout.channels == chans && !frame.layout_changed;
+        let made_of = laid_out || is_made_of(frame, &chans);
+        let core = &frame.parts[0].locations;
+        let whole = made_of
+            || flat
+                && frame.parts.len() == 1
+                && frame.undecoded_dependents == 0
+                && core.iter().all(|loc| chans.contains(loc));
+        // a group that has lost a substream is not told from one of a
+        // programme with fewer, but by the groups before it
+        let carried = flat.then(|| own_channels(frame));
+        let goes_on = match (&flat_before, &carried) {
+            (Some(before), Some(now)) => are_the_same(before, now),
+            _ => true,
+        };
+        flat_before = carried;
+        tally.channels_of(frame, whole && goes_on);
+        let others = flat && !made_of;
+        if others
+            && !told_of_others
+            && let Some(w) = sink.as_mut()
+        {
+            let names: Vec<&str> = core.iter().map(|channel| channel.name()).collect();
+            writeln!(
+                w.remarks(),
+                "frame group {frame_index}: the channels are not those of the programme; \
+                 {} of the independent substream play",
+                names.join(" ")
+            )?;
+        }
+        told_of_others = others;
         let w = sink.as_mut().expect("created above");
         // metadata: an event is `smploffst` samples past the first sample of
         // its syncframe (ETSI TS 102 366 clause H.2.2.3.2; TS 103 420 clause
@@ -3027,7 +3459,7 @@ pub fn write_as(
             }
         } else {
             // as far as the audio is written once this frame is in
-            let reached = core_samples.saturating_sub(DECODER_DELAY as u64);
+            let reached = (core_samples - origin).saturating_sub(DECODER_DELAY as u64);
             w.pass_frames(reached - rows_written);
             rows_written = reached;
             metadata_frames += 1;
@@ -3038,13 +3470,20 @@ pub fn write_as(
     let mut frame_bytes = 0;
     let mut filler = opts.fill_missing.then(Filler::default);
     let pass = decode_groups(
-        source,
+        stream,
         policy,
         &mut decoder,
         &mut frame_bytes,
         &mut |frame| {
-            // the matrices are read once, where they are used
-            if ahead.goes_on(frame) {
+            if let Some(begins) = asking.take(frame, source, policy, opts, sparse) {
+                if let (Ok(Begins::Before(first)), true) = (&begins, channels_play) {
+                    ahead.behind_channels(Some(first.found()));
+                }
+                *beginning.lock().unwrap_or_else(PoisonError::into_inner) = Some(begins);
+            }
+            // the matrices are read once, where they are used, and under
+            // split nothing ends the pass
+            if opts.split || ahead.goes_on(frame) {
                 return None;
             }
             ahead.take(frame, &programme_payloads(frame, sparse)).2
@@ -3068,27 +3507,38 @@ pub fn write_as(
     // failed on after them
     // a writer that failed took its files away (docs/output.md), and what
     // it could not remove goes with the error the run ends on
+    // and under split it takes the sets before with it
     let (mut sink, mut lines) = match sink.map(|w| w.join(remarks)) {
-        Some(Err(e)) => return Err(e),
+        Some(Err(e)) => {
+            sets.failed = true;
+            return Err(crate::output::carrying(e, sets.discard()));
+        }
         Some(Ok(Joined::Sink(sink))) => (Some(sink), Vec::new()),
-        Some(Ok(Joined::Discarded(lines))) => (None, lines),
+        Some(Ok(Joined::Discarded(lines))) => {
+            sets.failed = true;
+            (None, lines)
+        }
         None => (None, Vec::new()),
     };
-    if pass.is_err()
-        && let Some(mut sink) = sink.take()
-    {
+    if pass.is_err() {
         // without its audio nothing is kept; the rest is, as partial
-        lines.extend(if opts.metadata_only {
-            sink.discard()
+        if opts.metadata_only {
+            lines.extend(sink.take().into_iter().flat_map(Sink::discard));
+            lines.extend(sets.discard());
+        } else if channels_play {
+            lines.extend(sink.take().into_iter().flat_map(|mut sink| sink.given_up()));
         } else {
-            sink.given_up()
-        });
+            lines.extend(sets.given_up(sink.take(), &mut timeline, &input));
+        }
     }
     let (sync_errors, skipped, ended) =
         pass.map_err(|e| crate::output::carrying(e, lines.clone()))?;
     match ended {
         Some(Ended::Rate(stop)) => tally.rate_stop = Some(stop),
-        Some(Ended::Layout(group, stop)) => tally.layout_stop = Some((group, stop)),
+        Some(Ended::Layout(group, stop)) => {
+            tally.parts_at(true, 0);
+            tally.layout_stop = Some((group, stop));
+        }
         None => {}
     }
     let stats = decoder.stats().clone();
@@ -3103,90 +3553,105 @@ pub fn write_as(
     // over the parts missed its checksum; a concealed one is not among these
     tally.crc_failures += stats.undecoded_crc_failures.values().sum::<u64>();
 
-    let Some(mut sink) = sink else {
-        let e = if leading_frames > 0 || tally.crc_concealed + tally.headers_lost > 0 {
-            let why = anyhow::anyhow!(
-                "the first frame carries no JOC payload and no usable JOC/OAMD structure followed ({} CRC failures, {} syncframes concealed)",
-                tally.crc_failures,
-                tally.crc_concealed + tally.headers_lost
-            );
-            if opts.render.is_some() {
-                why.context(crate::render::NO_OBJECTS)
-            } else {
-                why
+    if sink.is_none() && sets.done.is_empty() {
+        let e = match &tally.layout_stop {
+            Some((group, stop @ Stop::Channels(_))) => {
+                anyhow::anyhow!("frame group {group}: {stop}")
             }
-        } else {
-            anyhow::anyhow!("no decodable frames")
+            _ if begins_alone_at_all => refuse(NO_JOC.to_string()),
+            _ if leading_frames > 0 || tally.crc_concealed + tally.headers_lost > 0 => {
+                refuse(format!(
+                    "{NO_JOC} and no usable JOC/OAMD structure followed ({} CRC failures, {} syncframes concealed)",
+                    tally.crc_failures,
+                    tally.crc_concealed + tally.headers_lost
+                ))
+            }
+            _ => anyhow::anyhow!("no decodable frames"),
         };
         return Err(crate::output::carrying(e, lines));
-    };
-    if tally.rate_stop.is_some() || tally.layout_stop.is_some() {
-        sink.ends_early(crate::output::Cut::Layout);
     }
-    // the output is as long as the core minus the decoder delay
-    let target = core_samples.saturating_sub(DECODER_DELAY as u64);
-    let remaining = if let Some(pl) = &mut pipeline {
-        pl.flush_rows(core_samples, rows_written)
-    } else {
-        0
-    };
-    if remaining > 0 {
-        let pl = pipeline.as_mut().expect("the pipeline has audio to write");
-        let mut rows = Vec::new();
-        let elements = pl.take_rows(remaining, &mut rows);
-        fade_object_start(&mut rows, elements, rows_written, fade_start);
-        if let Err(e) = sink.write_frames(rows.chunks_exact(elements), elements) {
-            // a write that fails takes the files away (docs/output.md)
-            let lines = sink.discard();
-            return Err(crate::output::carrying(e.into(), lines));
+    let cut = (tally.rate_stop.is_some() || tally.layout_stop.is_some())
+        .then_some(crate::output::Cut::Layout);
+    // before the files take their names: an output that cannot have its name
+    // has the samples too
+    let record_tail = |spans: &[Span]| {
+        let tail = spans.last().map_or(0, |span| span.tail);
+        if tail > 0 && opts.joc.low_fir.is_none() {
+            source.record().flushed_tail(tail);
         }
-        rows_written += remaining as u64;
-    }
-    let tail = pipeline.as_ref().map_or(0, Pipeline::flushed_tail);
-    if tail > 0 && opts.joc.low_fir.is_none() {
-        // before the files take their names: an output that cannot have its
-        // name has the samples too
-        source.record().flushed_tail(tail);
-    }
-    let (summary, frames, splices, seq_gaps) = if let Some(pl) = pipeline {
-        (
-            sink.finish(timeline.events)?,
-            pl.frames + leading_frames,
-            pl.splices,
-            pl.seq_gaps,
-        )
-    } else {
-        (
-            sink.finish_metadata(timeline.events, target)?,
-            metadata_frames + leading_frames,
-            0,
-            0,
-        )
     };
-    let mut losses = timeline.losses.clone();
-    losses.merge(&summary.losses);
+    // the last set: the one still open, or, where only channels came after it,
+    // the last one closed
+    let mut last = if let Some(mut sink) = sink {
+        if let Some(cut) = cut {
+            sink.ends_early(cut);
+        }
+        // the output is as long as the core minus the decoder delay
+        let mut last = LastRows {
+            samples: core_samples - origin,
+            written: &mut rows_written,
+            fade_start,
+            closed: &mut closed,
+            span: spans.last_mut(),
+        };
+        if let Some(pl) = &mut pipeline {
+            let elements = last.of(pl, &mut rows);
+            if let Err(e) = sink.write_frames(rows.chunks_exact(elements), elements) {
+                // a write that fails takes the files away (docs/output.md)
+                let mut lines = sink.discard();
+                lines.extend(sets.discard());
+                return Err(crate::output::carrying(e.into(), lines));
+            }
+        } else {
+            sets.metadata_frames = Some(last.without_audio());
+        }
+        closed.rows += rows_written;
+        record_tail(&spans);
+        match sets.finish(sink, &mut timeline) {
+            Ok(last) => last,
+            Err(e) => return Err(crate::output::carrying(e, sets.discard())),
+        }
+    } else {
+        record_tail(&spans);
+        sets.done.pop().expect("a set was closed")
+    };
+    // the sets take their names together, or none of them does
+    let mut delivered: Vec<_> = sets.done.iter_mut().map(|set| &mut set.summary).collect();
+    delivered.push(&mut last.summary);
+    crate::damf::deliver(&mut delivered, cut, &input)?;
+    let earlier = std::mem::take(&mut sets.done);
+    let total = |of: fn(&SetDone) -> u64| earlier.iter().map(of).sum::<u64>() + of(&last);
+    let (payloads, restatements, out_of_order) = (
+        total(|set| set.payloads),
+        total(|set| set.restatements),
+        total(|set| set.out_of_order),
+    );
+    let mut losses = last.losses;
     if let Some(to) = &opts.render {
         crate::render::forget_unused(to, &mut losses);
     }
     Ok(Written {
         opts: opts.clone(),
         rate,
-        sink: summary,
+        sink: last.summary,
         elapsed: started.elapsed().as_secs_f64(),
-        payloads: timeline.payloads,
-        restatements: timeline.restatements,
-        out_of_order: timeline.out_of_order,
+        payloads,
+        restatements,
+        out_of_order,
         tally,
         frames_without_joc,
         frames_without_oamd,
-        splices,
-        seq_gaps,
-        frames,
-        rows_written,
+        splices: closed.splices,
+        seq_gaps: closed.seq_gaps,
+        frames: closed.frames + metadata_frames + leading_frames,
+        rows_written: closed.rows,
         bytes: frame_bytes + skipped,
         losses,
         stats,
         compat,
+        earlier,
+        spans,
+        outside,
         input: if opts.loss_report.is_some() {
             input
         } else {
@@ -4019,6 +4484,66 @@ mod tests {
         // the objects end before they came in
         assert_eq!(parts(0, Some(9000), &[8999, 9256]), [1.0, 0.0]);
         assert_eq!(parts(8800 + 256, None, &[8799, 8800, 9256]), [1.0; 3]);
+    }
+
+    /// An output shorter than what the filter banks hold back has no more of
+    /// it than its length.
+    #[test]
+    fn r20_p7_the_flushed_tail_is_no_longer_than_the_output() {
+        let groups = fixture_groups(1);
+        let fields = &groups[0].metadata_part().decoded.skip_fields;
+        let first = frame_payloads(fields, SparseReading::Measured, true);
+        let mut pipeline = Pipeline::new(
+            &first.joc.as_ref().expect("a JOC payload").header(),
+            &Program::from_oamd(&first.oamd[0].oamd),
+            &groups[0].layout.channels,
+            true,
+            false,
+            SteepReading::Measured,
+            &JocOverrides::default(),
+            &mut std::io::sink(),
+        )
+        .expect("a pipeline");
+        for (taken, tail) in [
+            (0, 0),
+            (1, 1),
+            (JOC_TAIL - 1, JOC_TAIL - 1),
+            (5000, JOC_TAIL),
+        ] {
+            pipeline.taken = taken;
+            assert_eq!(pipeline.flushed_tail(), tail);
+        }
+    }
+
+    /// Of the substreams that stalled, those that left where a part ends are no
+    /// fault of an output of objects, and those lost between two groups of one
+    /// part are, whatever other parts there are.
+    #[test]
+    fn r20_p7_a_substream_that_leaves_inside_a_part_is_a_fault() {
+        // whether a part ends before each group, and the last frames in it
+        type Groups = [(bool, u32)];
+        let cases: [(&Groups, u64); 6] = [
+            (&[(false, 1), (true, 0)], 2),
+            (&[(false, 2), (true, 1), (true, 0)], 0),
+            (&[(false, 1), (false, 0)], 3),
+            (&[(false, 1), (false, 0), (true, 0)], 3),
+            (&[(true, 1), (false, 0), (false, 1), (true, 0)], 2),
+            (&[(false, 0), (true, 1)], 3),
+        ];
+        for (groups, told) in cases {
+            let mut tally = Tally::default();
+            for &(ends, leaving) in groups {
+                tally.parts_at(ends, leaving);
+            }
+            let stats = oadec_eac3::ProgramStats {
+                stalled_substreams: 3,
+                ..oadec_eac3::ProgramStats::default()
+            };
+            let found = tally.findings(&stats, &LossLedger::default());
+            let want = format!("{told} substreams flushed after they stopped supplying frames");
+            let want: Vec<String> = (told > 0).then_some(want).into_iter().collect();
+            assert_eq!(found.entries(), want, "{groups:?}");
+        }
     }
 
     /// A render goes on over channels that have a place among its beds, and

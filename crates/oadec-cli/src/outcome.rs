@@ -63,6 +63,7 @@ pub(crate) fn start(command: &Command) {
         | Command::Emdf { file, json, .. }
         | Command::Oamd { file, json, .. }
         | Command::Eac3Fields { file, json }
+        | Command::MasterCheck { file, json }
         | Command::Repair { file, json, .. } => (Some(file), *json, false),
         Command::Rules { json, .. } => (None, *json, false),
         Command::Decode {

@@ -331,12 +331,15 @@ fn run_by(index: u64, json_out: bool, drive: impl FnOnce(UnitFn<'_>) -> Result<(
         Err(e) => return Err(e),
         Ok(()) => {}
     }
-    let Some(v) = found else {
+    let Some(mut v) = found else {
         return Err(anyhow!(
             "the stream has {seen} access units; there is no access unit {index}"
         ));
     };
     if json_out {
+        if let Some(track) = crate::track_read() {
+            v["track"] = track.to_json();
+        }
         println!("{}", serde_json::to_string_pretty(&v)?);
     } else {
         print_text(&v);
