@@ -1225,6 +1225,10 @@ fn r21_p1_the_groups_kept_are_what_they_are_without_a_limit() {
     all.push(vec![short[0].clone(), sound[5][1].clone()]);
     all.push(vec![short[0].clone(), failing_its_crc(&sound[6][1])]);
     all.push(vec![short[0].clone(), failing_its_crc(&sound[7][1])]);
+    // and the dependent one gone behind its first damaged frame
+    all.push(vec![short[0].clone(), sound[8][1].clone()]);
+    all.push(vec![short[0].clone(), failing_its_crc(&sound[9][1])]);
+    all.push(short.clone());
     all.extend(sound[8..12].iter().cloned());
     let frames = flatten(&all);
     for layout in [LayoutPolicy::Fixed, LayoutPolicy::Follow] {
@@ -1252,19 +1256,24 @@ fn r21_p1_the_groups_kept_are_what_they_are_without_a_limit() {
         // 4.002 seconds and 128 samples for each frame of eight bytes
         let silent = kept.iter().filter(|n| (3..403).contains(*n)).count();
         assert_eq!(silent as u64, (192_096 + 400 * 128) / 1536, "{layout:?}");
-        // the last of the three has nothing in it, the second has the end of
-        // the dependent substream's sound
+        // the first damaged frame of the dependent substream has the end of
+        // its sound, the ones after it have nothing
         assert_eq!(
-            kept[kept.len() - 8..],
-            [403, 404, 405, 406, 408, 409, 410, 411]
+            kept[kept.len() - 10..],
+            [403, 404, 405, 406, 408, 409, 411, 412, 413, 414],
+            "{layout:?}"
         );
-        let end = &whole.groups[406];
         let peak = |g: &ProgramFrame| {
             let samples = (0..g.channels()).flat_map(|ch| g.channel(ch));
             samples.fold(0f32, |peak, s| peak.max(s.abs()))
         };
-        assert!(peak(end) > 0.01, "{}", peak(end));
-        assert!(peak(&whole.groups[407]) == 0.0);
+        for (n, sound) in [(406, true), (407, false), (409, true), (410, false)] {
+            assert_eq!(
+                peak(&whole.groups[n]) > 0.01,
+                sound,
+                "{layout:?}, group {n}"
+            );
+        }
     }
 }
 

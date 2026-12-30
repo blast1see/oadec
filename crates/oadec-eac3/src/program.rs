@@ -2116,7 +2116,6 @@ impl ProgramDecoder {
             sub.dec = dec;
             sub.inflight.clear();
             sub.crc_concealed = false;
-            sub.heard = false;
         }
         Ok(())
     }
