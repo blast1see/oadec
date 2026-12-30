@@ -85,6 +85,11 @@ There is not always an answer, and then the run says so and why:
 - **no one shift fits**: under half of the changes match. This is also what
   metadata that was thinned out or rounded in time looks like.
 
+An arrival is when a place is reached. A path that sets off on time and settles
+late, as an encoder that smooths motion leaves it, has late arrivals and is not
+shifted: an offset can then make the difference larger, which the mean under
+`--offset` shows.
+
 ## Memory and temporary files
 
 What is held in memory does not grow with the length. Events are sorted
