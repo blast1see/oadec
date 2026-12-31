@@ -161,11 +161,14 @@ the first have none of their own, and are counted (`derived_frames`).
 
 The sound of an AC-3 or E-AC-3 track is counted by the samples of its
 syncframes, found by the same code as well, and not by the `DefaultDuration`
-the file states. A dependent frame, and one of another programme than the first,
-sounds with the frame before it and adds nothing. A frame whose header does not
+the file states. A dependent frame, and one of another programme than 0, sounds
+with the frame before it and adds nothing. Programmes sound at one time, so it
+is programme 0 also with `--programme N`; a track without it is not measured. A frame whose header does not
 read is not there, though a decode puts silence of its length in its place, so
 it is a gap here, also where it is the first of the track. A frame the track is
-cut in is not there either.
+cut in is not there either. Where the first timestamp is of a block that begins
+inside a frame, it may be the time of the frame or of the one behind it, and
+what is within that frame is no gap.
 
 Where the timestamps cannot be held against the sound, `why_not` has the
 reason, and nothing is made up: there are then no gaps, overlaps, stray

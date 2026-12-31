@@ -322,24 +322,157 @@ fn a_syncframe_in_many_blocks_is_one_unit() {
     }
 }
 
+/// `frame` as one of another kind: the substream `id` of `stream_type`.
+fn of_kind(frame: &[u8], stream_type: u8, id: u8) -> Vec<u8> {
+    let mut frame = frame.to_vec();
+    frame[2] = frame[2] & 7 | stream_type << 6 | id << 3;
+    frame
+}
+
 /// What depends on a frame, and another programme, sounds with it.
 #[test]
 fn frames_that_sound_at_one_time_are_counted_once() {
-    let of = |frame: &Vec<u8>, stream_type: u8, id: u8| {
-        let mut frame = frame.clone();
-        frame[2] = frame[2] & 7 | stream_type << 6 | id << 3;
-        frame
-    };
     let frames = &syncframes("authored-scene.ec3")[..6];
-    // the programme the stream begins with, whichever that is
-    for (first, other) in [(0, 1), (3, 0)] {
-        let units: Vec<Vec<u8>> = frames
+    let units: Vec<Vec<u8>> = frames
+        .iter()
+        .map(|frame| [(0, 0), (1, 0), (0, 1)].map(|(kind, id)| of_kind(frame, kind, id)))
+        .map(|unit| unit.concat())
+        .collect();
+    let found = blocks_of(&units, usize::MAX);
+    assert_eq!((found.blocks, found.unmatched_blocks), (6, 0));
+    assert_eq!(found.sound_ns, Some(6 * 32_000_000));
+}
+
+/// `blocks` with their timestamps in milliseconds, read to the end.
+fn timed(blocks: &[(Option<i64>, &[u8])]) -> Timestamps {
+    let mut stamps = Stamps::of_ac3();
+    stamps.count_in(1_000_000);
+    let mut at = 0;
+    for &(ms, bytes) in blocks {
+        stamps.mark(Mark {
+            timestamp_ns: ms.map(|ms| ms * 1_000_000),
+            ..mark(at)
+        });
+        stamps.read(bytes);
+        at += bytes.len() as u64;
+    }
+    stamps.finish();
+    stamps.found()
+}
+
+/// The gaps, each with the sound before it, and the overlaps, all in
+/// milliseconds, where the timestamps were measured.
+fn steps_of(found: &Timestamps) -> (Vec<(i64, i64)>, u64) {
+    assert_eq!((found.why_not, found.stray_timestamps), (None, 0));
+    let steps = found.steps.iter();
+    let steps = steps.map(|step| (step.sound_ns / 1_000_000, step.length_ns / 1_000_000));
+    (steps.collect(), found.overlaps)
+}
+
+/// The programme is the one the decoder takes, whatever comes before it: with
+/// frames of another in front, the gap behind them is still told. A track
+/// without it is not measured.
+#[test]
+fn the_programme_followed_is_the_one_that_is_decoded() {
+    let frames = &syncframes("authored-scene.ec3")[..8];
+    for wrong in 1..8 {
+        let of_another: Vec<Vec<u8>> = frames[..2]
             .iter()
-            .map(|frame| [of(frame, 0, first), of(frame, 1, 0), of(frame, 0, other)].concat())
+            .map(|frame| of_kind(frame, 0, wrong))
             .collect();
-        let found = blocks_of(&units, usize::MAX);
-        assert_eq!((found.blocks, found.unmatched_blocks), (6, 0));
-        assert_eq!(found.sound_ns, Some(6 * 32_000_000));
+        let mut blocks: Vec<(Option<i64>, &[u8])> = Vec::new();
+        for (k, frame) in of_another.iter().chain(&frames[2..]).enumerate() {
+            let late = if k < 5 { 0 } else { 500 };
+            blocks.push((Some(32 * k as i64 + late), frame));
+        }
+        let found = timed(&blocks);
+        assert_eq!((found.blocks, found.unmatched_blocks), (6, 2));
+        // what was to be there of the programme, and is of another
+        assert_eq!(steps_of(&found), (vec![(0, 64), (96, 500)], 0));
+
+        let found = timed(&blocks[..2]);
+        assert_eq!(found.why_not, Some(Unmeasured::NoUnit), "{wrong}");
+        assert_eq!((found.blocks, found.unmatched_blocks), (0, 2));
+        assert_eq!((found.gaps, found.sound_ns), (0, None));
+    }
+}
+
+/// Where the first block has no timestamp, the sound begins to be held against
+/// them at the first block that has one, whatever that begins with.
+#[test]
+fn a_track_is_measured_from_its_first_timestamp() {
+    let frames = &syncframes("authored-scene.ec3")[..6];
+    let [a, b, c, d, ..] = frames else {
+        unreachable!()
+    };
+    let junk = [0; 100].as_slice();
+    // behind bytes that are none
+    let found = timed(&[
+        (None, junk),
+        (Some(0), junk),
+        (Some(500), a),
+        (Some(532), b),
+    ]);
+    assert_eq!(steps_of(&found), (vec![(0, 500)], 0));
+    assert_eq!((found.first_ns, found.drift_ns), (Some(0), Some(0)));
+    // behind a frame, whose sound is before it, and one that is none for want
+    // of a sync word behind it
+    let two = [a.as_slice(), b].concat();
+    let found = timed(&[
+        (None, &two),
+        (Some(64), junk),
+        (Some(128), c),
+        (Some(160), d),
+    ]);
+    assert_eq!(steps_of(&found), (vec![(32, 64)], 0));
+    assert_eq!(found.drift_ns, Some(0));
+    // a track that is whole but for that one timestamp
+    let found = timed(&[(None, a), (Some(32), b), (Some(64), c), (Some(96), d)]);
+    assert_eq!(steps_of(&found), (vec![], 0));
+    assert_eq!(
+        (found.first_ns, found.drift_ns),
+        (Some(32_000_000), Some(0))
+    );
+}
+
+/// A first timestamp inside a frame is that of the frame or of what is behind
+/// it, as the file was written: neither is a gap or an overlap, and the gap
+/// behind it is told.
+#[test]
+fn a_first_timestamp_inside_a_frame_makes_nothing_up() {
+    let frames = &syncframes("authored-scene.ec3")[..4];
+    let [a, b, c, d] = frames else { unreachable!() };
+    let (half, rest) = a.split_at(a.len() / 2);
+    let depends = of_kind(a, 1, 0);
+    let rest_and_b = [rest, b].concat();
+    for late in [0, 500] {
+        let gap = |sound: i64| {
+            if late == 0 {
+                vec![]
+            } else {
+                vec![(sound, late)]
+            }
+        };
+        // each part with the time of the frame, and so what depends on it
+        for (one, other) in [(half, rest), (a, &depends)] {
+            let found = timed(&[
+                (None, one),
+                (Some(0), other),
+                (Some(32 + late), b),
+                (Some(64 + late), c),
+            ]);
+            assert_eq!(steps_of(&found), (gap(32), 0));
+            assert_eq!(found.drift_ns, Some(0));
+        }
+        // that of the first frame that begins in the block
+        let found = timed(&[
+            (None, half),
+            (Some(32), &rest_and_b),
+            (Some(64), c),
+            (Some(96 + late), d),
+        ]);
+        assert_eq!(steps_of(&found), (gap(96), 0));
+        assert_eq!(found.drift_ns, Some(0));
     }
 }
 
@@ -469,13 +602,35 @@ fn what_is_no_syncframe_is_not_held_for_ever() {
         block(&mut stamps, frame);
     }
     stamps.finish();
-    assert!(held < (5 << 20) + 64 + 2000, "{held}");
-    // the first block, and then each mebibyte that is full behind it
-    assert_eq!(looks, 9);
+    assert!(held < 5 << 20, "{held}");
+    // the first block, and then each half of a mebibyte that is full behind it
+    assert_eq!(looks, 18);
     let found = stamps.found();
     assert_eq!(found.why_not, None);
     assert_eq!((found.blocks, found.unmatched_blocks), (4, 9 << 14));
     assert_eq!(found.sound_ns, Some(4 * 32_000_000));
+}
+
+/// Nor is more held where the bytes come in the pieces a file is read in. In
+/// those of a byte less, the splitter is asked once just before the end of its
+/// window, and then not before most of another piece is there too.
+#[test]
+fn the_pieces_a_file_is_read_in_are_within_the_limit() {
+    let piece = vec![0; 64 << 10];
+    for short in [0, 1, 16, 5000] {
+        let bytes = &piece[short..];
+        let mut stamps = Stamps::of_ac3();
+        stamps.mark(mark(0));
+        let mut most = 0;
+        for _ in 0..24 << 4 {
+            stamps.read(bytes);
+            let Units::Ac3(units) = &stamps.units else {
+                unreachable!()
+            };
+            most = most.max(units.splitter.held());
+        }
+        assert!((4 << 20..5 << 20).contains(&most), "{short}: {most}");
+    }
 }
 
 /// A syncframe behind bytes that are none is told of as soon as it is there,

@@ -31,7 +31,7 @@ const UNIT: usize = 1 << 13;
 const ALIKE: usize = UNIT / 8;
 /// How many bytes without a sync word come before the splitter is asked again
 /// what they are.
-const LOOK: usize = READ_BYTES / 4;
+const LOOK: usize = READ_BYTES / 8;
 
 const SECOND: u32 = 1_000_000_000;
 /// The longest drift, in nanoseconds, that no line of a run says.
@@ -160,7 +160,8 @@ impl Stamps {
     pub fn of_ac3() -> Self {
         Self::new(Units::Ac3(Ac3 {
             splitter: Splitter::new(READ_BYTES),
-            programme: None,
+            start: None,
+            before: 0,
             last: 0,
             half: false,
             unread: None,
@@ -178,6 +179,7 @@ impl Stamps {
             sound: Sound::default(),
             next: None,
             marks: VecDeque::new(),
+            from: None,
             first: None,
             at: None,
             left: None,
@@ -271,6 +273,9 @@ struct Line {
     next: Option<Mark>,
     /// The blocks that may begin with a unit.
     marks: VecDeque<Mark>,
+    /// Between which two the first of the next is, where the first timestamp
+    /// is of a block before the first stamp.
+    from: Option<(i64, i64)>,
     /// Timestamp less sound: at the first stamp, and at the last one that
     /// goes on from the one before it.
     first: Option<i64>,
@@ -338,8 +343,9 @@ impl Line {
     fn stamp(&mut self, mark: Mark, timestamp_ns: i64) {
         let sound_ns = self.sound.ns();
         let here = timestamp_ns.saturating_sub(sound_ns);
-        let mut line = *self.at.get_or_insert(here);
-        self.first.get_or_insert(here);
+        let from = self.from.map_or(here, |(low, high)| here.clamp(low, high));
+        let mut line = *self.at.get_or_insert(from);
+        self.first.get_or_insert(from);
         let tick_ns = self.found.tick_ns;
         let on = |line: i64| here.abs_diff(line) <= tick_ns;
         if let Some(step) = self.left.take() {
@@ -376,12 +382,18 @@ enum Units {
 
 /// The syncframes of an AC-3 or E-AC-3 stream, by the splitter the decoder
 /// has. A unit is one with samples of its own that follow in time: an
-/// independent frame of the programme the stream begins with. What depends on
-/// it, and other programmes, sound at the same time.
+/// independent frame of programme 0, which is what the decoder takes where it
+/// is not told of another. What depends on it, and other programmes, sound at
+/// the same time.
 #[derive(Debug)]
 struct Ac3 {
     splitter: Splitter,
-    programme: Option<u8>,
+    /// The first block with a timestamp, until the splitter is past the place
+    /// in the track where it begins: that place, and the timestamp.
+    start: Option<(u64, i64)>,
+    /// The sound before the unit the splitter is in, or, behind bytes that are
+    /// none, all there is.
+    before: i64,
     /// The last byte, and whether it is all there is of the last block that
     /// waits: the first half of a sync word.
     last: u8,
@@ -403,12 +415,10 @@ impl Ac3 {
         // a frame begins with a sync word, so a block that does not is none's.
         // The others wait, also in a frame that has begun: with a header that
         // is wrong it is none, and they are the frames
+        let silent = line.found.first_ns.is_none();
         if let Some(mark) = line.enter() {
-            if mark.track_offset == 0 {
-                // no sound is before it, so what is missing up to the first
-                // block that begins with a frame is a gap
-                line.at = mark.timestamp_ns;
-                line.first = line.at;
+            if silent {
+                self.start = mark.timestamp_ns.map(|ns| (mark.track_offset, ns));
             }
             self.half = bytes == [0x0b];
             if self.half || bytes.starts_with(&[0x0b, 0x77]) {
@@ -440,19 +450,27 @@ impl Ac3 {
                     header,
                     ..
                 } => {
-                    if header.stream_type != StreamType::Dependent
-                        && *self.programme.get_or_insert(header.substream_id) == header.substream_id
-                    {
+                    if header.stream_type != StreamType::Dependent && header.substream_id == 0 {
+                        self.before = line.sound.ns();
                         line.begin(offset);
                         line.sound.add(header.samples() as u64, header.sample_rate);
                     }
                     offset + bytes.len() as u64
                 }
-                Split::Gap { offset, bytes, .. } => offset + bytes,
+                Split::Gap { offset, bytes, .. } => {
+                    self.before = line.sound.ns();
+                    offset + bytes
+                }
                 // of a splitter that conceals, which this one does not
                 Split::Lost(_) => continue,
                 Split::Wait | Split::End => break,
             };
+            if let Some((_, ns)) = self.start.take_if(|(at, _)| *at < done) {
+                // what is missing from there to the first stamp is a gap. In
+                // a unit it may be the time of that or of what is behind it
+                let to = |sound: i64| ns.saturating_sub(sound);
+                line.from = Some((to(line.sound.ns()), to(self.before)));
+            }
             line.pass(done);
         }
     }
