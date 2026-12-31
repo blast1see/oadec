@@ -426,6 +426,10 @@ fn a_track_is_measured_from_its_first_timestamp() {
     ]);
     assert_eq!(steps_of(&found), (vec![(32, 64)], 0));
     assert_eq!(found.drift_ns, Some(0));
+    // right behind a frame, with a sync word that begins none
+    let word = [&[0x0b, 0x77, 0xff, 0xff], junk].concat();
+    let found = timed(&[(None, a), (Some(32), &word), (Some(96), b), (Some(128), c)]);
+    assert_eq!(steps_of(&found), (vec![(32, 64)], 0));
     // a track that is whole but for that one timestamp
     let found = timed(&[(None, a), (Some(32), b), (Some(64), c), (Some(96), d)]);
     assert_eq!(steps_of(&found), (vec![], 0));
@@ -464,6 +468,16 @@ fn a_first_timestamp_inside_a_frame_makes_nothing_up() {
             assert_eq!(steps_of(&found), (gap(32), 0));
             assert_eq!(found.drift_ns, Some(0));
         }
+        // and where that is not the first of the track
+        let found = timed(&[
+            (None, d),
+            (None, half),
+            (Some(32), rest),
+            (Some(64 + late), b),
+            (Some(96 + late), c),
+        ]);
+        assert_eq!(steps_of(&found), (gap(64), 0));
+        assert_eq!(found.drift_ns, Some(0));
         // that of the first frame that begins in the block
         let found = timed(&[
             (None, half),
