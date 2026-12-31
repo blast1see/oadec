@@ -242,22 +242,152 @@ fn a_unit_of_a_reserved_rate_is_a_unit() {
 #[test]
 fn a_block_without_a_byte_gives_way_to_the_next() {
     let ms = 1_000_000;
-    let mut stamps = Stamps::of_frames(Some(ms));
+    let mut stamps = Stamps::of_ac3();
     stamps.count_in(ms);
-    for (at, timestamp_ms, bytes) in [(0, 0, 1), (1, 9, 0), (1, 1, 1), (2, 2, 1)] {
+    let frame = &syncframes("authored-scene.ec3")[0];
+    let long = frame.len() as u64;
+    for (k, timestamp_ms, bytes) in [(0, 0, 1), (1, 9, 0), (1, 32, 1), (2, 64, 1)] {
         stamps.mark(Mark {
             timestamp_ns: Some(timestamp_ms * ms as i64),
-            ..mark(at)
+            ..mark(k * long)
         });
-        stamps.read(&[7][..bytes]);
+        stamps.read(&frame[..bytes * frame.len()]);
     }
+    stamps.finish();
     let found = stamps.found();
     assert_eq!((found.blocks, found.unmatched_blocks), (3, 0));
     assert_eq!(
         (found.gaps, found.overlaps, found.stray_timestamps),
         (0, 0, 0)
     );
-    assert_eq!(found.sound_ns, Some(3 * ms as i64));
+    assert_eq!(found.sound_ns, Some(3 * 32 * ms as i64));
+}
+
+/// The syncframes of the stream `name`.
+fn syncframes(name: &str) -> Vec<Vec<u8>> {
+    let stream = fixture(name);
+    let (mut at, mut frames) = (0, Vec::new());
+    while at < stream.len() {
+        let long = oadec_eac3::FrameHeader::parse(&stream[at..]).unwrap();
+        frames.push(stream[at..at + long.frame_bytes].to_vec());
+        at += long.frame_bytes;
+    }
+    frames
+}
+
+/// `frames` with a block of `most` bytes at the most after another, each frame
+/// beginning with one.
+fn blocks_of(frames: &[Vec<u8>], most: usize) -> Timestamps {
+    let mut stamps = Stamps::of_ac3();
+    stamps.count_in(1_000_000);
+    let (mut at, mut ns) = (0, 0);
+    for frame in frames {
+        for piece in frame.chunks(most) {
+            stamps.mark(Mark {
+                timestamp_ns: Some(ns),
+                ..mark(at)
+            });
+            stamps.read(piece);
+            at += piece.len() as u64;
+        }
+        ns += 32_000_000;
+    }
+    stamps.finish();
+    stamps.found()
+}
+
+/// A syncframe is one unit in however many blocks it lies, and the last one is
+/// told of at the end.
+#[test]
+fn a_syncframe_in_many_blocks_is_one_unit() {
+    for name in [
+        "authored-scene.ec3",
+        "../../../oadec-eac3/tests/fixtures/ac3-20-coupled.ac3",
+    ] {
+        let frames = &syncframes(name)[..8];
+        let long: usize = frames.iter().map(Vec::len).sum();
+        for most in [1, 2, 15, 16, 17, 40, 1000, usize::MAX] {
+            let found = blocks_of(frames, most);
+            assert_eq!(found.why_not, None, "{name}, {most}");
+            assert_eq!(found.blocks, 8, "{name}, {most}");
+            let pieces: usize = frames.iter().map(|of| of.len().div_ceil(most)).sum();
+            assert_eq!(found.unmatched_blocks, pieces as u64 - 8, "{name}, {most}");
+            assert_eq!(
+                (found.gaps, found.overlaps, found.drift_ns),
+                (0, 0, Some(0))
+            );
+            assert_eq!(found.sound_ns, Some(8 * 32_000_000), "{name}, {most}");
+        }
+        assert!(long > 1000);
+    }
+}
+
+/// What depends on a frame, and another programme, sounds with it.
+#[test]
+fn frames_that_sound_at_one_time_are_counted_once() {
+    let of = |frame: &Vec<u8>, stream_type: u8, id: u8| {
+        let mut frame = frame.clone();
+        frame[2] = frame[2] & 7 | stream_type << 6 | id << 3;
+        frame
+    };
+    let frames = &syncframes("authored-scene.ec3")[..6];
+    // the programme the stream begins with, whichever that is
+    for (first, other) in [(0, 1), (3, 0)] {
+        let units: Vec<Vec<u8>> = frames
+            .iter()
+            .map(|frame| [of(frame, 0, first), of(frame, 1, 0), of(frame, 0, other)].concat())
+            .collect();
+        let found = blocks_of(&units, usize::MAX);
+        assert_eq!((found.blocks, found.unmatched_blocks), (6, 0));
+        assert_eq!(found.sound_ns, Some(6 * 32_000_000));
+    }
+}
+
+/// Of a damaged stream every frame that is counted is one the decoder finds,
+/// and it finds few that are not: where the stream was lost.
+#[test]
+fn the_syncframes_followed_are_those_of_the_decoder() {
+    let frames = syncframes("authored-scene.ec3");
+    let mut draws = Draws(0x51_7cc1_b727_220a);
+    let (mut all, mut missed) = (0, 0);
+    for round in 0..300 {
+        let mut stream = frames[..12].concat();
+        for _ in 0..draws.below(4) {
+            let at = draws.below(stream.len());
+            match draws.below(4) {
+                0 => stream[at] ^= 1 << draws.below(8),
+                1 => drop(stream.drain(at..(at + 1 + draws.below(900)).min(stream.len()))),
+                2 => drop(stream.splice(at..at, vec![0x0b; 1 + draws.below(200)])),
+                _ => drop(stream.splice(at..at, [0x0b, 0x77])),
+            }
+        }
+        stream.truncate(stream.len() - draws.below(400));
+        let mut decoder = Splitter::new(1 << 20);
+        decoder.push(&stream);
+        decoder.finish();
+        let mut places = Vec::new();
+        loop {
+            match decoder.next() {
+                Split::Frame { offset, .. } => places.push(offset),
+                Split::End => break,
+                _ => {}
+            }
+        }
+        // a block at every byte says where a frame was found
+        let mut stamps = Stamps::of_ac3();
+        for (at, byte) in stream.iter().enumerate() {
+            if places.contains(&(at as u64)) {
+                stamps.mark(mark(at as u64));
+            }
+            stamps.read(&[*byte]);
+        }
+        stamps.finish();
+        let (blocks, sound) = (stamps.line.found.blocks, stamps.line.sound.ns());
+        assert_eq!(sound, blocks as i64 * 32_000_000, "stream {round}");
+        all += places.len() as u64;
+        missed += places.len() as u64 - blocks;
+    }
+    assert!(all > 2000 && missed * 100 < all, "{missed} of {all}");
 }
 
 /// The time of the samples is worked out from all of them, and does not add

@@ -545,7 +545,7 @@
         "last_ns": {"description": "The last one: when the last of them begins", "type": ["integer", "null"]},
         "tick_ns": {"description": "The step the timestamps are written in; 0 where none was read", "type": "integer", "minimum": 0},
         "sound_ns": {"description": "How much sound was read; null where why_not says so", "type": ["integer", "null"], "minimum": 0},
-        "basis": {"description": "What that is counted by: the units of the stream, or the DefaultDuration of a frame", "enum": ["units", "default_duration"]},
+        "basis": {"description": "What that is counted by: the units of the stream", "const": "units"},
         "why_not": {"description": "Why the timestamps could not be held against the sound; null where they were. Where it is said, gaps, overlaps, steps and stray timestamps are 0 or empty, and drift_ns is null", "type": ["string", "null"]},
         "blocks": {"description": "Blocks with a timestamp that begin with a unit of the sound", "type": "integer", "minimum": 0},
         "derived_frames": {"description": "Frames laced behind the first of their block, which have no timestamp of their own", "type": "integer", "minimum": 0},

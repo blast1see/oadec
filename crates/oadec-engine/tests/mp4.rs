@@ -339,8 +339,12 @@ fn edited(of: &Sound, entries: &[[i32; 3]]) -> Vec<u8> {
 #[test]
 fn r21_p5_an_edit_list_moves_the_time_and_not_the_sound() {
     let name = "authored-scene.mlp";
-    let (stream, of) = (fixture(name), sound_of(name));
+    let mut of = sound_of(name);
+    // so that it is no whole number of the list's ticks
+    of.samples.pop();
+    let stream = of.samples.concat();
     let units = of.samples.len() as i64;
+    assert_ne!(units * 40_000 % 48_000, 0);
     let long = units * 40_000 / 48_000 + 1;
     let long = i32::try_from(long).unwrap();
     let not_applied = "the edit list of the track is not applied, and every sample is given: a \
@@ -465,7 +469,9 @@ fn r21_p5_nothing_is_said_of_the_sound_by_an_edit_list_that_is_not_read() {
         assert_eq!(lines.count(), 1, "{entries:?}: {said:?}");
         assert!(said[0].contains("nothing is said of where that lies beside the picture"));
         let of = &file["timestamps"];
-        assert!(of["why_not"].is_string(), "{entries:?}");
+        let why = "the edit list of the track does more than move the sound once";
+        assert_eq!(of["why_not"], why, "{entries:?}");
+        assert_eq!(said.len(), 1, "{entries:?}: {said:?}");
         assert_eq!(
             (&of["first_ns"], &of["drift_ns"]),
             (&Value::Null, &Value::Null)
@@ -522,6 +528,35 @@ fn r21_p5_the_times_of_the_samples_are_held_against_the_sound() {
         (&times["gaps"], &times["gaps_ns"]),
         (&json!(1), &json!(1_000_000_000))
     );
+}
+
+/// The syncframes of the AC-3 family are held against the times as well.
+#[test]
+fn r21_p5_the_times_of_syncframes_are_held_against_the_sound() {
+    for name in ["authored-scene.ec3", "ac3-20-coupled.ac3"] {
+        let of = sound_of(name);
+        let ms = of.samples.len() as u64 * 32;
+        let (file, said) = told(&film(&of));
+        let times = &file["timestamps"];
+        assert_eq!(
+            (&times["why_not"], &times["basis"]),
+            (&Value::Null, &json!("units"))
+        );
+        assert_eq!(times["sound_ns"], ms * 1_000_000, "{name}");
+        assert_eq!((&times["gaps"], &times["drift_ns"]), (&json!(0), &json!(0)));
+        assert!(said.is_empty(), "{said:?}");
+        let parts = of.samples.chunks(4).enumerate().map(|(k, samples)| {
+            let later = if k < 2 { 0 } else { 4800 };
+            part(samples, k as u64 * 4 * 1536 + later)
+        });
+        let parts: Vec<Vec<u8>> = parts.collect();
+        let (file, _) = told(&[head(&of), parts.concat()].concat());
+        let times = &file["timestamps"];
+        assert_eq!(
+            (&times["gaps"], &times["gaps_ns"]),
+            (&json!(1), &json!(100_000_000))
+        );
+    }
 }
 
 /// As many chunks as can lie in what is read at a time are all held against

@@ -393,10 +393,10 @@ fn timestamps_of_no_unit_say_nothing_of_the_sound() {
     assert_eq!((&of["first_ns"], said.len()), (&Value::Null, 0));
 }
 
-/// The frames of the AC-3 family are not looked into: they last what the file
-/// says, where it does.
+/// The frames of the AC-3 family last what they have samples for, whatever the
+/// file says of them.
 #[test]
-fn an_eac3_track_goes_by_the_duration_the_file_states() {
+fn an_eac3_track_goes_by_its_frames_and_not_by_the_file() {
     let stream = fixture("authored-scene.ec3");
     let frames = mkv::frames(&stream, false);
     let mut blocks: Vec<Timed<'_>> = frames
@@ -404,9 +404,9 @@ fn an_eac3_track_goes_by_the_duration_the_file_states() {
         .enumerate()
         .map(|(k, frames)| (64 * k as i64 + 5, frames.to_vec()))
         .collect();
-    let of_32_ms = uint(0x23_e383, 32_000_000);
-    let (of, said) = stamped(&timed(&blocks, "A_EAC3", &of_32_ms));
-    assert_eq!(of["basis"], "default_duration");
+    let of_40_ms = uint(0x23_e383, 40_000_000);
+    let (of, said) = stamped(&timed(&blocks, "A_EAC3", &of_40_ms));
+    assert_eq!(of["basis"], "units");
     holds(
         &of,
         &[
@@ -421,15 +421,21 @@ fn an_eac3_track_goes_by_the_duration_the_file_states() {
         ["timestamps: the sound begins at 0.005 s of the file"]
     );
 
+    // a file cut in a laced block has the sound of the frames that are whole
+    let whole = timed(&blocks[..4], "A_EAC3", &[]);
+    let (last, before) = blocks[..4].split_last().unwrap();
+    let left: usize = last.1.iter().map(|frame| frame.len()).sum();
+    let cut = &whole[..whole.len() - left + last.1[0].len() + 100];
+    let (of, _) = of_file(cut, true);
+    holds(
+        &of,
+        &[("sound_ns", (before.len() as i64 * 2 + 1) * 32 * MS)],
+    );
+
     blocks.remove(3);
-    let (of, _) = stamped(&timed(&blocks, "A_EAC3", &of_32_ms));
+    let (of, _) = stamped(&timed(&blocks, "A_EAC3", &of_40_ms));
     holds(&of, &[("gaps", 1), ("gaps_ns", 64 * MS)]);
     holds(&of["steps"][0], &[("sound_ns", 3 * 64 * MS)]);
-
-    let (of, said) = stamped(&timed(&blocks, "A_EAC3", &[]));
-    let why = "the file does not say how long a frame of the track is";
-    assert_eq!((&of["why_not"], said.len()), (&why.into(), 1));
-    holds(&of, &[("first_ns", 5 * MS), ("gaps", 0)]);
 }
 
 /// Of many steps the first are listed, and all are counted and summed up. A

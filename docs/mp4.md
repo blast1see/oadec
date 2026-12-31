@@ -90,11 +90,6 @@ The times of the samples are held against the sound as
 each chunk and of each track run. They are written in ticks of the track, one
 sample of the sound in most files, so a gap is known to the sample.
 
-The sound of a TrueHD track is counted by its access units. The frames of an
-AC-3 or E-AC-3 track are not looked into, and an MP4 file does not say apart
-from its times how long one lasts, so of such a track only the beginning is
-known (`why_not`).
-
 ## What is read
 
 - `Demux::probe` takes any `Read`, a pipe for example, and goes forward only.

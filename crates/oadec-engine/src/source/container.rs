@@ -15,7 +15,7 @@ use oadec_mp4 as mp4;
 use oadec_truehd::MajorSync;
 use serde_json::{Value, json};
 
-use super::stamps::{Mark, Stamps};
+use super::stamps::{Mark, Stamps, Unmeasured};
 
 /// How much of the head of an input is looked at to tell what file it is.
 pub(super) const TOLD_BY: usize = 8;
@@ -347,16 +347,15 @@ impl TrackSource {
 
     /// Its timestamps, before any of it is read.
     pub fn stamps(&self) -> Stamps {
-        match self {
-            Self::Matroska(track) => match track.codec {
-                Some(mkv::Codec::TrueHd) => Stamps::of_truehd(),
-                _ => Stamps::of_frames(track.default_duration_ns),
-            },
-            Self::Mp4(track) => match track.codec {
-                Some(mp4::Codec::TrueHd) => Stamps::of_truehd(),
-                _ => Stamps::of_frames(None),
-            },
+        let stamps = match self {
+            Self::Matroska(track) if track.codec == Some(mkv::Codec::TrueHd) => Stamps::of_truehd(),
+            Self::Mp4(track) if track.codec == Some(mp4::Codec::TrueHd) => Stamps::of_truehd(),
+            _ => Stamps::of_ac3(),
+        };
+        if self.edited().is_unread() {
+            return stamps.unmeasured(Unmeasured::EditList);
         }
+        stamps
     }
 
     /// What the file does to the sound of the track when it is played.
@@ -453,6 +452,11 @@ impl Edited {
         of
     }
 
+    /// Whether there is a list that does more than move the sound once.
+    fn is_unread(&self) -> bool {
+        self.any && self.shift_ns.is_none()
+    }
+
     /// The time in nanoseconds a sample is heard at, whose own time is `time`
     /// in ticks; `None` where the list does not say it in one number.
     fn heard_at(&self, time: u64, timescale: u32) -> Option<i64> {
@@ -469,7 +473,7 @@ impl Edited {
         if !self.any {
             return None;
         }
-        if self.shift_ns.is_none() {
+        if self.is_unread() {
             return Some(
                 "warning: the edit list of the track is not applied, and it does more than move \
                  the sound once, so nothing is said of where that lies beside the picture"
