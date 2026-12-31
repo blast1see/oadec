@@ -19,7 +19,8 @@ decoded, long before the stream has ended.
 A Matroska file can be piped in as it is (`oadec decode - -o film.wav <
 film.mkv`): what is read of it is one audio track, chosen as
 [`matroska.md`](matroska.md) says, and nothing else of the file is held. Below,
-the stream is then that track.
+the stream is then that track. So can an MP4 file whose list of tracks is
+before the media data ([`mp4.md`](mp4.md#from-a-pipe)).
 
 ## Which decode takes which path
 
@@ -515,8 +516,8 @@ split at frame group 11 (byte 18944): the JOC objects end, and the channels go o
 A set is what its own frames alone decode to, but for its first 1,215 samples,
 which can hold what the filter banks had of the part before it, and for the
 sequence of the dither, which runs on. The parts are laid out one by one as
-they come and nothing is held, so a file, a pipe and a track of a Matroska file
-give the same sets. A pipe is not read ahead. A file that begins with channels
+they come and nothing is held, so a file, a pipe and a track of a Matroska or
+MP4 file give the same sets. A pipe is not read ahead. A file that begins with channels
 alone is read a second time up to its first objects, for its metadata alone, so
 that one without any is refused before anything is decoded
 ([`joc.md`](joc.md#where-the-objects-end)). The loss reports are named as those

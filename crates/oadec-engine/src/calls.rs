@@ -16,7 +16,7 @@
 //! | [`decode_objects`] | the object programme, as a DAMF set or an ADM BWF file |
 //! | [`metadata`] | the object audio metadata and the containers that carry it |
 //!
-//! Of a track of a Matroska file ([`Source::named`]) `clean` of
+//! Of a track of a Matroska or an MP4 file ([`Source::named`]) `clean` of
 //! [`VerifyReport`] and of [`Metadata`] is said of the file as well: one that
 //! is cut or damaged is not clean, as the commands have it. So it is of the
 //! findings of [`Pcm`] and [`Objects`]. The reports of a family that these
@@ -245,11 +245,11 @@ pub struct Tally {
 pub struct VerifyReport {
     /// The syntax of the stream.
     pub format: Format,
-    /// Whether the stream passed, and the Matroska file it is a track of:
+    /// Whether the stream passed, and the file it is a track of:
     /// what the exit code of `verify` says.
     pub clean: bool,
     /// The first thing found wrong, where anything was; of a stream without
-    /// a fault, what is wrong with the Matroska file it is a track of.
+    /// a fault, what is wrong with the file it is a track of.
     pub first_problem: Option<String>,
     /// The findings, counted by severity and by rule.
     pub tally: Tally,
@@ -399,7 +399,7 @@ pub struct Metadata {
     /// The containers that carry it and what else rides in them: what
     /// `oadec emdf` reports.
     pub containers: EmdfReport,
-    /// The Matroska file the stream is a track of is cut or damaged.
+    /// The file the stream is a track of is cut or damaged.
     file_is_faulty: bool,
 }
 

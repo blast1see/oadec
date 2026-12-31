@@ -12,8 +12,8 @@ oadec compare film.atmos --metadata back.atmos --offset 1536 --map 10=11,11=10
 oadec compare film.atmos --metadata back.atmos --json
 ```
 
-Each side is a TrueHD Atmos or E-AC-3 JOC stream, a track of a Matroska file
-(`--track` for A, `--metadata-track` for B), or the `.atmos` file of a DAMF
+Each side is a TrueHD Atmos or E-AC-3 JOC stream, a track of a Matroska or MP4
+file (`--track` for A, `--metadata-track` for B), or the `.atmos` file of a DAMF
 set. A set needs no audio. An ADM BWF file is refused (exit 2): no reader here
 takes the values of one. So is a DAMF set in which a value could be read in two
 ways or not at all: a line, an ID or a value that does not read, an ID that is

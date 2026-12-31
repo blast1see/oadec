@@ -393,10 +393,10 @@ fn timestamps_of_no_unit_say_nothing_of_the_sound() {
     assert_eq!((&of["first_ns"], said.len()), (&Value::Null, 0));
 }
 
-/// The frames of the AC-3 family are not looked into: they last what the file
-/// says, where it does.
+/// The frames of the AC-3 family last what they have samples for, whatever the
+/// file says of them.
 #[test]
-fn an_eac3_track_goes_by_the_duration_the_file_states() {
+fn an_eac3_track_goes_by_its_frames_and_not_by_the_file() {
     let stream = fixture("authored-scene.ec3");
     let frames = mkv::frames(&stream, false);
     let mut blocks: Vec<Timed<'_>> = frames
@@ -404,9 +404,9 @@ fn an_eac3_track_goes_by_the_duration_the_file_states() {
         .enumerate()
         .map(|(k, frames)| (64 * k as i64 + 5, frames.to_vec()))
         .collect();
-    let of_32_ms = uint(0x23_e383, 32_000_000);
-    let (of, said) = stamped(&timed(&blocks, "A_EAC3", &of_32_ms));
-    assert_eq!(of["basis"], "default_duration");
+    let of_40_ms = uint(0x23_e383, 40_000_000);
+    let (of, said) = stamped(&timed(&blocks, "A_EAC3", &of_40_ms));
+    assert_eq!(of["basis"], "units");
     holds(
         &of,
         &[
@@ -421,15 +421,21 @@ fn an_eac3_track_goes_by_the_duration_the_file_states() {
         ["timestamps: the sound begins at 0.005 s of the file"]
     );
 
+    // a file cut in a laced block has the sound of the frames that are whole
+    let whole = timed(&blocks[..4], "A_EAC3", &[]);
+    let (last, before) = blocks[..4].split_last().unwrap();
+    let left: usize = last.1.iter().map(|frame| frame.len()).sum();
+    let cut = &whole[..whole.len() - left + last.1[0].len() + 100];
+    let (of, _) = of_file(cut, true);
+    holds(
+        &of,
+        &[("sound_ns", (before.len() as i64 * 2 + 1) * 32 * MS)],
+    );
+
     blocks.remove(3);
-    let (of, _) = stamped(&timed(&blocks, "A_EAC3", &of_32_ms));
+    let (of, _) = stamped(&timed(&blocks, "A_EAC3", &of_40_ms));
     holds(&of, &[("gaps", 1), ("gaps_ns", 64 * MS)]);
     holds(&of["steps"][0], &[("sound_ns", 3 * 64 * MS)]);
-
-    let (of, said) = stamped(&timed(&blocks, "A_EAC3", &[]));
-    let why = "the file does not say how long a frame of the track is";
-    assert_eq!((&of["why_not"], said.len()), (&why.into(), 1));
-    holds(&of, &[("first_ns", 5 * MS), ("gaps", 0)]);
 }
 
 /// Of many steps the first are listed, and all are counted and summed up. A
@@ -554,6 +560,156 @@ fn thirty_two_blocks_can_wait() {
     let (of, _) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
     assert_eq!(of["why_not"], Value::Null);
     holds(&of, &[("blocks", 600), ("unmatched_blocks", 1000)]);
+}
+
+/// A unit that says it is longer than the ones behind it are together takes
+/// none of their timestamps with it: what is wrong with those is told where it
+/// is.
+#[test]
+fn a_unit_of_a_wrong_length_hides_no_gap() {
+    let stream = fixture("truehd-20-44k.thd");
+    let units = mkv::frames(&stream, true);
+    let all = units.len();
+    let bad = all + 18;
+    let mut long = units[18].to_vec();
+    let old = long[0] ^ long[1];
+    (long[0], long[1]) = (long[0] & 0xf0 | 0x0f, 0xff);
+    long[2] ^= old ^ long[0] ^ long[1];
+    long[4] ^= 1;
+    let mut later = 0;
+    let blocks: Vec<Timed<'_>> = (0..3 * all)
+        .map(|k| {
+            later += match k.checked_sub(bad) {
+                Some(5) => 200,
+                Some(20) => -200,
+                _ => 0,
+            };
+            let unit = if k == bad { &long[..] } else { units[k % all] };
+            ((k * 40_000 / 44_100) as i64 + later, vec![unit])
+        })
+        .collect();
+    let (of, _) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+    assert_eq!(of["why_not"], Value::Null);
+    holds(&of, &[("gaps", 1), ("overlaps", 1)]);
+    let gap = of["gaps_ns"].as_i64().unwrap() - of["overlaps_ns"].as_i64().unwrap();
+    // the units that were lost with it
+    assert!((0..=20 * MS).contains(&gap), "{of:#}");
+}
+
+/// AC-3 syncframes of the least bytes there are, 128, with nothing in them.
+fn small(count: usize) -> Vec<u8> {
+    let mut frame = [0x80; 128];
+    frame[..8].copy_from_slice(&[0x0b, 0x77, 0, 0, 0, 0x40, 0x40, 0]);
+    frame.repeat(count)
+}
+
+/// Bytes that are no syncframe lie before the frames of a track or between
+/// them, and the frames behind them are all counted. A header that is wrong
+/// asks for a long frame, and the ones that lie in that are the sound.
+#[test]
+fn syncframes_are_found_behind_bytes_that_are_none() {
+    let stream = fixture("authored-scene.ec3");
+    let frames = &mkv::frames(&stream, false)[..35];
+    let fake = |bytes: usize| {
+        let [.., high, low] = (bytes / 2 - 1).to_be_bytes();
+        [0x0b, 0x77, high, low, 0x3f, 0x80, 0, 0]
+    };
+    for (what, at, junk, lost) in [
+        ("15 bytes in front", 0, vec![0; 15], 0),
+        ("31 bytes between", 5, vec![0; 31], 1),
+        ("47 bytes between", 5, vec![0; 47], 1),
+        ("a header of 4096", 0, fake(4096).to_vec(), 0),
+        ("a header of 4094", 0, fake(4094).to_vec(), 0),
+    ] {
+        // in front of the frame, in its block
+        let first = [&junk[..], frames[at]].concat();
+        let blocks: Vec<Timed<'_>> = (0..35)
+            .map(|k| {
+                let bytes = if k == at { &first[..] } else { frames[k] };
+                (k as i64 * 32, vec![bytes])
+            })
+            .collect();
+        let (of, said) = stamped(&timed(&blocks, "A_EAC3", &[]));
+        assert_eq!(of["why_not"], Value::Null, "{what}");
+        // the frame before the bytes has no sync word behind it
+        holds(
+            &of,
+            &[
+                ("blocks", 34 - lost),
+                ("unmatched_blocks", 1 + lost),
+                ("sound_ns", (35 - lost) * 32 * MS),
+                ("gaps", lost),
+                ("gaps_ns", lost * 32 * MS),
+                ("overlaps", 0),
+            ],
+        );
+        assert_eq!(said.len() as i64, lost, "{what}: {said:?}");
+    }
+}
+
+/// Half a second is missing behind the first frame, and a header that is wrong
+/// stands before it: as many frames as there can be lie in what it asks for.
+#[test]
+fn a_gap_behind_a_header_that_is_wrong_is_told() {
+    let sound = small(50);
+    let fake = [0x0b, 0x77, 7, 0xfe, 0x3f, 0x80, 0, 0];
+    let mut blocks: Vec<Timed<'_>> = vec![(0, vec![&fake])];
+    for (k, frame) in sound.chunks(128).enumerate() {
+        let later = if k == 0 { 0 } else { 500 };
+        blocks.push((k as i64 * 32 + later, vec![frame]));
+    }
+    let (of, _) = stamped(&timed(&blocks, "A_AC3", &[]));
+    assert_eq!(of["why_not"], Value::Null);
+    holds(
+        &of,
+        &[
+            ("gaps", 1),
+            ("gaps_ns", 500 * MS),
+            ("drift_ns", 0),
+            ("blocks", 50),
+            ("unmatched_blocks", 1),
+            ("sound_ns", 1600 * MS),
+        ],
+    );
+    assert_eq!(of["steps"][0]["track_offset"], 8 + 128);
+
+    // the header in the block of the first frame, whose timestamp is then of
+    // no frame, and says when the sound begins all the same
+    let first = [&fake[..], &sound[..128]].concat();
+    let mut blocks = blocks.split_off(1);
+    blocks[0].1 = vec![&first];
+    let (of, _) = stamped(&timed(&blocks, "A_AC3", &[]));
+    holds(
+        &of,
+        &[
+            ("gaps", 1),
+            ("gaps_ns", 500 * MS),
+            ("drift_ns", 0),
+            ("blocks", 49),
+            ("sound_ns", 1600 * MS),
+        ],
+    );
+    // and of a first frame that is none the time is missing
+    let mut broken = sound[..128].to_vec();
+    broken[0] ^= 1;
+    blocks[0].1 = vec![&broken];
+    let (of, _) = stamped(&timed(&blocks, "A_AC3", &[]));
+    holds(&of, &[("gaps", 1), ("gaps_ns", 532 * MS), ("blocks", 49)]);
+
+    // blocks of a byte of which none begins like a frame are no reason
+    let mut blocks = vec![(0, vec![&[0x55][..]]); 50];
+    blocks.extend(sound.chunks(128).map(|frame| (0, vec![frame])));
+    let (of, _) = stamped(&timed(&blocks[..52], "A_AC3", &[]));
+    assert_eq!(of["why_not"], Value::Null);
+    holds(&of, &[("blocks", 2), ("unmatched_blocks", 50)]);
+    // and more than can wait of those that do are one
+    let mut blocks: Vec<Timed<'_>> = vec![(0, vec![&fake])];
+    blocks.extend(vec![(0, vec![&[0x0b, 0x77][..]]); 1200]);
+    blocks.extend(sound.chunks(128).map(|frame| (0, vec![frame])));
+    let (of, said) = stamped(&timed(&blocks, "A_AC3", &[]));
+    let why = "more blocks than can wait for a unit of the sound went by without one";
+    assert_eq!((&of["why_not"], said.len()), (&why.into(), 1));
+    holds_nothing(&of);
 }
 
 /// A unit the track is cut in is none, and its timestamp says nothing.

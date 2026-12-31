@@ -1,6 +1,6 @@
 //! `oadec compare A --metadata B`: where, and by how much, the metadata of the
-//! objects differs between two of a stream, a track of a Matroska file and a
-//! DAMF set (docs/compare-metadata.md).
+//! objects differs between two of a stream, a track of a Matroska or
+//! MP4 file and a DAMF set (docs/compare-metadata.md).
 //!
 //! What is held against each other is the value in force at every sample, the
 //! ramps included, and not the events that lead to it. Between two events, the
@@ -77,16 +77,16 @@ const NOT_COMPARED: &str = "snap, elevation, zones, decorrelation, importance, d
 pub(crate) struct Args {
     /// Compare the object metadata with that of FILE instead of the sound with
     /// a reference: both are a TrueHD Atmos or E-AC-3 JOC stream, a track of a
-    /// Matroska file or the .atmos file of a DAMF set. Position, gain, size and
-    /// activity are held against each other as they are in force at every
-    /// sample, ramps included. An ADM BWF file is refused.
+    /// Matroska or MP4 file or the .atmos file of a DAMF set. Position, gain,
+    /// size and activity are held against each other as they are in force at
+    /// every sample, ramps included. An ADM BWF file is refused.
     #[arg(long, value_name = "FILE", conflicts_with_all = [
         "reference", "presentation", "reference_format", "order", "keep_duplicates", "report",
         "reference_skip", "core_only", "no_dither", "no_tpnp", "ecpl_spec", "worst", "programme",
     ])]
     pub(crate) metadata: Option<PathBuf>,
-    /// With --metadata: the track of its Matroska file, as --track is that of
-    /// the first file.
+    /// With --metadata: the track of its Matroska or MP4 file, as --track is
+    /// that of the first file.
     #[arg(
         long,
         value_name = "N",
@@ -180,7 +180,7 @@ struct Side {
 }
 
 impl Side {
-    /// Reads `file`, of a Matroska file the track `track`; its events go to
+    /// Reads `file`, of a file with tracks the track `track`; its events go to
     /// `folder` under `tag`.
     fn read(
         file: &Path,
@@ -213,7 +213,7 @@ impl Side {
         if inspect::is_text(&head) {
             ensure!(
                 track.is_none(),
-                "{shown} is no Matroska file, so it has no track to name"
+                "{shown} is no Matroska or MP4 file, so it has no track to name"
             );
             return Self::set(file, shown.to_string(), "damf", tag, folder);
         }
@@ -228,7 +228,7 @@ impl Side {
         let written = decode_objects(&source, &base, &options, &mut io::sink())
             .with_context(|| format!("reading the object metadata of {name}"))?;
         let findings = written.findings()?;
-        // those of the Matroska file come last among them
+        // those of the file it is a track of come last among them
         let mut of_file = Findings::default();
         if let Some(track) = source.track() {
             track.note(&mut of_file);
@@ -1893,7 +1893,10 @@ pub(crate) fn run(
         Ok(crate::progress::watched(source))
     })?;
     // of the first file the caller says it
-    for line in told.iter().flat_map(oadec_engine::source::MkvTrack::said) {
+    for line in told
+        .iter()
+        .flat_map(oadec_engine::source::ContainerTrack::said)
+    {
         writeln!(err, "{line}")?;
     }
     // and what is wrong with it

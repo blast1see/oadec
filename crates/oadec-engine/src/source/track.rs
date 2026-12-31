@@ -1,69 +1,42 @@
 //! A track of a file as the stream a command reads.
 //!
-//! `oadec-mkv` reads the bytes of one track out of a Matroska file. Here is
-//! what a command needs beside them: which file is one, which track is read
-//! where the command line names none, what the file was found to be missing,
-//! where in the file a place of the track is, and what its timestamps say of
-//! the sound ([`stamps`](super::stamps)).
+//! `oadec-mkv` and `oadec-mp4` read the bytes of one track out of a Matroska
+//! or an MP4 file ([`container`](super::container)). Here is what a command
+//! needs beside them: which track is read where the command line names none,
+//! what the file was found to be missing, where in the file a place of the
+//! track is, and what its timestamps say of the sound
+//! ([`stamps`](super::stamps)).
 
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, Read, Seek as _};
+use std::io::{self, Read};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context as _, Result};
-use oadec_mkv::{self as mkv, Codec, Demux, Error, Fault, TrackKind};
-use oadec_truehd::MajorSync;
+use oadec_mkv as mkv;
+use oadec_mp4 as mp4;
 use serde_json::{Value, json};
 
-use super::stamps::{Mark, Stamps, Timestamps};
+use super::container::{
+    Begun, Blocks, Container, Demux, Edited, Edits, Error, Fault, Summary, TOLD_BY, TrackSource,
+    Trouble,
+};
+use super::stamps::{Stamps, Timestamps};
 use super::{STDIN, STDIN_NAME, Walk, Watcher, piped_stdin};
 use crate::integrity::Findings;
 use crate::output::LastBytes;
 
 type Bytes = Box<dyn Read + Send>;
 
-/// How much of the head of an input is looked at to tell a Matroska file.
-const TOLD_BY: usize = 8;
 /// The damaged places that are kept one by one; all are counted.
 const PLACES: usize = 256;
 /// The damaged places a run says on standard error.
 const SAID: usize = 8;
 /// How far apart in the file the places are that are kept of a track.
 const MARK: u64 = 4 << 20;
-/// How much is asked of the file at a time, and so how many blocks can begin
-/// before the timestamps of them are looked at.
-const CHUNK: usize = 64 << 10;
 /// The characters of a name of the file that a line shows.
 const SHOWN: usize = 120;
-
-/// Whether an input that begins with `head`, its first eight bytes, is a
-/// Matroska file. The four bytes of the EBML header can also be the first of
-/// an access unit, which is one where a major sync comes right after them.
-#[must_use]
-pub fn is_matroska(head: &[u8]) -> bool {
-    head.strip_prefix(&mkv::SIGNATURE)
-        .is_some_and(|after| MajorSync::pattern_at(after).is_none())
-}
-
-/// Whether the regular file `file` is a Matroska file. It is left at its
-/// beginning.
-fn begins_as_matroska(mut file: &File) -> io::Result<bool> {
-    let mut head = Vec::new();
-    file.take(TOLD_BY as u64).read_to_end(&mut head)?;
-    file.rewind()?;
-    Ok(is_matroska(&head))
-}
-
-/// Whether the file at `path` is a regular one, can be opened, and is a
-/// Matroska file.
-#[must_use]
-pub fn is_matroska_file(path: &Path) -> bool {
-    // a named pipe is read once, and opening it here would be that
-    std::fs::metadata(path).is_ok_and(|of| of.is_file())
-        && File::open(path).is_ok_and(|file| begins_as_matroska(&file).unwrap_or(false))
-}
 
 /// An input whose first bytes were read, given again before the others.
 struct Headed<R> {
@@ -117,19 +90,19 @@ impl<R: Read> Read for Headed<R> {
 }
 
 /// `reader`, an input called `name` that is read once, as a command reads
-/// it: as it is, or the track of a Matroska file numbered `wanted` or
-/// chosen without a number.
+/// it: as it is, or the track of a Matroska or an MP4 file numbered `wanted`
+/// or chosen without a number.
 ///
 /// # Errors
-/// When no track of a Matroska file can be read, and when a track is
-/// wanted of what is not one.
+/// When no track of such a file can be read, and when a track is wanted of
+/// what is not one.
 pub fn arriving(
     reader: impl Read + Send + 'static,
     name: &str,
     wanted: Option<u64>,
-) -> Result<(Bytes, Option<MkvTrack>)> {
+) -> Result<(Bytes, Option<ContainerTrack>)> {
     let mut headed = Headed::new(reader);
-    if !is_matroska(&headed.head) {
+    let Some(of) = Container::of(&headed.head) else {
         if wanted.is_some()
             && let Some(e) = headed.failed.take()
         {
@@ -137,9 +110,9 @@ pub fn arriving(
         }
         none_wanted(name, wanted)?;
         return Ok((Box::new(headed), None));
-    }
-    let demux = Demux::probe(headed).with_context(|| format!("reading {name}"))?;
-    let track = MkvTrack::chosen(name, demux.tracks(), wanted, 0)?;
+    };
+    let demux = Demux::probe(of, headed).with_context(|| format!("reading {name}"))?;
+    let track = ContainerTrack::chosen(of, name, demux.tracks(), wanted, 0)?;
     let reader = track.reader(demux)?;
     Ok((reader, Some(track)))
 }
@@ -150,15 +123,19 @@ pub fn arriving(
 ///
 /// # Errors
 /// Those of [`arriving`].
-pub fn opened(file: File, name: &str, wanted: Option<u64>) -> Result<(Bytes, Option<MkvTrack>)> {
+pub fn opened(
+    file: File,
+    name: &str,
+    wanted: Option<u64>,
+) -> Result<(Bytes, Option<ContainerTrack>)> {
     if !file.metadata().is_ok_and(|of| of.is_file()) {
         return arriving(file, name, wanted);
     }
-    if !begins_as_matroska(&file).with_context(|| format!("reading {name}"))? {
+    let Some(of) = Container::begins(&file).with_context(|| format!("reading {name}"))? else {
         none_wanted(name, wanted)?;
         return Ok((Box::new(file), None));
-    }
-    let (demux, track) = MkvTrack::in_file(file, name, wanted)?;
+    };
+    let (demux, track) = ContainerTrack::in_file(of, file, name, wanted)?;
     let reader = track.reader(demux)?;
     Ok((reader, Some(track)))
 }
@@ -167,7 +144,7 @@ pub fn opened(file: File, name: &str, wanted: Option<u64>) -> Result<(Bytes, Opt
 fn none_wanted(name: &str, wanted: Option<u64>) -> Result<()> {
     match wanted {
         Some(_) => Err(crate::calls::refusal(format!(
-            "--track names a track of a Matroska file, and {name} is not one"
+            "--track names a track of a Matroska file or an MP4 file, and {name} is not one"
         ))),
         None => Ok(()),
     }
@@ -181,44 +158,9 @@ pub struct ContainerTrack(Arc<State>);
 /// The name [`ContainerTrack`] had while only a Matroska file had one.
 pub type MkvTrack = ContainerTrack;
 
-/// What kind of file the track is in, and which one it is there.
-enum TrackSource {
-    Matroska(mkv::Track),
-}
-
-impl TrackSource {
-    const fn number(&self) -> u64 {
-        match self {
-            Self::Matroska(track) => track.number,
-        }
-    }
-
-    /// Its timestamps, before any of it is read.
-    fn stamps(&self) -> Stamps {
-        match self {
-            Self::Matroska(track) => match track.codec {
-                Some(Codec::TrueHd) => Stamps::of_truehd(),
-                _ => Stamps::of_frames(track.default_duration_ns),
-            },
-        }
-    }
-
-    /// The track in a line.
-    fn line(&self) -> String {
-        match self {
-            Self::Matroska(track) => format!("Matroska {}", line(track)),
-        }
-    }
-
-    fn entry(&self) -> Value {
-        match self {
-            Self::Matroska(track) => entry(track),
-        }
-    }
-}
-
 struct State {
     source: TrackSource,
+    edited: Edited,
     /// The size of the file; 0 where it is not known.
     size: u64,
     seen: Mutex<Seen>,
@@ -239,7 +181,7 @@ struct Seen {
     /// Why the track ends before the file ends it.
     stopped: Option<Error>,
     ended: bool,
-    summary: mkv::Summary,
+    summary: Summary,
     last: LastBytes,
     stamps: Stamps,
 }
@@ -252,39 +194,56 @@ impl std::fmt::Debug for ContainerTrack {
 
 impl ContainerTrack {
     /// The track to read of the regular file `file`, called `name`; `None`
-    /// where that is no Matroska file.
+    /// where that has no tracks.
     pub(super) fn of_file(file: File, name: &str, wanted: Option<u64>) -> Result<Option<Self>> {
-        if !begins_as_matroska(&file).with_context(|| format!("reading {name}"))? {
+        let Some(of) = Container::begins(&file).with_context(|| format!("reading {name}"))? else {
             none_wanted(name, wanted)?;
             return Ok(None);
-        }
-        Ok(Some(Self::in_file(file, name, wanted)?.1))
+        };
+        Ok(Some(Self::in_file(of, file, name, wanted)?.1))
     }
 
-    /// The track to read of the Matroska file `file`, and the file.
-    fn in_file(file: File, name: &str, wanted: Option<u64>) -> Result<(Demux<File>, Self)> {
+    /// The track to read of the file `file`, which is of the kind `of`, and
+    /// the file.
+    fn in_file(
+        of: Container,
+        file: File,
+        name: &str,
+        wanted: Option<u64>,
+    ) -> Result<(Demux<File>, Self)> {
         let size = file.metadata().map_or(0, |of| of.len());
-        let demux = Demux::probe_seekable(file).with_context(|| format!("reading {name}"))?;
-        let track = Self::chosen(name, demux.tracks(), wanted, size)?;
+        let demux = Demux::probe_seekable(of, file).with_context(|| format!("reading {name}"))?;
+        let track = Self::chosen(of, name, demux.tracks(), wanted, size)?;
         Ok((demux, track))
     }
 
-    /// The track of `tracks` numbered `wanted`; without a number the only
-    /// one that can be read, or the only default one among those.
-    fn chosen(name: &str, tracks: &[mkv::Track], wanted: Option<u64>, size: u64) -> Result<Self> {
-        let readable = || tracks.iter().filter(|track| track.unsupported.is_none());
-        let one = |mut of: Box<dyn Iterator<Item = &mkv::Track> + '_>| {
+    /// The track of `tracks`, those of a file of the kind `of`, numbered
+    /// `wanted`; without a number the only one that can be read, or the only
+    /// default one among those.
+    fn chosen(
+        of: Container,
+        name: &str,
+        tracks: Vec<TrackSource>,
+        wanted: Option<u64>,
+        size: u64,
+    ) -> Result<Self> {
+        let tracks = &tracks[..];
+        let readable = || tracks.iter().filter(|track| track.unsupported().is_none());
+        let one = |mut of: Box<dyn Iterator<Item = &TrackSource> + '_>| {
             of.next().filter(|_| of.next().is_none()).cloned()
         };
-        let track = if let Some(number) = wanted {
-            let Some(track) = tracks.iter().find(|track| track.number == number) else {
+        let source = if let Some(number) = wanted {
+            let Some(track) = tracks.iter().find(|track| track.number() == number) else {
+                let takes = match of {
+                    Container::Mp4 => "track_ID",
+                    Container::Matroska => "TrackNumber, which is not the id of mkvextract",
+                };
                 return Err(crate::calls::refusal(format!(
-                    "{name} has no track {number}; --track takes the TrackNumber, which is \
-                     not the id of mkvextract. {}",
+                    "{name} has no track {number}; --track takes the {takes}. {}",
                     list(tracks)
                 )));
             };
-            if let Some(why) = track.unsupported {
+            if let Some(why) = track.unsupported() {
                 return Err(crate::calls::refusal(format!(
                     "track {number} of {name} cannot be read: {why}. {}",
                     list(tracks)
@@ -298,7 +257,7 @@ impl ContainerTrack {
             )));
         } else {
             one(Box::new(readable()))
-                .or_else(|| one(Box::new(readable().filter(|track| track.default))))
+                .or_else(|| one(Box::new(readable().filter(|track| track.is_default()))))
                 .ok_or_else(|| {
                     crate::calls::refusal(format!(
                         "{name} has more than one track that can be read: name one with \
@@ -307,7 +266,6 @@ impl ContainerTrack {
                     ))
                 })?
         };
-        let source = TrackSource::Matroska(track);
         let seen = Mutex::new(Seen {
             at: 0,
             offset: 0,
@@ -316,11 +274,22 @@ impl ContainerTrack {
             places: Vec::new(),
             stopped: None,
             ended: false,
-            summary: mkv::Summary::default(),
+            summary: Summary::of(&source),
             last: LastBytes::default(),
             stamps: source.stamps(),
         });
-        Ok(Self(Arc::new(State { source, size, seen })))
+        Ok(Self(Arc::new(State {
+            edited: source.edited(),
+            source,
+            size,
+            seen,
+        })))
+    }
+
+    /// The kind of file the track is in.
+    #[must_use]
+    pub fn container(&self) -> Container {
+        self.0.source.container()
     }
 
     /// What a report calls the track of the file `name`.
@@ -330,23 +299,37 @@ impl ContainerTrack {
     }
 
     /// The track in the file at `path`, opened anew: it has to be the one
-    /// that was chosen, by its number and its UID.
+    /// that was chosen, by its number and its UID or, in an MP4 file, its
+    /// codec.
     pub(super) fn open(&self, path: &Path) -> io::Result<Bytes> {
-        let demux = Demux::probe_seekable(File::open(path)?)?;
+        let demux = Demux::probe_seekable(self.container(), File::open(path)?)?;
         Ok(self.reader(demux)?)
     }
 
     fn reader<R: Read + Send + 'static>(&self, demux: Demux<R>) -> Result<Bytes, Error> {
-        let TrackSource::Matroska(track) = &self.0.source;
-        Ok(Box::new(TrackBytes {
-            reader: demux.select(track.key())?,
+        Ok(match (&self.0.source, demux) {
+            (TrackSource::Matroska(track), Demux::Matroska(demux)) => {
+                self.bytes(demux.select(track.key()).map_err(Error::Matroska)?)
+            }
+            (TrackSource::Mp4(track), Demux::Mp4(demux)) => self.bytes(Edits {
+                reader: demux.select(track.key()).map_err(Error::Mp4)?,
+                edited: self.0.edited.clone(),
+            }),
+            // a file is opened as what the track was found in
+            (TrackSource::Matroska(_), _) => return Err(Error::Matroska(mkv::Error::NotMatroska)),
+            (TrackSource::Mp4(_), _) => return Err(Error::Mp4(mp4::Error::NotMp4)),
+        })
+    }
+
+    fn bytes(&self, reader: impl Blocks + 'static) -> Bytes {
+        Box::new(TrackBytes {
+            reader,
             track: self.clone(),
-            begun: Vec::new(),
-            tick_ns: 0,
+            begun: Begun::default(),
             at: 0,
             damages: 0,
             first: None,
-        }))
+        })
     }
 
     fn seen(&self) -> MutexGuard<'_, Seen> {
@@ -366,7 +349,7 @@ impl ContainerTrack {
     #[must_use]
     pub fn is_faulty(&self) -> bool {
         let seen = self.seen();
-        seen.damages > 0 || seen.stopped.is_some()
+        seen.damages > 0 || seen.stopped.is_some() || seen.summary.tail().is_some()
     }
 
     /// Puts the track into `report`, a report of the stream, as `track`. One
@@ -382,16 +365,31 @@ impl ContainerTrack {
     /// track found.
     pub fn note(&self, findings: &mut Findings) {
         let seen = self.seen();
-        findings.note(seen.damages, "damaged places in the Matroska file");
-        match &seen.stopped {
-            Some(Error::Cut { .. }) => {
-                findings.note(1, "cut in the Matroska file, where the track ends");
+        let of = self.container();
+        findings.note(seen.damages, &format!("damaged places in the {of} file"));
+        match seen.stopped.as_ref().map(Error::trouble) {
+            Some(Trouble::Cut(_)) => {
+                findings.note(1, &format!("cut in the {of} file, where the track ends"));
             }
             Some(_) => findings.note(
                 1,
-                "damaged place in the Matroska file that is not read past, where the track \
-                 ends",
+                &format!(
+                    "damaged place in the {of} file that is not read past, where the track ends"
+                ),
             ),
+            None => {}
+        }
+        // the track itself is whole
+        match seen.summary.tail().as_ref().map(Error::trouble) {
+            Some(Trouble::Cut(_)) => {
+                findings.note(1, &format!("cut in the {of} file, behind the track"));
+            }
+            Some(_) => {
+                findings.note(
+                    1,
+                    &format!("damaged place in the {of} file, behind the track"),
+                );
+            }
             None => {}
         }
     }
@@ -399,7 +397,7 @@ impl ContainerTrack {
     /// The line that says which track is read.
     #[must_use]
     pub fn line(&self) -> String {
-        self.0.source.line()
+        format!("{} {}", self.container(), line(&self.0.source))
     }
 
     /// What the timestamps of the file say of the sound of the track, as far
@@ -416,40 +414,24 @@ impl ContainerTrack {
     #[must_use]
     pub fn said(&self) -> Vec<String> {
         let seen = self.seen();
+        let of = self.container();
         let mut said: Vec<String> = seen
             .places
             .iter()
             .take(SAID)
-            .map(|(offset, fault)| {
-                format!("the Matroska file is damaged at byte {offset}: {fault}")
-            })
+            .map(|(offset, fault)| format!("the {of} file is damaged at byte {offset}: {fault}"))
             .collect();
         let more = seen.damages.saturating_sub(said.len() as u64);
         if more > 0 {
             said.push(format!("and at {more} more places"));
         }
         said.extend(seen.stopped.as_ref().map(ToString::to_string));
-        let of = &seen.summary;
-        if of.unknown_elements > 0 {
-            said.push(format!(
-                "warning: {} elements the Matroska format does not have there were passed \
-                 over; one can be a damaged block",
-                of.unknown_elements
-            ));
-        }
-        if of.stray_blocks > 0 {
-            said.push(format!(
-                "warning: {} blocks of a track the Matroska file does not list were passed \
-                 over; one can be a damaged block of this track",
-                of.stray_blocks
-            ));
-        }
-        if let Some(offset) = of.data_after_segment {
-            said.push(format!(
-                "warning: the Matroska file goes on after its end, at byte {offset}, and what \
-                 is there was not read: it can be another file joined to this one"
-            ));
-        }
+        let tail = seen.summary.tail();
+        said.extend(tail.map(|error| format!("{error}, behind the end of the track")));
+        said.extend(seen.summary.warnings());
+        // which is when the end of the sound is known
+        let whole = seen.ended && seen.stopped.is_none();
+        said.extend(seen.summary.edits_said(&self.0.edited, whole));
         said.extend(seen.stamps.found().said());
         said
     }
@@ -458,7 +440,7 @@ impl ContainerTrack {
     #[must_use]
     pub fn to_json(&self) -> Value {
         let seen = self.seen();
-        let mut of = self.0.source.entry();
+        let mut of = entry(&self.0.source);
         let mut damaged: Vec<Value> = seen
             .places
             .iter()
@@ -466,31 +448,37 @@ impl ContainerTrack {
             .collect();
         let mut damages = seen.damages;
         let mut cut_at = None;
-        let end = match &seen.stopped {
-            Some(Error::Cut { offset }) => {
+        let mut ends = |error: &Error| match error.trouble() {
+            Trouble::Cut(offset) => {
                 cut_at = Some(offset);
                 "cut"
             }
-            Some(error) => {
+            trouble => {
                 damages += 1;
-                if let Error::Damaged { offset, fault, .. } = error {
+                if let Trouble::Damaged { offset, fault, .. } = trouble {
                     damaged.push(json!({"offset": offset, "fault": fault.to_string()}));
                 }
                 "damaged"
             }
-            None if seen.ended => "clean",
+        };
+        let end = match &seen.stopped {
+            Some(error) => ends(error),
+            None if seen.ended => {
+                // which is no end of the track
+                seen.summary.tail().as_ref().map(ends);
+                "clean"
+            }
             None => "not_reached",
         };
-        of["container"] = json!({
+        let mut container = json!({
             "end": end,
             "cut_at": cut_at,
             "damages": damages,
             "damaged_at": damaged,
-            "unknown_elements": seen.summary.unknown_elements,
-            "stray_blocks": seen.summary.stray_blocks,
-            "data_after_segment": seen.summary.data_after_segment,
-            "timestamps": seen.stamps.found().to_json(),
         });
+        seen.summary.put_into(&mut container, &self.0.edited);
+        container["timestamps"] = seen.stamps.found().to_json();
+        of["container"] = container;
         of
     }
 
@@ -518,20 +506,18 @@ impl ContainerTrack {
 /// passed over, and a cut ends the track: what was read is sound, and what
 /// is wrong is the [`ContainerTrack`]'s to say. Before the first byte both are
 /// errors, since nothing was read.
-struct TrackBytes<R> {
-    reader: mkv::TrackReader<R>,
+struct TrackBytes<B> {
+    reader: B,
     track: ContainerTrack,
     /// The blocks that began in the last read, until the track is told.
-    begun: Vec<Mark>,
-    /// The step their timestamps are written in.
-    tick_ns: u64,
+    begun: Begun,
     at: u64,
     damages: u64,
     /// The first damage, as long as no byte was given.
     first: Option<Error>,
 }
 
-impl<R> TrackBytes<R> {
+impl<B: Blocks> TrackBytes<B> {
     /// Tells the track what came of a read: `bytes`, and an error.
     fn tell(&mut self, bytes: &[u8], met: Option<&Error>, ended: bool) {
         let mut seen = self.track.seen();
@@ -539,10 +525,10 @@ impl<R> TrackBytes<R> {
         self.at += bytes.len() as u64;
         // another reader may have given the first of them
         let mut at = seen.at;
-        if !self.begun.is_empty() {
-            seen.stamps.count_in(self.tick_ns);
+        if !self.begun.marks.is_empty() {
+            seen.stamps.count_in(self.begun.tick_ns);
         }
-        for &mark in &self.begun {
+        for &mark in &self.begun.marks {
             if mark.track_offset < at {
                 continue;
             }
@@ -552,7 +538,7 @@ impl<R> TrackBytes<R> {
             seen.stamps.mark(mark);
             at = next;
         }
-        self.begun.clear();
+        self.begun.marks.clear();
         if self.at > seen.at {
             seen.stamps.read(&bytes[(at - begin) as usize..]);
             let known = (seen.at - begin) as usize;
@@ -562,17 +548,17 @@ impl<R> TrackBytes<R> {
         if ended && self.at == seen.at {
             seen.stamps.finish();
         }
-        if let Some(Error::Damaged {
+        if let Some(Trouble::Damaged {
             offset,
             fault,
             resumes: true,
-        }) = met
+        }) = met.map(Error::trouble)
         {
             self.damages += 1;
             if self.damages > seen.damages {
                 seen.damages = self.damages;
                 if seen.places.len() < PLACES {
-                    seen.places.push((*offset, *fault));
+                    seen.places.push((offset, fault));
                 }
             }
         } else if met.is_some() {
@@ -581,7 +567,7 @@ impl<R> TrackBytes<R> {
         let offset = self.reader.input_offset();
         if offset >= seen.offset {
             seen.offset = offset;
-            seen.summary = self.reader.summary().clone();
+            seen.summary.join(self.reader.summary());
             if seen
                 .marks
                 .last()
@@ -595,26 +581,13 @@ impl<R> TrackBytes<R> {
     }
 }
 
-impl<R: Read> Read for TrackBytes<R> {
+impl<B: Blocks> Read for TrackBytes<B> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         // a short read is the end of the track, or an error behind it
         let mut n = 0;
         while n < buf.len() {
-            let to = buf.len().min(n + CHUNK);
-            let (begun, tick_ns) = (&mut self.begun, &mut self.tick_ns);
-            let read = self.reader.read_stamped(&mut buf[n..to], |stamp| {
-                *tick_ns = stamp.tick_ns;
-                // of blocks without a byte the last is the one that counts
-                if begun.last().map(|of: &Mark| of.track_offset) == Some(stamp.track_offset) {
-                    begun.pop();
-                }
-                begun.push(Mark {
-                    track_offset: stamp.track_offset,
-                    offset: stamp.offset,
-                    timestamp_ns: stamp.timestamp_ns.and_then(|ns| ns.try_into().ok()),
-                    frames: stamp.frames,
-                });
-            });
+            let to = buf.len().min(n + B::AT_ONCE);
+            let read = self.reader.read(&mut buf[n..to], &mut self.begun);
             match read {
                 Ok(0) => {
                     self.tell(&[], None, true);
@@ -629,21 +602,24 @@ impl<R: Read> Read for TrackBytes<R> {
                     self.tell(&buf[n..n + more], None, false);
                     n += more;
                 }
-                Err(e) => match Error::of(&e) {
-                    Some(met @ Error::Damaged { resumes: true, .. }) => {
-                        if self.at == 0 {
-                            self.first.get_or_insert_with(|| met.clone());
+                Err(e) => {
+                    let met = Error::of(&e);
+                    match met.as_ref().map(Error::trouble) {
+                        Some(Trouble::Damaged { resumes: true, .. }) => {
+                            self.tell(&[], met.as_ref(), false);
+                            if self.at == 0 {
+                                self.first = self.first.take().or(met);
+                            }
                         }
-                        self.tell(&[], Some(met), false);
+                        Some(Trouble::Cut(_) | Trouble::Damaged { .. }) if self.at > 0 => {
+                            self.tell(&[], met.as_ref(), true);
+                            break;
+                        }
+                        // the next read is given it again
+                        _ if n > 0 => break,
+                        _ => return Err(e),
                     }
-                    Some(met @ (Error::Cut { .. } | Error::Damaged { .. })) if self.at > 0 => {
-                        self.tell(&[], Some(met), true);
-                        break;
-                    }
-                    // the next read is given it again
-                    _ if n > 0 => break,
-                    _ => return Err(e),
-                },
+                }
             }
         }
         Ok(n)
@@ -732,56 +708,36 @@ fn reported(text: &str) -> String {
     text.replace(|c: char| c.is_control() && c >= '\x7f', "\u{fffd}")
 }
 
-const fn codec(codec: Codec) -> &'static str {
-    match codec {
-        Codec::TrueHd => "TrueHD",
-        Codec::Ac3 => "AC-3",
-        Codec::Eac3 => "E-AC-3",
-        _ => "unknown",
-    }
-}
-
-const fn kind(kind: TrackKind) -> &'static str {
-    match kind {
-        TrackKind::Video => "video",
-        TrackKind::Audio => "audio",
-        TrackKind::Subtitle => "subtitle",
-        _ => "other",
-    }
-}
-
 /// A track in a line: its number, what it is, and what the file calls it.
-fn line(track: &mkv::Track) -> String {
-    let id = shown(&track.codec_id);
-    let what = match track.codec {
-        Some(of) => format!("{} ({id})", codec(of)),
-        None => format!("{} ({id})", kind(track.kind)),
-    };
+fn line(track: &TrackSource) -> String {
+    let of = track.listed();
     let mut line = format!(
-        "track {}: {what}, language {}",
-        track.number,
-        shown(&track.language)
+        "track {}: {} ({}), language {}",
+        of.number,
+        of.codec.unwrap_or(of.kind),
+        shown(of.codec_id),
+        shown(of.language)
     );
-    if let Some(name) = &track.name {
+    if let Some(name) = of.name {
         let _ = write!(line, ", name \"{}\"", shown(name));
     }
-    if track.default {
+    if of.default == Some(true) {
         line.push_str(", default");
     }
-    if !track.enabled {
+    if !of.enabled {
         line.push_str(", not enabled");
     }
     line
 }
 
 /// The audio tracks, a line each, with what to write to read one.
-fn list(tracks: &[mkv::Track]) -> String {
+fn list(tracks: &[TrackSource]) -> String {
     let audio: Vec<String> = tracks
         .iter()
-        .filter(|track| track.kind == TrackKind::Audio)
-        .map(|track| match track.unsupported {
+        .filter(|track| track.is_audio())
+        .map(|track| match track.unsupported() {
             Some(why) => format!("\n  cannot be read   {}: {why}", line(track)),
-            None => format!("\n  --track {:<8} {}", track.number, line(track)),
+            None => format!("\n  --track {:<8} {}", track.number(), line(track)),
         })
         .collect();
     if audio.is_empty() {
@@ -791,25 +747,26 @@ fn list(tracks: &[mkv::Track]) -> String {
 }
 
 /// A track in a report.
-fn entry(track: &mkv::Track) -> Value {
+fn entry(track: &TrackSource) -> Value {
+    let of = track.listed();
     json!({
-        "number": track.number,
-        "uid": track.uid,
-        "type": kind(track.kind),
-        "codec": track.codec.map(codec),
-        "codec_id": reported(&track.codec_id),
-        "language": reported(&track.language),
-        "name": track.name.as_deref().map(reported),
-        "default": track.default,
-        "enabled": track.enabled,
+        "number": of.number,
+        "uid": of.uid,
+        "type": of.kind,
+        "codec": of.codec,
+        "codec_id": reported(of.codec_id),
+        "language": reported(of.language),
+        "name": of.name.map(reported),
+        "default": of.default,
+        "enabled": of.enabled,
     })
 }
 
-/// The tracks a Matroska file lists (`oadec info --tracks`).
+/// The tracks a Matroska or an MP4 file lists (`oadec info --tracks`).
 #[derive(Debug)]
 pub struct Tracks {
     name: String,
-    tracks: Vec<mkv::Track>,
+    tracks: Vec<TrackSource>,
 }
 
 impl Tracks {
@@ -817,8 +774,8 @@ impl Tracks {
     /// input. Of a pipe no more is read than its head.
     ///
     /// # Errors
-    /// When the file cannot be read, is no Matroska file, or is one whose
-    /// tracks cannot be listed.
+    /// When the file cannot be read, is neither a Matroska nor an MP4 file, or
+    /// is one whose tracks cannot be listed.
     pub fn named(path: &Path) -> Result<Self> {
         let (name, input) = if path.as_os_str() == STDIN {
             let input: Bytes = Box::new(piped_stdin()?);
@@ -827,22 +784,26 @@ impl Tracks {
             let name = path.display().to_string();
             let file = File::open(path).with_context(|| format!("opening {name}"))?;
             let regular = file.metadata().is_ok_and(|of| of.is_file());
-            if regular && begins_as_matroska(&file).with_context(|| format!("reading {name}"))? {
+            if regular
+                && let Some(of) =
+                    Container::begins(&file).with_context(|| format!("reading {name}"))?
+            {
                 let demux =
-                    Demux::probe_seekable(file).with_context(|| format!("reading {name}"))?;
-                let tracks = demux.tracks().to_vec();
+                    Demux::probe_seekable(of, file).with_context(|| format!("reading {name}"))?;
+                let tracks = demux.tracks();
                 return Ok(Self { name, tracks });
             }
             (name, Box::new(file) as Bytes)
         };
         let headed = Headed::new(input);
-        if !is_matroska(&headed.head) {
+        let Some(of) = Container::of(&headed.head) else {
             return Err(crate::calls::refusal(format!(
-                "--tracks lists the tracks of a Matroska file, and {name} is not one"
+                "--tracks lists the tracks of a Matroska file or an MP4 file, and {name} is not \
+                 one"
             )));
-        }
-        let demux = Demux::probe(headed).with_context(|| format!("reading {name}"))?;
-        let tracks = demux.tracks().to_vec();
+        };
+        let demux = Demux::probe(of, headed).with_context(|| format!("reading {name}"))?;
+        let tracks = demux.tracks();
         Ok(Self { name, tracks })
     }
 
@@ -857,12 +818,12 @@ impl Tracks {
         writeln!(out, "{}: {} tracks", self.name, self.tracks.len())?;
         for track in &self.tracks {
             write!(out, "  {}", line(track))?;
-            if let Some(uid) = track.uid {
+            if let Some(uid) = track.listed().uid {
                 write!(out, ", UID {uid}")?;
             }
-            match track.unsupported {
+            match track.unsupported() {
                 Some(why) => writeln!(out, "; cannot be read: {why}")?,
-                None => writeln!(out, "; read with --track {}", track.number)?,
+                None => writeln!(out, "; read with --track {}", track.number())?,
             }
         }
         Ok(())
@@ -876,8 +837,9 @@ impl Tracks {
             .iter()
             .map(|track| {
                 let mut of = entry(track);
-                of["readable"] = json!(track.unsupported.is_none());
-                of["why_not"] = json!(track.unsupported.map(|why| why.to_string()));
+                let why_not = track.unsupported();
+                of["readable"] = json!(why_not.is_none());
+                of["why_not"] = json!(why_not);
                 of
             })
             .collect();

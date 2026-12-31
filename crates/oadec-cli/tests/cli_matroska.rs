@@ -1525,7 +1525,8 @@ fn a_report_says_nothing_of_timestamps_it_could_not_measure() {
     let shifted: &'static [u8] = stream[1..60_000].to_vec().leak();
     let synced = (20..).find(|&k| units[k][4..7] == [0xf8, 0x72, 0x6f]);
     let e_ac3 = fixture("authored-scene.ec3");
-    let e_ac3 = (0..).step_by(32).zip(frames("authored-scene.ec3", &e_ac3));
+    let e_ac3 = frames("authored-scene.ec3", &e_ac3).into_iter().enumerate();
+    let e_ac3 = e_ac3.map(|(k, frame)| (k as u64 * 32 + if k < 5 { 0 } else { 20 }, frame));
     let one = [(0, units[0])].into_iter().chain(in_step(shifted));
     type Blocks<'a> = Vec<(u64, &'a [u8])>;
     let cases: [(&str, Blocks, Option<&str>); 7] = [
@@ -1535,7 +1536,7 @@ fn a_report_says_nothing_of_timestamps_it_could_not_measure() {
             timed.clone(),
             Some("no block with a timestamp was"),
         ),
-        ("A_EAC3", e_ac3.collect(), Some("the file does not say how")),
+        ("A_EAC3", e_ac3.collect(), None),
         (
             "A_TRUEHD",
             in_step(shifted).collect(),

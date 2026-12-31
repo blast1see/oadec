@@ -263,6 +263,32 @@ fn damage_is_counted_once_for_all_readers() {
     assert!(track.is_faulty() && !track.is_cut());
 }
 
+/// What lies behind the end of the file is found by a reader that goes there,
+/// and one that stops at the last byte of the track does not take it back.
+#[test]
+fn what_is_behind_the_file_stays_seen() {
+    let stream = fixture("truehd-20-44k.thd");
+    let frames = mkv::frames(&stream, true);
+    let blocks: Vec<Vec<u8>> = frames
+        .iter()
+        .map(|frame| simple(2, 0, Lacing::None, &[frame]))
+        .collect();
+    let mut bytes = mkv::file(
+        &[mkv::track(2, AUDIO, "A_TRUEHD", &[])],
+        &[mkv::cluster(0, &blocks)],
+    );
+    bytes.extend([0x55; 40]);
+    let file = Temp::new("behind", &bytes);
+    let source = Source::named(&file.0, None).unwrap();
+    let track = source.track().unwrap();
+    read_by(source.open().unwrap(), 500);
+    let seen = (track.to_json(), track.said());
+    assert!(seen.0["container"]["data_after_segment"].is_u64());
+    let mut reader = source.open().unwrap();
+    reader.read_exact(&mut vec![0; stream.len()]).unwrap();
+    assert_eq!((track.to_json(), track.said()), seen);
+}
+
 /// Of many damaged places the first are listed, and all are counted.
 #[test]
 fn many_damaged_places_are_counted_and_not_kept() {

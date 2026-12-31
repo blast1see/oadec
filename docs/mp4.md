@@ -1,11 +1,19 @@
 # MP4 input
 
-`crates/oadec-mp4` reads one TrueHD, AC-3 or E-AC-3 track out of an MP4 file
-(`.mp4`, `.m4a`, `.mov`), without a copy of it. What it gives is the
-elementary stream: the samples of the track one behind another, which is what
-a decoder reads from a raw file. It is a crate of its own, on the standard
-library alone, in the shape of the [Matroska reader](matroska.md). It reads
-and does not write, and no command uses it yet.
+The commands that read a TrueHD, AC-3 or E-AC-3 stream read it out of an MP4
+file (`.mp4`, `.m4a`, `.mov`) as well, without a copy of the track:
+
+```text
+oadec info film.mp4 --tracks
+oadec verify film.mp4 --track 2
+oadec decode film.mp4 --format damf -o film
+```
+
+`crates/oadec-mp4` reads the track. What it gives is the elementary stream: the
+samples of the track one behind another, which is what a decoder reads from a
+raw file. It is a crate of its own, on the standard library alone, in the shape
+of the [Matroska reader](matroska.md), and the second half of this page is about
+it. It reads and does not write.
 
 The boxes are those of ISO/IEC 14496-12, whose clauses are named below; clause
 numbers are those of the 2015 edition. What a sample of AC-3 and of E-AC-3 is
@@ -13,6 +21,80 @@ comes from ETSI TS 102 366, annex F. That a sample of TrueHD (`mlpa`) is one
 access unit is in the Common File Format of DECE, version 2.1, 5.6.3.1.1; what
 else is said here of TrueHD was measured on the files of FFmpeg and of GPAC.
 The code of no other reader was looked at.
+
+## In the commands
+
+A track of an MP4 file is read by the commands that read
+[one of a Matroska file](matroska.md#which-command), from a file and from a
+pipe, and refused by those that refuse it. An MP4 file is told by its first
+eight bytes and never by its name. A file whose first box is an `mdat` of
+183 MiB can begin with the very bytes of a raw E-AC-3 stream with a `bsid` of 12
+to 14, which no stream was seen to have, and such an input is taken for the
+file. What that page says of the commands holds here too; what is different is
+below.
+
+### Which track
+
+`--track N` names the track by its `track_ID`. Without it the only track that
+can be read is taken, or, where there are several, the only one of them that is
+enabled: an MP4 file has no flag for a default track. Where that leaves none or
+several, the run ends with the list of the audio tracks (exit 2).
+
+In a report `default` and `uid` are null, since the file has neither, and
+`container` has `format` (`"MP4"`), `unknown_boxes` and `edits` where a Matroska
+file has `unknown_elements`, `stray_blocks` and `data_after_segment`.
+
+### A file that is cut or damaged
+
+A clean end and no damage leave the exit code to the stream.
+
+| What the file has | What the run does |
+| --- | --- |
+| It is cut in the sound, or before a sample that is stated | the track ends there; the output is partial (`film.partial.wav`), exit 7 |
+| A sample whose size is not that of the frames in it | the sample is given as it is and the track goes on; the output has its name, exit 7 |
+| Any other damage before the end of the track | as a cut |
+| Either of them before the first byte of the track | an error, exit 2 |
+| A cut or damage behind a track that is whole by its tables | the output has all of the track and its name, exit 7 |
+| Boxes of a type the format does not have there | a warning |
+
+The last sample of a file without fragments is known from its tables, so a file
+that lost only what is behind it has all of the sound. `end` in the report is
+then `clean`, and `cut_at` or `damaged_at` has the place in the file. A box of a
+version that is not known is an error before any sound (exit 2), and damage in a
+fragment.
+
+A file whose `moov` is behind the media data is read by its name and refused
+from a pipe (exit 2). Which writers put it where: FFmpeg writes it last unless
+it is given `-movflags +faststart`.
+
+The text of `info`, `verify`, `emdf` and `oamd` has a line `MP4 file:` for what
+is wrong with the file.
+
+### The edit list
+
+`elst` says which part of a track a player presents and when. **It is not
+applied to the sound**: a decode gives every sample of the track, what is left
+out at the beginning or at the end of the film too. The report has the list as
+`edits`, and a run says on standard error what a player would do:
+
+```text
+the edit list of the track is not applied, and every sample is given: a player puts the sound off by 0.083000 s, leaves out the first 0.005333 s
+```
+
+A list that only moves the sound, empty stretches and then one part of the track
+at its usual speed, moves the `timestamps` of the report with it: they are when
+the sound is heard in the film. Any other list, one with two parts for example,
+is told with a warning, and then nothing is said of where the sound lies. What
+is left out at the beginning is counted from the first sample: in a track that
+goes on from another part, whose times begin later than 0, a list that begins
+with them leaves out nothing.
+
+### Where the sound lies
+
+The times of the samples are held against the sound as
+[those of a Matroska file](matroska.md#where-the-sound-lies) are, the first of
+each chunk and of each track run. They are written in ticks of the track, one
+sample of the sound in most files, so a gap is known to the sample.
 
 ## What is read
 

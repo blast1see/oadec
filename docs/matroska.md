@@ -34,8 +34,8 @@ A file that cannot be opened is said to be that, with `--track` and without.
 or, where there are several, the only one of them that is a default track.
 Where that leaves none or several, the run ends with the list of the audio
 tracks and what to write for each (exit 2). The same goes for a track that is
-not there or cannot be read; the message has the reason. An input that is not
-Matroska refuses `--track`.
+not there or cannot be read; the message has the reason. An input that is
+neither Matroska nor MP4 refuses `--track`.
 
 `oadec info FILE --tracks` lists every track: number, codec, language, name,
 UID, the default and enabled flags, and whether it can be read or why not;
@@ -63,6 +63,8 @@ places in the Matroska file.
 | `thd-demux`, `repair`, `eac3-ecpl-inject`, `eac3-joc-config`, `eac3-joc-offset`, `eac3-fields` | refused | refused |
 | `master-check` | refused: it takes a finished DAMF set or ADM file | reads no pipe |
 | `rules`, `atmos-author` | read no stream | |
+
+A track of an MP4 file is read by the same commands ([`mp4.md`](mp4.md)).
 
 The commands that refuse a Matroska file write a raw stream again with some of
 its bytes changed, take a dump of two streams apart, or say where in the file a
@@ -157,11 +159,16 @@ at a seamless branch is one, though a decode leaves it out. A timestamp is that
 of the unit that begins at the first byte of its block. The frames laced behind
 the first have none of their own, and are counted (`derived_frames`).
 
-The frames of an AC-3 or E-AC-3 track are not looked into: each lasts the
-`DefaultDuration` of the track, right or wrong, and where the file states none,
-only the beginning is known. All the frames a block says it laces are counted
-with its first byte, so a file cut in such a block has up to that much less
-sound than the report says.
+The sound of an AC-3 or E-AC-3 track is counted by the samples of its
+syncframes, found by the same code as well, and not by the `DefaultDuration` the
+file states. A dependent frame, and one of another programme than 0, sounds with
+the frame before it and adds nothing. Programmes sound at one time, so it is
+programme 0 also with `--programme N`; a track without it is not measured. A
+frame whose header does not read is not there, though a decode puts silence of
+its length in its place, so it is a gap here, also where it is the first of the
+track. A frame the track is cut in is not there either. Where the first
+timestamp is of a block that begins inside a frame, it may be the time of the
+frame or of the one behind it, and what is within that frame is no gap.
 
 Where the timestamps cannot be held against the sound, `why_not` has the
 reason, and nothing is made up: there are then no gaps, overlaps, stray
@@ -169,14 +176,16 @@ timestamps, drift or length, not even of the part before, and only the blocks
 are counted. The reasons are that
 
 - no block has a timestamp. One more than 292 years from 0 does not count;
-- the file does not say how long a frame is, of a track whose frames are not
-  looked into;
+- the edit list of an MP4 file does more than move the sound once
+  ([`mp4.md`](mp4.md#the-edit-list));
 - fewer than two blocks begin with a unit, and others do not. One block alone
   is held against its unit, and has no drift;
-- more than 32 blocks began before it could be told whether a unit begins at
-  the first of them. That takes some 70 bytes of a stream that was just begun
-  or lost, so blocks of a byte or two. The blocks inside a unit that has begun
-  do not wait, and neither do those in bytes that are passed over.
+- more blocks began than can wait before it could be told whether a unit begins
+  at the first of them. In TrueHD 32 can. That takes some 70 bytes of a stream
+  that was just begun or lost, so blocks of a byte or two; the blocks inside a
+  unit that has begun do not wait, and neither do those in bytes that are passed
+  over. In AC-3 and E-AC-3 only a block that begins with a sync word waits, for
+  up to 4 KiB, and 1024 can, which is more than there are syncframes in that.
 
 None of this is a finding. It changes neither the output nor the exit code.
 With `--json` it is `timestamps` in `container`, with the first 256 gaps and
@@ -193,8 +202,8 @@ There is none where the sound begins with the file and goes on as its
 timestamps say. A drift of up to 10 ms has no line either: it is in the report,
 and too short to matter to who only reads the lines. Where nothing was
 measured one line says why, `timestamps: not held against the sound, since`
-the reason, but for a file without timestamps, and for one that leaves the
-length of a frame out, which is no trouble with it.
+the reason, but for a file without timestamps, and for an edit list, which has
+a line of its own.
 
 What is found does not depend on the number of threads or on how the file is
 read. A run that stops before the end of the track says it of what it read.
@@ -341,7 +350,8 @@ with arithmetic that cannot run over.
 | A block of the track that is read | 16 MiB, passed on in pieces |
 | Timestamp anomalies kept | 256 |
 | Gaps and overlaps kept | 256 |
-| Blocks that wait for a unit of the sound | 32 |
+| Blocks that wait for a unit of the sound | 32 of TrueHD; 1024 of AC-3 and E-AC-3, that begin with a sync word |
+| Bytes held to find a syncframe behind others that are none | 5 MiB |
 
 What is done with each class of broken file, before the first byte of sound
 and after it. "Refused" is an error from `probe` or `select`; "damage" is

@@ -13,8 +13,11 @@
 
 use std::collections::VecDeque;
 
+use oadec_eac3::{StreamType, find_sync};
 use oadec_truehd::extract::{ExtractStats, Framer, Window};
 use serde_json::{Value, json};
+
+use crate::eac3::{READ_BYTES, Split, Splitter};
 
 /// The steps that are kept one by one; all are counted.
 const STEPS: usize = 256;
@@ -22,6 +25,13 @@ const STEPS: usize = 256;
 const WAITING: usize = 32;
 /// More bytes than the longest unit has.
 const UNIT: usize = 1 << 13;
+/// The same of blocks that begin like a syncframe. They wait for the end of
+/// the longest one and for the sync word behind it: more than there are of the
+/// shortest, whose header alone has eight bytes.
+const ALIKE: usize = UNIT / 8;
+/// How many bytes without a sync word come before the splitter is asked again
+/// what they are.
+const LOOK: usize = READ_BYTES / 8;
 
 const SECOND: u32 = 1_000_000_000;
 /// The longest drift, in nanoseconds, that no line of a run says.
@@ -69,9 +79,10 @@ impl Step {
 pub enum Unmeasured {
     /// No block with a timestamp was read.
     NoTimestamp,
-    /// The frames are not looked into, and the file does not say how long
-    /// they are.
-    NoDuration,
+    /// The file has an edit list that does more than move the sound once.
+    EditList,
+    /// It has one that moves the sound by more than three centuries.
+    FarEdit,
     /// No block with a timestamp begins where a unit of the sound does, or
     /// one alone of several.
     NoUnit,
@@ -83,7 +94,10 @@ impl std::fmt::Display for Unmeasured {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::NoTimestamp => "no block with a timestamp was read",
-            Self::NoDuration => "the file does not say how long a frame of the track is",
+            Self::EditList => "the edit list of the track does more than move the sound once",
+            Self::FarEdit => {
+                "the edit list of the track moves the sound by more than three centuries"
+            }
             Self::NoUnit => {
                 "fewer than two blocks with a timestamp begin where a unit of the sound does"
             }
@@ -139,29 +153,37 @@ pub(super) struct Stamps {
 impl Stamps {
     /// Of a TrueHD or MLP track, whose units are followed.
     pub fn of_truehd() -> Self {
-        Self::new(Units::TrueHd(TrueHd::default()), "units")
+        Self::new(Units::TrueHd(TrueHd::default()))
     }
 
-    /// Of a track whose frames last what the file says, where it does.
-    pub fn of_frames(duration_ns: Option<u64>) -> Self {
-        let duration_ns = duration_ns.unwrap_or(0);
-        let units = Units::Stated { duration_ns, at: 0 };
-        let mut stamps = Self::new(units, "default_duration");
-        if duration_ns == 0 {
-            stamps.line.found.why_not = Some(Unmeasured::NoDuration);
-        }
-        stamps
+    /// Of an AC-3 or E-AC-3 track, whose syncframes are followed.
+    pub fn of_ac3() -> Self {
+        Self::new(Units::Ac3(Ac3 {
+            splitter: Splitter::new(READ_BYTES),
+            start: None,
+            before: 0,
+            last: 0,
+            half: false,
+            unread: None,
+        }))
     }
 
-    fn new(units: Units, basis: &'static str) -> Self {
+    /// The same, of a track whose sound is not where its timestamps say.
+    pub fn unmeasured(mut self, why: Unmeasured) -> Self {
+        self.line.found.why_not = Some(why);
+        self
+    }
+
+    fn new(units: Units) -> Self {
         let line = Line {
             sound: Sound::default(),
             next: None,
             marks: VecDeque::new(),
+            from: None,
             first: None,
             at: None,
             left: None,
-            found: Timestamps::of(basis),
+            found: Timestamps::of("units"),
         };
         Self { units, line }
     }
@@ -181,22 +203,21 @@ impl Stamps {
         match &mut self.units {
             _ if bytes.is_empty() => {}
             Units::TrueHd(units) => units.read(bytes, &mut self.line),
-            Units::Stated { duration_ns, at } => {
-                self.line.enter(false);
-                if let Some(frames) = self.line.begin(*at) {
-                    let duration = frames.saturating_mul(*duration_ns);
-                    self.line.sound.add(duration, SECOND);
-                }
-                *at += bytes.len() as u64;
-            }
+            Units::Ac3(units) => units.read(bytes, &mut self.line),
         }
     }
 
     /// The track ends here.
     pub fn finish(&mut self) {
-        if let Units::TrueHd(units) = &mut self.units {
-            let held = std::mem::take(&mut units.held);
-            units.find(&held, &mut self.line, true);
+        match &mut self.units {
+            Units::TrueHd(units) => {
+                let held = std::mem::take(&mut units.held);
+                units.find(&held, &mut self.line, true);
+            }
+            Units::Ac3(units) => {
+                units.splitter.finish();
+                units.find(&mut self.line);
+            }
         }
         self.line.pass(u64::MAX);
     }
@@ -205,7 +226,11 @@ impl Stamps {
     pub fn found(&self) -> Timestamps {
         let line = &self.line;
         let mut found = line.found.clone();
-        if found.first_ns.is_none() {
+        let by_edits = matches!(
+            found.why_not,
+            Some(Unmeasured::EditList | Unmeasured::FarEdit)
+        );
+        if found.first_ns.is_none() && !by_edits {
             found.why_not = Some(Unmeasured::NoTimestamp);
         } else if found.blocks == 0 || found.blocks == 1 && found.unmatched_blocks > 0 {
             found.why_not.get_or_insert(Unmeasured::NoUnit);
@@ -248,6 +273,9 @@ struct Line {
     next: Option<Mark>,
     /// The blocks that may begin with a unit.
     marks: VecDeque<Mark>,
+    /// Between which two the first of the next is, where the first timestamp
+    /// is of a block before the first stamp.
+    from: Option<(i64, i64)>,
     /// Timestamp less sound: at the first stamp, and at the last one that
     /// goes on from the one before it.
     first: Option<i64>,
@@ -260,17 +288,20 @@ struct Line {
 }
 
 impl Line {
-    /// There is a byte of the next block. Where a unit has `begun` and is
-    /// still to end, that byte is in it.
-    fn enter(&mut self, begun: bool) {
-        let Some(mark) = self.next.take() else {
-            return;
-        };
+    /// The next block, if there is one: there is a byte of it.
+    fn enter(&mut self) -> Option<Mark> {
+        let mark = self.next.take()?;
         if self.found.first_ns.is_none() {
             self.found.first_ns = mark.timestamp_ns;
         }
         self.found.last_ns = mark.timestamp_ns.or(self.found.last_ns);
-        if self.marks.len() == WAITING {
+        Some(mark)
+    }
+
+    /// The block `mark` waits for a unit, with up to `most` of them. Where one
+    /// has `begun` and is still to end, the block begins in it.
+    fn wait(&mut self, mark: Mark, most: usize, begun: bool) {
+        if self.marks.len() == most {
             self.found.unmatched_blocks += 1;
             if begun {
                 return;
@@ -281,6 +312,13 @@ impl Line {
         self.marks.push_back(mark);
     }
 
+    /// The last block that waits does not begin like a unit.
+    fn refuse(&mut self) {
+        if self.marks.pop_back().is_some() {
+            self.found.unmatched_blocks += 1;
+        }
+    }
+
     /// The marks before the byte `at` of the track, where no unit begins.
     fn pass(&mut self, at: u64) {
         let before = |of: &mut Mark| of.track_offset < at;
@@ -289,24 +327,25 @@ impl Line {
         }
     }
 
-    /// A unit begins at the byte `at` of the track. The frames of the block
-    /// that begins with it.
-    fn begin(&mut self, at: u64) -> Option<u64> {
+    /// A unit begins at the byte `at` of the track.
+    fn begin(&mut self, at: u64) {
         self.pass(at);
-        let mark = self.marks.pop_front_if(|of| of.track_offset == at)?;
+        let Some(mark) = self.marks.pop_front_if(|of| of.track_offset == at) else {
+            return;
+        };
         self.found.derived_frames += mark.frames.saturating_sub(1);
         if let Some(timestamp_ns) = mark.timestamp_ns {
             self.found.blocks += 1;
             self.stamp(mark, timestamp_ns);
         }
-        Some(mark.frames)
     }
 
     fn stamp(&mut self, mark: Mark, timestamp_ns: i64) {
         let sound_ns = self.sound.ns();
         let here = timestamp_ns.saturating_sub(sound_ns);
-        let mut line = *self.at.get_or_insert(here);
-        self.first.get_or_insert(here);
+        let from = self.from.map_or(here, |(low, high)| here.clamp(low, high));
+        let mut line = *self.at.get_or_insert(from);
+        self.first.get_or_insert(from);
         let tick_ns = self.found.tick_ns;
         let on = |line: i64| here.abs_diff(line) <= tick_ns;
         if let Some(step) = self.left.take() {
@@ -338,12 +377,103 @@ impl Line {
 #[allow(clippy::large_enum_variant)]
 enum Units {
     TrueHd(TrueHd),
-    /// They are not: a block has frames of the duration the file states, and
-    /// `at` is the byte of the track that is next.
-    Stated {
-        duration_ns: u64,
-        at: u64,
-    },
+    Ac3(Ac3),
+}
+
+/// The syncframes of an AC-3 or E-AC-3 stream, by the splitter the decoder
+/// has. A unit is one with samples of its own that follow in time: an
+/// independent frame of programme 0, which is what the decoder takes where it
+/// is not told of another. What depends on it, and other programmes, sound at
+/// the same time.
+#[derive(Debug)]
+struct Ac3 {
+    splitter: Splitter,
+    /// The first block with a timestamp, until the splitter is past the place
+    /// in the track where it begins: that place, and the timestamp.
+    start: Option<(u64, i64)>,
+    /// The sound before the unit the splitter is in, or, behind bytes that are
+    /// none, all there is.
+    before: i64,
+    /// The last byte, and whether it is all there is of the last block that
+    /// waits: the first half of a sync word.
+    last: u8,
+    half: bool,
+    /// How many bytes came since the splitter was asked, where it holds no
+    /// sync word: to look through all of them again for each few more would
+    /// have no end.
+    unread: Option<usize>,
+}
+
+impl Ac3 {
+    fn read(&mut self, bytes: &[u8], line: &mut Line) {
+        // a sync word can lie in two reads
+        let goes_on = self.last == 0x0b && bytes[0] == 0x77;
+        self.last = bytes[bytes.len() - 1];
+        if std::mem::take(&mut self.half) && !goes_on {
+            line.refuse();
+        }
+        // a frame begins with a sync word, so a block that does not is none's.
+        // The others wait, also in a frame that has begun: with a header that
+        // is wrong it is none, and they are the frames
+        let silent = line.found.first_ns.is_none();
+        if let Some(mark) = line.enter() {
+            if silent {
+                self.start = mark.timestamp_ns.map(|ns| (mark.track_offset, ns));
+            }
+            self.half = bytes == [0x0b];
+            if self.half || bytes.starts_with(&[0x0b, 0x77]) {
+                line.wait(mark, ALIKE, false);
+            } else {
+                line.found.unmatched_blocks += 1;
+            }
+        }
+        self.splitter.push(bytes);
+        if let Some(unread) = &mut self.unread
+            && !goes_on
+            && find_sync(bytes, 0).is_none()
+        {
+            *unread += bytes.len();
+            if *unread < LOOK {
+                return;
+            }
+        }
+        self.find(line);
+        self.unread = self.splitter.is_lost().then_some(0);
+    }
+
+    fn find(&mut self, line: &mut Line) {
+        loop {
+            let done = match self.splitter.next() {
+                Split::Frame {
+                    offset,
+                    bytes,
+                    header,
+                    ..
+                } => {
+                    if header.stream_type != StreamType::Dependent && header.substream_id == 0 {
+                        self.before = line.sound.ns();
+                        line.begin(offset);
+                        line.sound.add(header.samples() as u64, header.sample_rate);
+                    }
+                    offset + bytes.len() as u64
+                }
+                Split::Gap { offset, bytes, .. } => {
+                    self.before = line.sound.ns();
+                    offset + bytes
+                }
+                // of a splitter that conceals, which this one does not
+                Split::Lost(_) => continue,
+                Split::Wait | Split::End => break,
+            };
+            if let Some((_, ns)) = self.start.take_if(|(at, _)| *at < done) {
+                // what is missing from there to the first stamp is a gap. In
+                // a unit it may be the time of that or of what is behind it
+                let to = |sound: i64| ns.saturating_sub(sound);
+                line.from = Some((to(line.sound.ns()), to(self.before)));
+            }
+            line.pass(done);
+        }
+    }
 }
 
 /// The access units of a TrueHD or MLP stream, as the decoder is given them.
@@ -364,7 +494,10 @@ struct TrueHd {
 
 impl TrueHd {
     fn read(&mut self, mut bytes: &[u8], line: &mut Line) {
-        line.enter(self.framer.is_locked() && !self.held.is_empty());
+        if let Some(mark) = line.enter() {
+            let begun = self.framer.is_locked() && !self.held.is_empty();
+            line.wait(mark, WAITING, begun);
+        }
         while !self.held.is_empty() {
             let (before, n) = (self.held.len(), bytes.len().min(UNIT));
             let mut held = std::mem::take(&mut self.held);
@@ -433,8 +566,7 @@ pub struct Timestamps {
     pub tick_ns: u64,
     /// How much sound was read; `None` where there is a reason in `why_not`.
     pub sound_ns: Option<i64>,
-    /// What that is counted by: `units` of the stream, or the
-    /// `default_duration` the file states for a frame.
+    /// What that is counted by: the `units` of the stream.
     pub basis: &'static str,
     /// Why the timestamps could not be held against the sound. There are then
     /// no gaps, overlaps, stray timestamps or drift here, and only what is
@@ -525,12 +657,9 @@ impl Timestamps {
             ));
         }
         if let Some(why) = self.why_not {
-            // that a file leaves a duration out is no trouble with it
-            if why != Unmeasured::NoDuration {
-                said.push(format!(
-                    "timestamps: not held against the sound, since {why}"
-                ));
-            }
+            said.push(format!(
+                "timestamps: not held against the sound, since {why}"
+            ));
             return said;
         }
         for (count, ns, what, gap) in [

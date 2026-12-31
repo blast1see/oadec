@@ -31,14 +31,19 @@ Semantic Versioning.
   no programme has, or with two values of an element at one sample, is refused;
   a set without audio that goes on past the end of the other side differs in
   length. See `docs/compare-metadata.md`.
-- `oadec-mp4`, a reader for one TrueHD, AC-3 or E-AC-3 track of an MP4 file,
-  plain or fragmented, from a file or a pipe. It is a library so far: no
-  command uses it. `docs/mp4.md` says what it reads and what it refuses.
+- **An MP4 file as input.** `decode`, `info`, `verify`, `emdf`, `oamd`,
+  `compare` and the other commands that take a TrueHD, AC-3 or E-AC-3 track of a
+  Matroska file take one of an MP4 file too, plain or fragmented, from a file or
+  a pipe; `--track N` is its `track_ID`. What the file is, is told by its
+  content. The edit list is reported and not applied to the sound, an encrypted
+  track is refused, and what is wrong with the file is in every report once.
+  `docs/mp4.md` says what is read and what is not. The reader is a crate of its
+  own, `oadec-mp4`.
 - The adaptive hybrid transform of E-AC-3 is held to a second reading of the
   standard, written without sight of the decoder: the pointers, gains, codes and
   coefficients of 25 305 real frames agree, but for the choices `docs/eac3.md`
   lists. The decoder is unchanged.
-- A decode of a Matroska file says where its sound lies: when it begins, and
+- A decode of a Matroska or MP4 file says where its sound lies: when it begins, and
   where the timestamps of the file leave a gap or an overlap or drift away from
   it. It is `timestamps` in the `container` of a report, and a line on standard
   error where there is something to say. Where the timestamps cannot be held
@@ -90,6 +95,8 @@ Semantic Versioning.
 - `object_stream` counts every payload an object decode counts as an error as
   damage, and refuses a first payload that moves a column as the decode does
   (`ColumnMismatch`).
+- The warning that a Matroska file goes on after its end is not lost where the
+  track is read again and that reader stops at its last byte.
 
 ## [0.23.0] - 2026-12-30
 

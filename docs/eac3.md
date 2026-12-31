@@ -1219,8 +1219,9 @@ if frames follow each other in its first 64 KiB: four of them, each with a
 header that reads and the next sync word where it ends, or fewer that end with
 the stream itself, but not one alone. A sync word is two bytes and stands in
 any 64 KiB by chance, so it says nothing by itself. A TrueHD stream is looked
-for first, and an MP4 file is refused as before: its frames are not
-one run of bytes. The bytes before the first frame are skipped and told
+for first, and an MP4 file is no such stream: its frames are not one run of
+bytes, and a track of it is read by its list of samples ([`mp4.md`](mp4.md)).
+The bytes before the first frame are skipped and told
 (`frame.sync` and `frame.skipped`, exit 7), of a file as of a pipe, and the
 output is that of the stream from its first whole frame on. Up to 0.21.0 a
 stream had to begin with the sync word, and any other was refused (exit 2).
