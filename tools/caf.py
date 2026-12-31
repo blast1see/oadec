@@ -18,12 +18,17 @@ def read_caf(path):
             data=raw
         else:
             f.seek(sz if sz>0 else 0,1)
-    ch=fmt['ch']; bits=fmt['bits']
+    f.close()
+    ch=fmt['ch']; bits=fmt['bits']; flags=fmt['flags']
+    # lpcm format flags: 1 floating point, 2 little-endian; no other is defined
+    if fmt['fid']!=b'lpcm': raise SystemExit('unsupported format %r'%fmt['fid'])
+    if flags&~2: raise SystemExit('unsupported lpcm format flags 0x%x'%flags)
     if bits==24:
         a=np.frombuffer(data,dtype=np.uint8)
         n=len(a)//3
         a=a[:n*3].reshape(n,3).astype(np.int32)
-        v=(a[:,0]<<16)|(a[:,1]<<8)|a[:,2]          # big-endian
+        if flags&2: a=a[:,::-1]                    # little-endian
+        v=(a[:,0]<<16)|(a[:,1]<<8)|a[:,2]          # most significant first
         v=np.where(v>=1<<23, v-(1<<24), v).astype(np.float64)/(1<<23)
         return v[:len(v)//ch*ch].reshape(-1,ch), fmt
     raise SystemExit('unsupported bits %d'%bits)
