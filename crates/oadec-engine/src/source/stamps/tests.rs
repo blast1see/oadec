@@ -450,7 +450,7 @@ fn the_syncframes_followed_are_those_of_the_decoder() {
 fn what_is_no_syncframe_is_not_held_for_ever() {
     let frames = syncframes("authored-scene.ec3");
     let mut stamps = Stamps::of_ac3();
-    let (mut at, mut held) = (0, 0);
+    let (mut at, mut held, mut looks) = (0, 0, 0);
     let mut block = |stamps: &mut Stamps, bytes: &[u8]| {
         stamps.mark(mark(at));
         stamps.read(bytes);
@@ -459,6 +459,7 @@ fn what_is_no_syncframe_is_not_held_for_ever() {
             unreachable!()
         };
         held = held.max(units.splitter.held());
+        looks += usize::from(units.unread == Some(0));
     };
     for _ in 0..9 << 14 {
         // the first half of a sync word, and no second one
@@ -469,10 +470,35 @@ fn what_is_no_syncframe_is_not_held_for_ever() {
     }
     stamps.finish();
     assert!(held < (5 << 20) + 64 + 2000, "{held}");
+    // the first block, and then each mebibyte that is full behind it
+    assert_eq!(looks, 9);
     let found = stamps.found();
     assert_eq!(found.why_not, None);
     assert_eq!((found.blocks, found.unmatched_blocks), (4, 9 << 14));
     assert_eq!(found.sound_ns, Some(4 * 32_000_000));
+}
+
+/// A syncframe behind bytes that are none is told of as soon as it is there,
+/// also where each sync word lies in two blocks.
+#[test]
+fn a_syncframe_behind_other_bytes_is_told_of_at_once() {
+    let frames = syncframes("authored-scene.ec3")[..4].concat();
+    let long = frames.len() / 4;
+    for early in [0, 1] {
+        let stream = [&[0; 640], &frames[..]].concat();
+        let mut stamps = Stamps::of_ac3();
+        let mut told = Vec::new();
+        let mut from = 0;
+        for k in 0..=4 {
+            let to = (640 + k * long + early).min(stream.len());
+            stamps.mark(mark(from as u64));
+            stamps.read(&stream[from..to]);
+            told.push(stamps.line.sound.ns() / 32_000_000);
+            from = to;
+        }
+        // each once the 4096 bytes are there that the decoder goes on with
+        assert_eq!(told, [0, 0, 0, 1, 2], "{early}");
+    }
 }
 
 /// A sync word that lies in two blocks begins none of the second, and one byte
