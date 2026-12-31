@@ -167,8 +167,8 @@ impl<R> TrackReader<R> {
 
 /// What came of an element.
 enum Step {
-    /// The block of a frame of the track.
-    Block(Stamp),
+    /// A block of the track, which begins here in the input.
+    Block(u64),
     /// Nothing to give out.
     On,
     /// The end of the track.
@@ -253,7 +253,13 @@ impl<R: Read> TrackReader<R> {
                 self.input.skip_to(target)?;
             }
             match self.element().map_err(|error| self.placed(error))? {
-                Step::Block(stamp) => on(stamp),
+                Step::Block(offset) => on(Stamp {
+                    track_offset: self.summary.bytes,
+                    offset,
+                    timestamp_ns: self.clock.last,
+                    tick_ns: self.clock.tick_ns,
+                    frames: self.laces as u64,
+                }),
                 Step::On => {}
                 Step::End => return Ok(0),
             }
@@ -422,7 +428,7 @@ impl<R: Read> TrackReader<R> {
         self.laces = laces;
         self.lace = 0;
         self.summary.blocks += 1;
-        let stamp = self.clock.block(&Mark {
+        self.clock.block(&Mark {
             offset: at,
             track_offset: self.summary.bytes,
             cluster: self.cluster.and_then(|cluster| cluster.timestamp),
@@ -435,7 +441,7 @@ impl<R: Read> TrackReader<R> {
                 self.clock.duration(ticks);
             }
         }
-        Ok(Step::Block(stamp))
+        Ok(Step::Block(at))
     }
 
     /// Reads the frame sizes of a block into `sizes`; how many there are.

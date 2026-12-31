@@ -110,10 +110,6 @@ pub struct Frame {
     pub range: std::ops::Range<usize>,
     /// See [`Unit::has_major_sync`].
     pub has_major_sync: bool,
-    /// See [`Unit::resynced`].
-    pub resynced: bool,
-    /// See [`Unit::gap_before`].
-    pub gap_before: Option<Gap>,
 }
 
 /// Finds the access units of a stream in bytes that are somebody else's: what
@@ -121,13 +117,15 @@ pub struct Frame {
 #[derive(Debug, Default)]
 pub struct Framer {
     locked: bool,
-    substreams: Option<u8>,
+    /// The last major sync that verified.
+    sync: Option<MajorSync>,
     ever_locked: bool,
     /// The sync pattern of the stream, from the first major sync locked onto.
     format_sync: Option<u32>,
-    /// What has been passed over since the last unit handed out.
+    /// What has been passed over since the last unit an [`Extractor`] handed
+    /// out.
     gap: Option<Gap>,
-    /// Sync was found again since the last unit handed out: the next one is
+    /// Sync was found again since that unit: the next one is
     /// where, however many reads it takes to arrive.
     resync_pending: bool,
 }
@@ -157,18 +155,21 @@ fn is_usable(sync: &MajorSync) -> bool {
 
 /// Checks the nibble parity of the header plus directory of the unit `au`.
 fn header_parity_ok(au: &[u8], major_sync_len: usize, substreams: u8) -> bool {
-    let dir_start = 4 + major_sync_len;
-    let mut off = dir_start;
+    let mut parity = oadec_bits::xor_bytes(&au[..4]);
+    let directory = au.get(4 + major_sync_len..).unwrap_or_default();
+    let mut words = directory.as_chunks::<2>().0.iter();
     for _ in 0..substreams {
-        let Some(&first) = au.get(off) else {
+        let Some([first, second]) = words.next() else {
             return false;
         };
-        off += if first & 0x80 != 0 { 4 } else { 2 };
+        parity ^= first ^ second;
+        if first & 0x80 != 0 {
+            let Some([third, fourth]) = words.next() else {
+                return false;
+            };
+            parity ^= third ^ fourth;
+        }
     }
-    if off > au.len() {
-        return false;
-    }
-    let parity = oadec_bits::xor_bytes(&au[..4]) ^ oadec_bits::xor_bytes(&au[dir_start..off]);
     oadec_bits::fold_nibble(parity) == 0xF
 }
 
@@ -178,6 +179,12 @@ impl Framer {
     #[must_use]
     pub const fn is_locked(&self) -> bool {
         self.locked
+    }
+
+    /// The major sync in force for the last unit handed out.
+    #[must_use]
+    pub const fn major_sync(&self) -> Option<&MajorSync> {
+        self.sync.as_ref()
     }
 
     /// The gap being built, opened at the current position if there is none.
@@ -249,7 +256,7 @@ impl Framer {
                 (Ok(ms), Some(unit_at)) if is_usable(&ms) => {
                     self.skip_to(at, unit_at);
                     self.locked = true;
-                    self.substreams = Some(ms.substreams);
+                    self.sync = Some(ms);
                     // the first verified major sync names the format, TrueHD
                     // (FBA) or DVD-Audio (FBB), for the rest of the stream
                     self.format_sync = Some(pattern);
@@ -293,6 +300,7 @@ impl Framer {
     /// past it; `Ok(None)` when more data is needed, or, `at_end` of the
     /// stream, when there is none. What it leaves is to be there again the
     /// next time, ahead of more.
+    #[inline]
     pub fn next_frame(&mut self, at: &mut Window<'_>, at_end: bool) -> Result<Option<Frame>> {
         loop {
             if !self.locked {
@@ -340,7 +348,7 @@ impl Framer {
                 match MajorSync::parse(&at.buf[start + 4..start + len]) {
                     Ok(ms) if is_usable(&ms) => {
                         major_sync_len = ms.len_bytes;
-                        self.substreams = Some(ms.substreams);
+                        self.sync = Some(ms);
                     }
                     _ => {
                         self.locked = false;
@@ -351,8 +359,9 @@ impl Framer {
             }
             let au = &at.buf[start..start + len];
             if !self
-                .substreams
-                .is_some_and(|n| header_parity_ok(au, major_sync_len, n))
+                .sync
+                .as_ref()
+                .is_some_and(|of| header_parity_ok(au, major_sync_len, of.substreams))
             {
                 self.locked = false;
                 self.skip_to(at, start + 1);
@@ -370,8 +379,6 @@ impl Framer {
             return Ok(Some(Frame {
                 range: start..start + len,
                 has_major_sync,
-                resynced: std::mem::take(&mut self.resync_pending),
-                gap_before: self.gap.take(),
             }));
         }
     }
@@ -431,8 +438,8 @@ impl Extractor {
             offset: self.base + frame.range.start as u64,
             bytes: self.buf[frame.range].to_vec(),
             has_major_sync: frame.has_major_sync,
-            resynced: frame.resynced,
-            gap_before: frame.gap_before,
+            resynced: std::mem::take(&mut self.framer.resync_pending),
+            gap_before: self.framer.gap.take(),
         }))
     }
 
