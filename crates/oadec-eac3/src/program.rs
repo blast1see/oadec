@@ -536,6 +536,11 @@ pub struct ProgramFrame {
     /// [`Self::departed_substreams`] of the group right before this one, where
     /// that one was left out.
     pub departed_left_out: u32,
+    /// What is said of the first of [`Self::departed_substreams`], and of the
+    /// first of [`Self::departed_left_out`]: a fault where the caller tells
+    /// that they were lost.
+    pub departure: Option<String>,
+    pub departure_left_out: Option<String>,
     /// This group carried a different set of channels from the programme's.
     /// Under [`LayoutPolicy::Fixed`] the programme's are the first group's,
     /// and the ones this group did not carry are silent; under
@@ -595,6 +600,8 @@ impl ProgramFrame {
             silence_left_out: 0,
             groups_left_out: 0,
             departed_left_out: 0,
+            departure: None,
+            departure_left_out: None,
             layout_changed: false,
             filled: Vec::new(),
             tail: None,
@@ -725,9 +732,11 @@ pub struct ProgramStats {
     /// What went wrong first, a group counted in [`Self::layout_changes`]
     /// among it.
     pub first_error: Option<String>,
-    /// [`Self::first_error`] with the groups of [`Self::layout_changes`] left
-    /// aside: what is named where those are heard whole, and so are no fault.
-    pub first_error_beside_layout: Option<String>,
+    /// [`Self::first_error`] with what a programme that changes does left
+    /// aside: the groups of [`Self::layout_changes`], and the substreams of
+    /// [`ProgramFrame::departed_substreams`]. An output that has all of the
+    /// sound has no fault there.
+    pub first_error_beside_changes: Option<String>,
 }
 
 impl ProgramStats {
@@ -748,9 +757,9 @@ impl ProgramStats {
     }
 
     fn note(&mut self, message: String) {
-        if self.first_error_beside_layout.is_none() {
+        if self.first_error_beside_changes.is_none() {
             self.first_error.get_or_insert_with(|| message.clone());
-            self.first_error_beside_layout = Some(message);
+            self.first_error_beside_changes = Some(message);
         }
     }
 
@@ -759,6 +768,15 @@ impl ProgramStats {
         self.layout_changes += 1;
         self.first_error.get_or_insert_with(message);
     }
+}
+
+/// Takes what `departures` says of the group `index`, and lets go of what it
+/// says of the groups before it.
+fn departure_of(departures: &mut BTreeMap<u64, String>, index: u64) -> Option<String> {
+    let mut later = departures.split_off(&index);
+    let own = later.remove(&index);
+    *departures = later;
+    own
 }
 
 /// What is said of group `index`, whose channels are `now`, in a programme of
@@ -927,6 +945,7 @@ struct LeftOut {
     crc_frames: u64,
     /// Of the last of them.
     departed: u32,
+    departure: Option<String>,
 }
 
 /// An independent frame that waits for the frame after it, which says
@@ -1358,6 +1377,9 @@ pub struct ProgramDecoder {
     /// The run is over: the last group had a concealed independent frame.
     sound_run_over: bool,
     left_out: LeftOut,
+    /// What is said of the first substream that departed with a group, for the
+    /// groups that wait.
+    departures: BTreeMap<u64, String>,
     /// Groups left out so far.
     groups_left_out: u64,
 }
@@ -1415,6 +1437,7 @@ impl ProgramDecoder {
             sound_run: 0,
             sound_run_over: false,
             left_out: LeftOut::default(),
+            departures: BTreeMap::new(),
             groups_left_out: 0,
         }
     }
@@ -2236,18 +2259,22 @@ impl ProgramDecoder {
             // frame inside it
             sub.inflight.clear();
             self.stats.stalled_substreams += 1;
+            let (t, id) = sub.key;
+            let kind = if t == 1 { "dependent" } else { "independent" };
+            let said = format!(
+                "group {index}, {kind} substream {id}: still held back with {MAX_PENDING_GROUPS} groups waiting, so the substream was flushed and reset"
+            );
             let last = |g: &&mut GroupSlot| g.members.contains(&s);
             if gone
                 && !owes
                 && let Some(last) = self.pending.iter_mut().rev().find(last)
             {
                 last.departed_substreams += 1;
+                self.stats.first_error.get_or_insert_with(|| said.clone());
+                self.departures.entry(last.index).or_insert(said);
+            } else {
+                self.stats.note(said);
             }
-            let (t, id) = sub.key;
-            let kind = if t == 1 { "dependent" } else { "independent" };
-            self.stats.note(format!(
-                "group {index}, {kind} substream {id}: still held back with {MAX_PENDING_GROUPS} groups waiting, so the substream was flushed and reset"
-            ));
         }
         Ok(())
     }
@@ -2412,6 +2439,7 @@ impl ProgramDecoder {
         left_out.leading += g.leading_silence;
         left_out.crc_frames += g.leading_crc_frames;
         left_out.departed = g.departed_substreams;
+        left_out.departure = departure_of(&mut self.departures, g.index);
     }
 
     /// Takes the frames of the group from their queues and merges them.
@@ -2497,6 +2525,7 @@ impl ProgramDecoder {
     fn assemble(&mut self, g: &GroupSlot, merged: Merged) -> ProgramFrame {
         let Merged { parts, mut layout } = merged;
         let left_out = std::mem::take(&mut self.left_out);
+        let departure = departure_of(&mut self.departures, g.index);
         let index = g.index - self.groups_left_out;
         let leading_silence = g.leading_silence + left_out.leading;
         let leading_crc_frames = g.leading_crc_frames + left_out.crc_frames;
@@ -2532,6 +2561,8 @@ impl ProgramDecoder {
                 silence_left_out: left_out.samples,
                 groups_left_out: left_out.groups,
                 departed_left_out: left_out.departed,
+                departure,
+                departure_left_out: left_out.departure,
                 layout_changed,
                 filled: Vec::new(),
                 tail: None,
@@ -2583,6 +2614,8 @@ impl ProgramDecoder {
             silence_left_out: left_out.samples,
             groups_left_out: left_out.groups,
             departed_left_out: left_out.departed,
+            departure,
+            departure_left_out: left_out.departure,
             layout_changed,
             filled,
             tail: None,
@@ -3444,6 +3477,7 @@ mod tests {
             dec.subs[slot].ready.push_back((index, frame));
             members.push(slot);
         }
+        dec.departures.insert(index, format!("of {index}"));
         dec.open = Some(GroupSlot {
             index,
             offset: index,
@@ -3494,6 +3528,8 @@ mod tests {
         for layout in [LayoutPolicy::Fixed, LayoutPolicy::Follow] {
             let mut dec = r21_p1_limited(3 * 1536, false, layout);
             assert!(r21_p1_group(&mut dec, 0, &[true]).is_some());
+            // and what is said of a group that never comes goes with those
+            dec.departures.insert(0, "of one that is gone".to_string());
             let kept: Vec<bool> = (0..30)
                 .map(|_| r21_p1_group(&mut dec, 8, &[false]).is_some())
                 .collect();
@@ -3509,12 +3545,16 @@ mod tests {
             assert_eq!((last.groups_left_out, last.silence_left_out), (6, 6 * 1536));
             // of its own, and of the group right before it
             assert_eq!((last.departed_substreams, last.departed_left_out), (1, 1));
+            assert_eq!(last.departure.as_deref(), Some("of 31"));
+            assert_eq!(last.departure_left_out.as_deref(), Some("of 30"));
+            assert!(dec.departures.is_empty(), "nothing is said of what is gone");
             assert_eq!(dec.stats().silence_left_out, 25 * 1536);
             assert_eq!(dec.stats().groups, 7);
             assert!(!dec.stats().is_clean());
             let after = r21_p1_group(&mut dec, 2000, &[true]).expect("a sound group");
             assert_eq!((after.index, after.groups_left_out), (7, 0));
             assert_eq!((after.silence_left_out, after.departed_left_out), (0, 0));
+            assert_eq!(after.departure_left_out, None);
         }
     }
 

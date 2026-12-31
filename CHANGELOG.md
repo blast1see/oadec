@@ -13,7 +13,7 @@ Semantic Versioning.
 - `oadec_engine::spool::Spool::push` returns `io::Result<u64>`, the place of the
   record, where it returned `io::Result<()>`.
 - `oadec_eac3::ProgramStats` has the new fields `silence_left_out` and
-  `first_error_beside_layout`, and `oadec_engine::eac3_objects::TapOptions` has
+  `first_error_beside_changes`, and `oadec_engine::eac3_objects::TapOptions` has
   `leading_channels`: code that builds one by its fields, or takes it apart
   without `..`, needs them.
 - `oadec_engine::oamd::OamdSummary` has a private field: it can no longer be
@@ -89,6 +89,9 @@ Semantic Versioning.
   is given one. What was left out before a group is in `silence_left_out`,
   `groups_left_out` and `departed_left_out` of its `ProgramFrame`, and
   `oadec_engine` has `StreamEnd::silence_left_out_samples`.
+- `departure` and `departure_left_out` of `oadec_eac3::ProgramFrame` say of the
+  first substream that ended with a group, or with the last one left out before
+  it, what `ProgramStats::first_error` would.
 
 ### Changed
 
@@ -130,8 +133,9 @@ Semantic Versioning.
 ### Fixed
 
 - The first problem an object decode or a render names is one its verdict rests
-  on. A change of channels that was heard whole is not counted, and was named
-  all the same in place of what was wrong.
+  on. A change of channels that was heard whole, and a dependent substream that
+  ended where its part did, are not counted, and were named all the same in
+  place of what was wrong.
 - The help of a command that reads no track of a file (`rules`, `master-check`,
   `thd-demux` and the like) no longer lists `--track`, which it refuses as
   before. That of `--no-bed-conform` and `--all-events` says that they are of

@@ -1742,8 +1742,8 @@ struct Tally {
     /// those known to be heard whole ([`Self::channels_of`]), or that no
     /// output is of.
     followed: u64,
-    /// The first of those groups that is not heard whole, as the decoder says
-    /// it.
+    /// What is said of the first group that is not heard whole, or of the
+    /// first substream lost inside a part.
     first_change: Option<String>,
     /// Groups it does not count so and that are not known to be heard whole.
     cut: u64,
@@ -1752,23 +1752,44 @@ struct Tally {
     leaving: u64,
     /// And those that left where a part ends ([`Self::parts_at`]).
     departed: u64,
+    /// What is said of the first of [`Self::leaving`].
+    departure: Option<String>,
     /// A render has begun with channels, before objects that were found ahead
     /// and have not come yet.
     awaits: bool,
 }
 
 impl Tally {
-    /// Counts a group of the output by its channels, where they are not all
-    /// heard or not those of the group before: once either way.
-    fn channels_of(&mut self, frame: &ProgramFrame, heard_whole: bool) {
+    /// Counts a group of an output made of `chans` by its channels, where they
+    /// are not all heard (`whole`) or not those of the group before
+    /// (`goes_on`): once either way.
+    fn channels_of(
+        &mut self,
+        frame: &ProgramFrame,
+        chans: &[ChannelLoc],
+        whole: bool,
+        goes_on: bool,
+    ) {
+        let heard_whole = whole && goes_on;
         if frame.layout_changed {
             self.followed += u64::from(heard_whole);
-            if !heard_whole && self.first_change.is_none() {
-                let (all, own) = (&frame.layout.channels, own_channels(frame));
-                self.first_change = Some(layout_change_message(frame.index, all, &own));
-            }
         } else {
             self.cut += u64::from(!heard_whole);
+        }
+        if !heard_whole && self.first_change.is_none() {
+            let (group, own) = (frame.index, own_channels(frame));
+            let names = |of: &[ChannelLoc]| of.iter().map(|c| c.name()).collect::<Vec<_>>();
+            self.first_change = Some(if frame.layout_changed {
+                layout_change_message(group, &frame.layout.channels, &own)
+            } else if whole {
+                format!("group {group}: the channels changed to {:?}", names(&own))
+            } else {
+                format!(
+                    "group {group}: not all of the channels {:?} are heard in an output made of {:?}",
+                    names(&own),
+                    names(chans)
+                )
+            });
         }
     }
 
@@ -1779,6 +1800,8 @@ impl Tally {
     fn parts_at(&mut self, ends: bool, leaving: u32) {
         let left = std::mem::replace(&mut self.leaving, leaving.into());
         self.departed += if ends { left } else { 0 };
+        let said = self.departure.take().filter(|_| !ends);
+        self.first_change = self.first_change.take().or(said);
     }
 
     /// [`Self::parts_at`] of `frame`, and of the groups left out before it.
@@ -1786,26 +1809,42 @@ impl Tally {
         if frame.groups_left_out > 0 {
             // the group before this one is one that was left out
             self.parts_at(false, frame.departed_left_out);
+            self.departure.clone_from(&frame.departure_left_out);
         }
         self.parts_at(ends, frame.departed_substreams);
+        self.departure.clone_from(&frame.departure);
+    }
+
+    /// The changes of channels and the lost substreams that are faults.
+    fn changes(&self, stats: &oadec_eac3::ProgramStats) -> [u64; 2] {
+        [
+            stats.layout_changes.saturating_sub(self.followed) + self.cut,
+            stats.stalled_substreams.saturating_sub(self.departed),
+        ]
     }
 
     /// The first problem of the programme assembly that the verdict rests on:
-    /// a change of channels is one only where not all of them are heard.
-    /// Where some changes are heard whole, a problem of another kind is named
-    /// before a change that is not.
+    /// a change of channels is one only where not all of them are heard, and a
+    /// substream that ends only inside a part. Where some of either are none,
+    /// a problem of another kind is named before one that is.
     fn first_of<'a>(&'a self, stats: &'a oadec_eac3::ProgramStats) -> Option<&'a str> {
-        if self.followed == 0 {
-            return stats.first_error.as_deref();
-        }
-        let other = stats.first_error_beside_layout.as_deref();
-        other.or(self.first_change.as_deref())
+        let (first, change) = (&stats.first_error, &self.first_change);
+        let told = if self.followed == 0 && self.departed == 0 {
+            first.as_ref().or(change.as_ref())
+        } else {
+            let other = stats.first_error_beside_changes.as_ref();
+            // a change the output did not come to is the decoder's alone
+            let unseen = first.as_ref().filter(|_| self.changes(stats) != [0, 0]);
+            other.or(change.as_ref()).or(unseen)
+        };
+        told.map(String::as_str)
     }
 
     /// The verdict of the object decode, from what it counted, what the
     /// programme assembly found and what the writers could not carry.
     fn findings(&self, stats: &oadec_eac3::ProgramStats, losses: &LossLedger) -> Findings {
         let mut f = Findings::default();
+        let [changes, lost] = self.changes(stats);
         f.note_losses(losses);
         f.note(self.decode_errors, "frames failed to decode");
         f.note(self.crc_failures, "CRC failures");
@@ -1839,10 +1878,7 @@ impl Tally {
             "dependent frames with no independent substream",
         );
         f.note(stats.location_errors, "unreadable channel maps");
-        f.note(
-            stats.layout_changes.saturating_sub(self.followed) + self.cut,
-            "mid-stream channel layout changes",
-        );
+        f.note(changes, "mid-stream channel layout changes");
         f.note(
             self.silenced,
             "frame groups of channels alone before the first JOC objects, silence in their place",
@@ -1855,7 +1891,7 @@ impl Tally {
         // one that leaves there with all its frames given takes nothing from
         // an output
         f.note(
-            stats.stalled_substreams.saturating_sub(self.departed),
+            lost,
             "substreams flushed after they stopped supplying frames",
         );
         f.note(
@@ -2597,8 +2633,11 @@ fn joc_pcm_with(
             }
         }
         let pl = pipeline.as_mut().expect("created above");
-        if change == Some(JocChange::Starts) {
-            pl.objects_begin();
+        match change {
+            Some(JocChange::Starts) => pl.objects_begin(),
+            // payloads that begin no objects have ended before the first
+            Some(JocChange::Ends) if begins_alone => pl.flat = true,
+            _ => {}
         }
         pl.feed_group_tapped(
             frame,
@@ -3602,7 +3641,7 @@ pub fn write_as(
         // what is heard of a group of other channels than the objects have
         let flat = pipeline.as_ref().is_some_and(|pl| pl.flat);
         let (made_of, whole, goes_on) = heard.take(frame, &chans, flat);
-        tally.channels_of(frame, whole && goes_on);
+        tally.channels_of(frame, &chans, whole, goes_on);
         let others = flat && !made_of;
         if others
             && !told_of_others
@@ -4815,19 +4854,23 @@ mod tests {
     #[test]
     fn r21_p1_a_substream_lost_before_silence_left_out_is_a_fault() {
         // the last frames of the group before, and of the last one left out
-        for (before, left_out, ends, told) in [
-            (1, 0, true, 3),
-            (0, 1, true, 2),
-            (1, 1, true, 2),
-            (0, 1, false, 3),
+        for (before, left_out, ends, told, first) in [
+            (1, 0, true, 3, Some("before")),
+            (0, 1, true, 2, None),
+            (1, 1, true, 2, Some("before")),
+            (0, 1, false, 3, Some("left out")),
         ] {
             let mut frame = fixture_groups(1).remove(0);
             let mut tally = Tally::default();
+            let said = |n: u32, what: &str| (n > 0).then(|| what.to_string());
             frame.departed_substreams = before;
+            frame.departure = said(before, "before");
             tally.group_at(false, &frame);
             frame.departed_substreams = 0;
+            frame.departure = None;
             frame.groups_left_out = 2;
             frame.departed_left_out = left_out;
+            frame.departure_left_out = said(left_out, "left out");
             tally.group_at(ends, &frame);
             let stats = oadec_eac3::ProgramStats {
                 stalled_substreams: 3,
@@ -4836,6 +4879,41 @@ mod tests {
             let found = tally.findings(&stats, &LossLedger::default());
             let want = format!("{told} substreams flushed after they stopped supplying frames");
             assert_eq!(found.entries(), [want], "{before}, {left_out}, {ends}");
+            assert_eq!(found.first(), first, "{before}, {left_out}, {ends}");
+        }
+    }
+
+    /// A change the output did not come to is named as the decoder says it, and
+    /// only where one is told.
+    #[test]
+    fn r21_p10_a_change_behind_the_output_has_a_name() {
+        let tally = Tally {
+            followed: 1,
+            ..Tally::default()
+        };
+        for (layout_changes, first) in [(1, None), (2, Some("a change"))] {
+            let stats = oadec_eac3::ProgramStats {
+                layout_changes,
+                first_error: Some("a change".to_string()),
+                ..oadec_eac3::ProgramStats::default()
+            };
+            let found = tally.findings(&stats, &LossLedger::default());
+            assert_eq!(found.first(), first);
+            assert_eq!(found.is_clean(), first.is_none());
+        }
+        // a substream that left with its part, where no channel changed
+        let tally = Tally {
+            departed: 1,
+            ..Tally::default()
+        };
+        for (stalled_substreams, first) in [(1, None), (2, Some("a substream"))] {
+            let stats = oadec_eac3::ProgramStats {
+                stalled_substreams,
+                first_error: Some("a substream".to_string()),
+                ..oadec_eac3::ProgramStats::default()
+            };
+            let found = tally.findings(&stats, &LossLedger::default());
+            assert_eq!(found.first(), first);
         }
     }
 

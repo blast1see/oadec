@@ -174,7 +174,8 @@ the output contains concealed syncframes; `oadec verify` inspects the original f
 
 The first problem is one of those the line above it counts. Where a render or
 an object output has the whole sound of a part in other channels than those
-the stream began with, that change is no problem and is not named as one.
+the stream began with, that change is no problem and is not named as one; nor
+is a dependent substream that ends where its part does.
 
 A clean decode prints none of this. There is no flag to turn the verdict off:
 if a permissive mode is ever wanted it should be asked for explicitly, and
