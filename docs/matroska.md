@@ -34,8 +34,8 @@ A file that cannot be opened is said to be that, with `--track` and without.
 or, where there are several, the only one of them that is a default track.
 Where that leaves none or several, the run ends with the list of the audio
 tracks and what to write for each (exit 2). The same goes for a track that is
-not there or cannot be read; the message has the reason. An input that is not
-Matroska refuses `--track`.
+not there or cannot be read; the message has the reason. An input that is
+neither Matroska nor MP4 refuses `--track`.
 
 `oadec info FILE --tracks` lists every track: number, codec, language, name,
 UID, the default and enabled flags, and whether it can be read or why not;
@@ -63,6 +63,8 @@ places in the Matroska file.
 | `thd-demux`, `repair`, `eac3-ecpl-inject`, `eac3-joc-config`, `eac3-joc-offset`, `eac3-fields` | refused | refused |
 | `master-check` | refused: it takes a finished DAMF set or ADM file | reads no pipe |
 | `rules`, `atmos-author` | read no stream | |
+
+A track of an MP4 file is read by the same commands ([`mp4.md`](mp4.md)).
 
 The commands that refuse a Matroska file write a raw stream again with some of
 its bytes changed, take a dump of two streams apart, or say where in the file a

@@ -104,7 +104,7 @@
         "bed": {"type": "array", "items": {"type": "string"}},
         "objects": {"description": "The DAMF ids", "type": "array", "items": {"type": "integer", "minimum": 0}},
         "events": {"type": "integer", "minimum": 0},
-        "faults": {"description": "What is wrong with the stream or its Matroska file", "type": "array", "items": {"type": "string"}}
+        "faults": {"description": "What is wrong with the stream or its Matroska or MP4 file", "type": "array", "items": {"type": "string"}}
       },
       "additionalProperties": false
     },

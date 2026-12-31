@@ -460,25 +460,29 @@
       "additionalProperties": false
     },
     "track": {
-      "description": "The track of a Matroska file that was decoded; not there for a raw stream",
+      "description": "The track of a Matroska or MP4 file that was decoded; not there for a raw stream",
       "type": "object",
       "required": ["number", "uid", "type", "codec", "codec_id", "language", "name", "default", "enabled", "container"],
       "properties": {
-        "number": {"description": "The TrackNumber, which --track takes", "type": "integer", "minimum": 1},
-        "uid": {"description": "The TrackUID; null where the file states none", "type": ["integer", "null"], "minimum": 1},
+        "number": {"description": "The TrackNumber, or the track_ID of an MP4 file, which --track takes", "type": "integer", "minimum": 1},
+        "uid": {"description": "The TrackUID; null where the file states none, as an MP4 file never does", "type": ["integer", "null"], "minimum": 1},
         "type": {"const": "audio"},
         "codec": {"enum": ["TrueHD", "AC-3", "E-AC-3"]},
         "codec_id": {"type": "string"},
         "language": {"type": "string"},
         "name": {"type": ["string", "null"]},
-        "default": {"type": "boolean"},
+        "default": {"description": "null for an MP4 file, which has no such flag", "type": ["boolean", "null"]},
         "enabled": {"type": "boolean"},
         "container": {
           "description": "What the file came to; offsets are in the file",
           "type": "object",
-          "required": ["end", "cut_at", "damages", "damaged_at", "unknown_elements", "stray_blocks", "data_after_segment", "timestamps"],
+          "required": ["end", "cut_at", "damages", "damaged_at", "timestamps"],
+          "oneOf": [
+            {"required": ["unknown_elements", "stray_blocks", "data_after_segment"]},
+            {"required": ["format", "unknown_boxes", "edits"]}
+          ],
           "properties": {
-            "end": {"description": "How the track ended: with the file, where the file is cut, at damage that cannot be read past, or the decode stopped before", "enum": ["clean", "cut", "damaged", "not_reached"]},
+            "end": {"description": "How the track ended: with the file, where the file is cut, at damage that cannot be read past, or the decode stopped before. An MP4 file can be cut or damaged behind a track that is whole, which is then clean", "enum": ["clean", "cut", "damaged", "not_reached"]},
             "cut_at": {"description": "Where a cut file ends", "type": ["integer", "null"], "minimum": 0},
             "damages": {"description": "The damaged places", "type": "integer", "minimum": 0},
             "damaged_at": {
@@ -494,6 +498,33 @@
                 },
                 "additionalProperties": false
               }
+            },
+            "format": {"description": "Not there for a Matroska file", "const": "MP4"},
+            "unknown_boxes": {"description": "MP4: boxes passed over of a type the format does not have there", "type": "integer", "minimum": 0},
+            "edits": {
+              "description": "MP4: the edit list of the track, which is not applied to the sound; null where there is none",
+              "type": ["object", "null"],
+              "required": ["count", "timescale", "entries"],
+              "properties": {
+                "count": {"description": "How many entries it has", "type": "integer", "minimum": 0},
+                "timescale": {"description": "The ticks of a second the durations are in; null where the file states none", "type": ["integer", "null"], "minimum": 1},
+                "entries": {
+                  "description": "The first of them",
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": {
+                    "type": "object",
+                    "required": ["duration", "media_time", "rate"],
+                    "properties": {
+                      "duration": {"type": "integer", "minimum": 0},
+                      "media_time": {"description": "Where it begins, in ticks of the track; null for a stretch without sound", "type": ["integer", "null"]},
+                      "rate": {"type": "number"}
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
             },
             "unknown_elements": {"description": "Elements passed over that the format does not have there", "type": "integer", "minimum": 0},
             "stray_blocks": {"description": "Blocks passed over of a track that is not in the list", "type": "integer", "minimum": 0},

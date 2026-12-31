@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use mp4_film::mkv;
 use serde_json::{Value, json};
 
-#[path = "../../oadec-mkv/tests/common/mod.rs"]
-mod mkv;
+#[path = "../../oadec-engine/tests/support/mp4_film.rs"]
+mod mp4_film;
 #[path = "support/schema.rs"]
 mod schema;
 
@@ -290,7 +291,7 @@ fn r21_p6_a_track_is_compared_as_its_stream() {
     dir.text(&stream, &film, &["--track", "2"], 2);
     let set = dir.set("m", &Scene::new());
     let said = dir.text(&set, &set, &["--track", "2"], 2);
-    assert!(said.contains("no Matroska file"), "{said}");
+    assert!(said.contains("no Matroska or MP4 file"), "{said}");
 
     // cut in its last block, either file fails the run
     let whole = fs::read(&film).unwrap();
@@ -309,6 +310,47 @@ fn r21_p6_a_track_is_compared_as_its_stream() {
         let integrity = said.lines().filter(|line| line.contains("integrity: "));
         let of_the_file = integrity.filter(|line| line.contains("cut in the Matroska file"));
         assert_eq!(of_the_file.count(), 1, "{said}");
+    }
+}
+
+/// A track of an MP4 file is compared as that of a Matroska file is, on
+/// either side, and what is wrong with its file is said once.
+#[test]
+fn r21_p5_a_track_of_an_mp4_file_is_compared_as_its_stream() {
+    use mp4_film::{TRACK, film, missized, mp4, sound};
+    let dir = Dir::new();
+    let track = TRACK.to_string();
+    for name in STREAMS {
+        let stream = fixture(name);
+        let of = sound(name, &fs::read(&stream).unwrap());
+        let film_at = dir.at("film.mp4");
+        fs::write(&film_at, film(&of)).unwrap();
+        for (a, b, wanted) in [
+            (&stream, &film_at, "--metadata-track"),
+            (&film_at, &stream, "--track"),
+        ] {
+            let report = dir.compare(a, b, &[wanted, &track]);
+            assert_eq!(report["verdict"], "equal", "{report}");
+            assert_eq!(report["exit_code"], 0, "{report}");
+        }
+        let behind = [film(&of), mp4::sized(b"free", 3, &[0; 40])].concat();
+        for (bytes, words) in [
+            (film(&missized(&of, 7)), "damaged places in the MP4 file"),
+            (behind, "damaged place in the MP4 file, behind the track"),
+        ] {
+            fs::write(&film_at, bytes).unwrap();
+            for (a, b, side) in [(&stream, &film_at, "b"), (&film_at, &stream, "a")] {
+                let report = dir.compare(a, b, &[]);
+                assert_eq!(report["exit_code"], 7, "{report}");
+                let faults = report[side]["faults"].to_string();
+                assert_eq!(faults.matches(words).count(), 1, "{report}");
+                let done = dir.oadec(&["compare", a, "--metadata", b]);
+                let said = String::from_utf8(done.stderr).unwrap();
+                let integrity = said.lines().filter(|line| line.contains("integrity: "));
+                let of_the_file = integrity.filter(|line| line.contains(words));
+                assert_eq!(of_the_file.count(), 1, "{said}");
+            }
+        }
     }
 }
 

@@ -846,8 +846,8 @@ first objects, for a render and for a set alike; one that begins with objects is
 read once. Of a stream read as it arrives, a render holds at most 64 MiB for it,
 14 minutes at 640 kbit/s, and lets go of them as it plays them; one with more
 channels ahead than that is refused (exit 2), and the same stream given by its
-name is not. Of a track of a Matroska file it is the bytes of the track that
-count, not those of the file. A set of a stream read as it arrives is not held up: nothing is
+name is not. Of a track of a Matroska or MP4 file it is the bytes of the track
+that count, not those of the file. A set of a stream read as it arrives is not held up: nothing is
 read ahead of it and nothing held.
 
 A file can change between the two readings. A render ends before first objects
