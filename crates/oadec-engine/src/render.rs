@@ -339,6 +339,9 @@ const SCALE: f32 = 1.0 / 8_388_608.0;
 pub(crate) struct RenderWriter {
     renderer: Renderer,
     motion_scale: u64,
+    /// The render has the rate the position steps of `player` were measured
+    /// at, 48 kHz.
+    player_steps: bool,
     /// TrueHD payload settings, in effective sample order.
     payloads: VecDeque<(u64, Box<Oamd>)>,
     /// The fold to two ears of a binaural render, and what it folds through.
@@ -466,6 +469,7 @@ impl RenderWriter {
         Ok(Self {
             renderer,
             motion_scale: motion_scale(rate),
+            player_steps: rate == 48_000,
             payloads: VecDeque::new(),
             binaural,
             ears: Vec::new(),
@@ -670,6 +674,9 @@ impl RenderWriter {
         {
             if !counted && self.motion_scale == 0 {
                 return Ok(());
+            }
+            if self.player_steps {
+                self.renderer.use_player_steps();
             }
             let mut event = event.clone();
             event.sample_pos = truehd_sample(au_start, event.sample_pos);
@@ -1150,6 +1157,52 @@ mod tests {
             first_block: true,
             counted: true,
         })
+    }
+
+    /// The position steps of `player` are for a TrueHD render with the
+    /// player's timing, at 48 kHz and to a layout they were measured in: each
+    /// condition alone leaves the samples as they are without that timing.
+    #[test]
+    fn the_player_steps_need_truehd_player_timing_at_48_khz_and_a_measured_layout() {
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let form = PcmForm::of(Container::Pcm);
+        let speakers = |name| RenderTo::speakers(layout_named(name).unwrap(), form);
+        // no ramp and the first sample: the timing itself changes nothing
+        let event = object_event(0, damf_position([40.0 / 62.0, 13.0 / 62.0, 4.0 / 15.0]), 0);
+        for (name, to, rate, changes) in [
+            ("steps", speakers("5.1.4"), 48_000, true),
+            ("rate-44", speakers("5.1.4"), 44_100, false),
+            ("rate-96", speakers("5.1.4"), 96_000, false),
+            ("layout", speakers("7.1.4"), 48_000, false),
+            (
+                "binaural",
+                RenderTo::binaural(synthetic_hrir(48_000), None, form),
+                48_000,
+                false,
+            ),
+        ] {
+            let render = |truehd| {
+                let path = std::env::temp_dir().join(format!(
+                    "oadec-player-steps-{name}-{}.pcm",
+                    std::process::id()
+                ));
+                let mut writer = RenderWriter::create(&path, &program, rate, &to, None).unwrap();
+                writer.push_event(&event, truehd).unwrap();
+                writer
+                    .write_frames(std::iter::repeat_n(&[4_194_304][..], 64), 1)
+                    .unwrap();
+                writer.finish().unwrap();
+                let pcm = std::fs::read(&path).unwrap();
+                std::fs::remove_file(path).unwrap();
+                pcm
+            };
+            assert_eq!(render(truehd_first(0)) != render(None), changes, "{name}");
+        }
     }
 
     #[test]

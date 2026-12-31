@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, VecDeque};
 use oadec_emdf::oamd::{Bed, BedChannel, Gain};
 use oadec_spatial::program::{
     BedState, ElementState, Event, FIRST_OBJECT_ID, ObjectState, Program, WarpMode, bed_channel_id,
+    damf_position,
 };
 
 use crate::direct::{
@@ -37,7 +38,7 @@ use crate::direct::{
     measured_as_object, object_gains_with_positions, speaker_anchored_gains,
 };
 use crate::layout::{Layout, Speaker};
-use crate::point::PointPanner;
+use crate::point::{LAST_STEP, PointPanner, on_player_steps};
 use crate::trim::{LayoutTrim, Trims};
 
 #[path = "gain_data.rs"]
@@ -179,6 +180,25 @@ fn db(v: f64) -> f64 {
     10f64.powf(v / 20.0)
 }
 
+/// A trim of `v` dB, 0 to about -6, as the factor the `player` render was
+/// measured to apply: 2^w / 2, where w = 1 + v / (20 log10 2), with 2^w as a
+/// cubic. The cubic 1 + a w + b w^2 + c w^3 is the one that is right at w = 0,
+/// 1/2 and 1 and meets that of the next octave without a kink:
+///
+/// - a + b + c = 1 (it is 2 at w = 1);
+/// - 4a + 2b + c = 8 (√2 - 1) (it is √2 at w = 1/2);
+/// - 2b + 3c = a (its slope at w = 1 is twice that at w = 0).
+///
+/// So a = 12 - 8√2, b = 3 - 4a and c = 3a - 2, each to the nearest 1/2^14.
+fn player_trim_factor(v: f64) -> f64 {
+    const SCALE: f64 = 16_384.0;
+    const A: f64 = 11_244.0;
+    const B: f64 = 4175.0;
+    const C: f64 = 965.0;
+    let w = 1.0 + v / (20.0 * std::f64::consts::LOG10_2);
+    f64::midpoint(1.0, w * (A + w * (B + C * w)) / SCALE)
+}
+
 /// The layout the panner works in, the rows that take its channels to the
 /// output layout, and whether object positions are warped, for
 /// [`SmallLayout::Downmix`] on the small layouts.
@@ -250,6 +270,18 @@ fn panner_target((i, speaker): (usize, &Speaker), at_the_back: bool) -> (usize, 
         ("Ls" | "Rs", [x, _, z]) if at_the_back => (i, [x, -1.0, z]),
         (_, position) => (i, position),
     }
+}
+
+/// Whether `pos` is one the 6-bit x and y and the 4-bit z of an OAMD position
+/// give at or above ear level, without a step of extended precision.
+fn is_plain_position(pos: [f32; 3]) -> bool {
+    let code = |v: f32, top: f32| (v * top).round().clamp(0.0, top) / top;
+    let [x, y, z] = pos;
+    pos == damf_position([
+        code(f32::midpoint(x, 1.0), 62.0),
+        code((1.0 - y) / 2.0, 62.0),
+        code(z, 15.0),
+    ])
 }
 
 /// Errors of the renderer.
@@ -595,6 +627,9 @@ pub struct Renderer {
     slots: Vec<Slot>,
     ids: BTreeMap<u32, usize>,
     panner: PointPanner,
+    /// The panner of the objects [`Self::takes_player_steps`] names, once
+    /// [`Self::use_player_steps`] asks for it.
+    player_panner: Option<PointPanner>,
     /// Output index of each loudspeaker of the panner (the non-LFE outputs).
     panned: Vec<usize>,
     scratch: Vec<f64>,
@@ -695,6 +730,7 @@ impl Renderer {
             slots,
             ids,
             panner: PointPanner::new(positions),
+            player_panner: None,
             panned,
             scratch,
             unfolded: vec![0.0; inner.channels()],
@@ -715,6 +751,46 @@ impl Renderer {
     pub fn with_initial_ramp(mut self) -> Self {
         self.initial_ramp = true;
         self
+    }
+
+    /// Pans and trims objects on the position steps measured in the render of
+    /// Dolby Reference Player, from the next state pushed on, where the
+    /// layout and the object are of those the measurement covers: 7.1.2, 5.1.4
+    /// and 5.1.2 of [`WarpMode::Warping`], and an object with nothing but a
+    /// position (docs/render.md). Everything else is rendered as without this
+    /// call. For a TrueHD render with the player's timing at 48 kHz.
+    pub fn use_player_steps(&mut self) {
+        let measured = matches!(self.layout.name, "7.1.2" | "5.1.4" | "5.1.2")
+            && self.options.small == SmallLayout::Downmix(WarpMode::Warping);
+        if measured && self.options.ramp == RampMode::Gain && self.player_panner.is_none() {
+            let speakers = &self.layout.speakers;
+            let is_side = |&k: &usize| matches!(speakers[self.panned[k]].name, "Ls" | "Rs");
+            let sides: Vec<usize> = (0..self.panned.len()).filter(is_side).collect();
+            self.player_panner = Some(self.panner.with_player_steps(&sides));
+        }
+    }
+
+    /// The automatic trim of an object at `[x, y, z]`, on the player's steps,
+    /// as a factor. The ceiling is the last step here, though not to the panner.
+    fn player_trim_at(&self, [x, y, z]: [f64; 3]) -> f64 {
+        let at = [x, y, z.min(LAST_STEP)];
+        player_trim_factor(self.trim.db(&Trims::Automatic, at))
+    }
+
+    /// Whether an object in state `s` is panned on the player's steps: the
+    /// one place that says what the measurement covers of an object.
+    fn takes_player_steps(&self, s: &ObjectState) -> bool {
+        self.player_panner.is_some()
+            && self.trims == Trims::Automatic
+            && s.active
+            && s.gain == Gain::Db(0)
+            && s.size == [0.0; 3]
+            && s.zones == 0
+            && s.elevation
+            && !s.snap
+            && !s.trim_bypass
+            && s.screen_factor == 0.0
+            && is_plain_position(s.pos)
     }
 
     /// Adds `channels` behind the elements there are, each at the place of its
@@ -1079,8 +1155,16 @@ impl Renderer {
                 } else {
                     0.0
                 };
-                let p = self.object_position(s.pos);
-                self.panner.gains(p, &mut self.scratch);
+                let mut p = self.object_position(s.pos);
+                let stepped = self.takes_player_steps(s);
+                if stepped {
+                    p = on_player_steps(p);
+                }
+                let k = if stepped { self.player_trim_at(p) } else { k };
+                let panner = self.player_panner.as_mut().filter(|_| stepped);
+                panner
+                    .unwrap_or(&mut self.panner)
+                    .gains(p, &mut self.scratch);
                 let inner = &mut self.unfolded;
                 inner.fill(0.0);
                 for (&o, v) in self.panned.iter().zip(&self.scratch) {
@@ -2004,6 +2088,376 @@ mod tests {
         );
         assert_eq!(out[0], 0.0);
         assert!(out[6..].iter().all(|v| *v == 0.0));
+    }
+
+    /// The state of an object at the position codes `x`, `y` (of 62) and `z`
+    /// (of 15), counted from the left wall, the front wall and ear level.
+    fn at_codes(x: f32, y: f32, z: f32) -> ObjectState {
+        let pos = damf_position([x / 62.0, y / 62.0, z / 15.0]);
+        let ElementState::Object(state) = object(pos, 64) else {
+            unreachable!()
+        };
+        state
+    }
+
+    fn gains_of(r: &mut Renderer, state: &ObjectState) -> Vec<f32> {
+        r.gains(0, &ElementState::Object(state.clone())).unwrap()
+    }
+
+    /// A renderer of one object that was asked for the steps of `player`.
+    fn on_steps(layout_name: &str) -> Renderer {
+        let mut r = one_object(layout_name);
+        r.use_player_steps();
+        r
+    }
+
+    /// An object at a wall or at the ceiling reaches nothing beside the
+    /// loudspeakers there, though the last step is not the wall: the
+    /// loudspeakers are on the steps too.
+    #[test]
+    fn an_object_at_a_wall_is_heard_from_there_alone_on_the_player_steps() {
+        let mut r = on_steps("7.1.2");
+        // L R C LFE Lrs Rrs Lss Rss Ltm Rtm
+        for (codes, only) in [
+            ([0.0, 0.0, 0.0], 0),
+            ([62.0, 0.0, 0.0], 1),
+            ([0.0, 62.0, 0.0], 4),
+            ([62.0, 62.0, 0.0], 5),
+            ([0.0, 31.0, 0.0], 6),
+            ([62.0, 31.0, 0.0], 7),
+            ([0.0, 31.0, 15.0], 8),
+            ([62.0, 31.0, 15.0], 9),
+        ] {
+            let g = gains_of(&mut r, &at_codes(codes[0], codes[1], codes[2]));
+            for (c, g) in g.into_iter().enumerate() {
+                assert_eq!(g > 0.9, c == only, "{codes:?} {c}: {g}");
+                assert!(c == only || g == 0.0, "{codes:?} {c}: {g}");
+            }
+        }
+    }
+
+    /// Whatever the measurement does not cover is panned as before, to the
+    /// bit: each condition by itself, in every layout that has the steps.
+    #[test]
+    fn each_condition_of_the_player_steps_alone_leaves_the_old_gains() {
+        for layout in ["7.1.2", "5.1.4", "5.1.2"] {
+            each_condition_alone(layout);
+        }
+    }
+
+    fn each_condition_alone(layout: &str) {
+        use oadec_emdf::oamd::{TRIM_CONFIGS, TrimConfig};
+        let bits = |g: Vec<f32>| g.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        let plain = at_codes(40.0, 13.0, 4.0);
+        let mut r = on_steps(layout);
+        let mut old = one_object(layout);
+        assert_ne!(gains_of(&mut r, &plain), gains_of(&mut old, &plain));
+        type Change = fn(&mut ObjectState);
+        let changes: [(&str, Change); 14] = [
+            ("inactive", |s| s.active = false),
+            ("gain", |s| s.gain = Gain::Db(-1)),
+            ("mute", |s| s.gain = Gain::MinusInfinity),
+            ("width", |s| s.size[0] = 0.1),
+            ("depth", |s| s.size[1] = 0.1),
+            ("height", |s| s.size[2] = 0.1),
+            ("zones", |s| s.zones = 1),
+            ("reserved zones", |s| s.zones = 7),
+            ("elevation", |s| s.elevation = false),
+            ("snap", |s| s.snap = true),
+            ("trim bypass", |s| s.trim_bypass = true),
+            ("screen", |s| s.screen_factor = 0.125),
+            ("below ear level", |s| s.pos[2] = -4.0 / 15.0),
+            ("not a code", |s| s.pos[2] = 0.3),
+        ];
+        for (what, change) in changes {
+            let mut state = plain.clone();
+            change(&mut state);
+            assert_eq!(
+                bits(gains_of(&mut r, &state)),
+                bits(gains_of(&mut old, &state)),
+                "{what}"
+            );
+        }
+        // a step of extended precision on each axis
+        for axis in 0..3 {
+            let mut room = [40.0 / 62.0, 13.0 / 62.0, 4.0 / 15.0];
+            room[axis] += [1.0 / 310.0, 1.0 / 310.0, 1.0 / 75.0][axis];
+            let mut state = plain.clone();
+            state.pos = damf_position(room);
+            assert_eq!(
+                bits(gains_of(&mut r, &state)),
+                bits(gains_of(&mut old, &state)),
+                "extended {axis}"
+            );
+        }
+        // the trims of a programme
+        for trims in [
+            Trims::Off,
+            Trims::PerConfiguration(Box::new([TrimConfig::default(); TRIM_CONFIGS])),
+        ] {
+            r.set_trims(trims.clone(), 0);
+            old.set_trims(trims, 0);
+            assert_eq!(gains_of(&mut r, &plain), gains_of(&mut old, &plain));
+        }
+        old.set_trims(Trims::Automatic, 0);
+        r.set_trims(Trims::Automatic, 0);
+        assert_ne!(gains_of(&mut r, &plain), gains_of(&mut old, &plain));
+    }
+
+    /// Every position code at or above ear level is one without extended
+    /// precision.
+    #[test]
+    fn every_plain_position_code_is_known_as_one() {
+        for x in 0..=62 {
+            for z in 0..=15 {
+                let (x, z) = (f32::from(x as u8), f32::from(z as u8));
+                assert!(is_plain_position(at_codes(x, 62.0 - x, z).pos), "{x} {z}");
+            }
+        }
+    }
+
+    /// 7.1.2, 5.1.4 and 5.1.2 have the steps where the warp mode is warping;
+    /// the other layouts, a ramp of positions and a bed do not know them.
+    #[test]
+    fn the_player_steps_are_of_objects_in_the_measured_layouts_alone() {
+        let elements = [spec(Element::Object), spec(Element::Bed(BedChannel::Ls))];
+        let state = ElementState::Object(at_codes(40.0, 13.0, 4.0));
+        for layout in &crate::layout::LAYOUTS {
+            for mode in [
+                WarpMode::Normal,
+                WarpMode::Warping,
+                WarpMode::LoRo,
+                WarpMode::ProLogicIIx,
+            ] {
+                for ramp in [RampMode::Gain, RampMode::Position] {
+                    let options = RenderOptions {
+                        small: SmallLayout::Downmix(mode),
+                        ramp,
+                        ..RenderOptions::default()
+                    };
+                    let mut old = Renderer::with_options(layout, &elements, options).unwrap();
+                    let mut r = old.clone();
+                    r.use_player_steps();
+                    let same = r.gains(0, &state) == old.gains(0, &state);
+                    let covered = matches!(layout.name, "7.1.2" | "5.1.4" | "5.1.2")
+                        && mode == WarpMode::Warping
+                        && ramp == RampMode::Gain;
+                    assert_eq!(same, !covered, "{} {mode:?} {ramp:?}", layout.name);
+                    let bed = bed(Gain::Db(0), 0);
+                    assert_eq!(r.gains(1, &bed), old.gains(1, &bed), "{}", layout.name);
+                }
+            }
+        }
+    }
+
+    /// An object that comes under the measurement, or leaves it, ramps from
+    /// the gains it has to those of its new state.
+    #[test]
+    fn an_object_ramps_between_the_player_steps_and_the_old_gains() {
+        let from = at_codes(40.0, 13.0, 4.0);
+        let to = at_codes(9.0, 50.0, 11.0);
+        let snapped = |s: &ObjectState| ObjectState {
+            snap: true,
+            ..s.clone()
+        };
+        for (layout, from, to) in ["7.1.2", "5.1.4", "5.1.2"].into_iter().flat_map(|layout| {
+            [
+                (layout, from.clone(), snapped(&to)),
+                (layout, snapped(&from), to.clone()),
+            ]
+        }) {
+            let outs = crate::layout::layout(layout).unwrap().channels();
+            let mut old = one_object(layout);
+            let mut r = on_steps(layout);
+            let first = gains_of(&mut r, &from);
+            let last = gains_of(&mut r, &to);
+            // one end on the steps, the other not
+            assert_eq!(first == gains_of(&mut old, &from), from.snap);
+            assert_eq!(last == gains_of(&mut old, &to), to.snap);
+            r.push(0, 0, &ElementState::Object(from)).unwrap();
+            r.push(0, 32, &ElementState::Object(to)).unwrap();
+            let out = run(&mut r, &[1.0; 128]);
+            assert_eq!(out[..outs], first[..]);
+            assert_eq!(
+                out[32 * outs..33 * outs],
+                first[..],
+                "the ramp begins there"
+            );
+            for c in 0..outs {
+                let half = first[c] + (last[c] - first[c]) * 0.5;
+                assert!((out[64 * outs + c] - half).abs() < 1e-7, "{c}");
+            }
+            assert_eq!(out[96 * outs..97 * outs], last[..]);
+            assert_eq!(out[127 * outs..], last[..]);
+        }
+    }
+
+    /// Trims that come to a held object take it off the steps, and the
+    /// automatic trim brings it back.
+    #[test]
+    fn a_change_of_trims_moves_a_held_object_off_the_player_steps() {
+        let state = at_codes(40.0, 13.0, 4.0);
+        let mut r = on_steps("5.1.4");
+        let stepped = gains_of(&mut r, &state);
+        let mut old = one_object("5.1.4");
+        old.set_trims(Trims::Off, 0);
+        let old = gains_of(&mut old, &state);
+        r.push(0, 0, &ElementState::Object(state)).unwrap();
+        assert_eq!(run(&mut r, &[1.0; 32])[31 * 10..], stepped[..]);
+        r.set_trims(Trims::Off, 32);
+        assert_eq!(run(&mut r, &[1.0; 128])[127 * 10..], old[..]);
+        r.set_trims(Trims::Automatic, 160);
+        assert_eq!(run(&mut r, &[1.0; 128])[127 * 10..], stepped[..]);
+    }
+
+    /// The gains of twelve places in the three layouts whose objects are
+    /// trimmed: worked out apart from this code, by the rule docs/render.md
+    /// gives, whose render agreed with the reference renderer's.
+    #[test]
+    fn the_trimmed_layouts_have_the_gains_of_the_measured_rule() {
+        // from the left wall, the front wall and ear level
+        let places: [[f64; 3]; 12] = [
+            [1.0, 0.0, 0.0],
+            [0.33870968222618103, 0.0, 0.13333334028720856],
+            [0.33870968222618103, 0.0, 0.20000000298023224],
+            [
+                0.9516128897666931,
+                0.016129016876220703,
+                0.20000000298023224,
+            ],
+            [0.33870968222618103, 0.20967739820480347, 0.2666666805744171],
+            [0.33870968222618103, 0.3709677457809448, 0.46666666865348816],
+            [1.0, 0.4838709533214569, 0.0],
+            [0.33870968222618103, 0.5, 0.20000000298023224],
+            [0.33870968222618103, 0.5161290168762207, 0.6000000238418579],
+            [0.33870968222618103, 0.8870967626571655, 0.3333333432674408],
+            [0.33870968222618103, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+        ];
+        #[rustfmt::skip]
+        let tables: [(&str, &[&[f64]]); 3] = [
+            (
+                "7.1.2",
+                &[
+                    &[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    &[0.474684047650, 0.0, 0.855247966127, 0.0, 0.0, 0.0, 0.0, 0.0, 0.198956091858, 0.060352670649],
+                    &[0.461533257375, 0.0, 0.831553918071, 0.0, 0.0, 0.0, 0.0, 0.0, 0.295727891529, 0.089708075145],
+                    &[0.0, 0.936722097457, 0.143459034982, 0.0, 0.0, 0.0, 0.003651470759, 0.047964339093, 0.0, 0.308324684122],
+                    &[0.337816638659, 0.0, 0.608651153472, 0.0, 0.0, 0.0, 0.464371547507, 0.273374682701, 0.375057312863, 0.113772392020],
+                    &[0.131068289502, 0.0, 0.236148420355, 0.0, 0.0, 0.0, 0.542382965461, 0.319299862107, 0.590140435140, 0.179017143862],
+                    &[0.0, 0.047309138355, 0.0, 0.0, 0.0, 0.0, 0.0, 0.932001980455, 0.0, 0.0],
+                    &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.763063245227, 0.449213940140, 0.275336328737, 0.083522362199],
+                    &[0.0, 0.0, 0.0, 0.0, 0.023569007816, 0.013875031896, 0.464287021562, 0.273324922432, 0.710545233878, 0.215541540250],
+                    &[0.0, 0.0, 0.0, 0.0, 0.642322457500, 0.378134058716, 0.237863006796, 0.140029518084, 0.439150199920, 0.133214756751],
+                    &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.878278975187, 0.266423014405],
+                    &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.917799096132],
+                ],
+            ),
+            (
+                "5.1.4",
+                &[
+                    &[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    &[0.474684047650, 0.0, 0.855247966127, 0.0, 0.0, 0.0, 0.198956091858, 0.060352670649, 0.0, 0.0],
+                    &[0.461532655280, 0.0, 0.831552833266, 0.0, 0.0, 0.0, 0.295727505736, 0.089707958117, 0.0, 0.0],
+                    &[0.0, 0.934567861247, 0.143129113601, 0.0, 0.003643184623, 0.047855495555, 0.0, 0.307615635450, 0.0, 0.0],
+                    &[0.325487785641, 0.0, 0.586438006599, 0.0, 0.447442568439, 0.263408623613, 0.361374959554, 0.109621895520, 0.0, 0.0],
+                    &[0.120732535660, 0.0, 0.217526281070, 0.0, 0.499660890789, 0.294149454700, 0.502265568132, 0.152360594383, 0.208045210233, 0.063109824565],
+                    &[0.0, 0.044094131623, 0.0, 0.0, 0.0, 0.869462187251, 0.0, 0.0, 0.0, 0.0],
+                    &[0.0, 0.0, 0.0, 0.0, 0.710198677277, 0.418092665448, 0.181204026324, 0.054967640442, 0.181204026324, 0.054967640442],
+                    &[0.0, 0.0, 0.0, 0.0, 0.426465556909, 0.251059495202, 0.437715753013, 0.132779622039, 0.482989986702, 0.146513410682],
+                    &[0.0, 0.0, 0.0, 0.0, 0.628344231286, 0.369905102449, 0.0, 0.0, 0.402857673350, 0.122205539176],
+                    &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.805698362131, 0.244405926140, 0.0, 0.0],
+                    &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.841952556545, 0.0, 0.0],
+                ],
+            ),
+            (
+                "5.1.2",
+                &[
+                    &[0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    &[0.474684047650, 0.0, 0.855247966127, 0.0, 0.0, 0.0, 0.198956091858, 0.060352670649],
+                    &[0.461532053186, 0.0, 0.831551748461, 0.0, 0.0, 0.0, 0.295727119944, 0.089707841088],
+                    &[0.0, 0.932418242860, 0.142799899440, 0.0, 0.003634804861, 0.047745422165, 0.0, 0.306908082523],
+                    &[0.313584513910, 0.0, 0.564991638244, 0.0, 0.431079341581, 0.253775621819, 0.348159273651, 0.105612961029],
+                    &[0.111186280308, 0.0, 0.200326597377, 0.0, 0.460152978304, 0.270891218709, 0.500662357983, 0.151874265901],
+                    &[0.0, 0.041124783840, 0.0, 0.0, 0.0, 0.810911638162, 0.0, 0.0],
+                    &[0.0, 0.0, 0.0, 0.0, 0.660821484147, 0.389024401948, 0.238444404882, 0.072331319446],
+                    &[0.0, 0.0, 0.0, 0.0, 0.391092102581, 0.230235207183, 0.597757963702, 0.181327895889],
+                    &[0.0, 0.0, 0.0, 0.0, 0.576225823110, 0.339223090654, 0.369442389798, 0.112069123729],
+                    &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.738871661779, 0.224134268212],
+                    &[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.772118839795],
+                ],
+            ),
+        ];
+        for (layout, rows) in tables {
+            let mut r = on_steps(layout);
+            for (place, row) in places.iter().zip(rows) {
+                let [x, y, z] = *place;
+                let pos = [2.0 * x - 1.0, 1.0 - 2.0 * y, z].map(|v| v as f32);
+                r.gains(0, &object(pos, 0)).unwrap();
+                for (c, (got, want)) in r.unfolded.iter().zip(*row).enumerate() {
+                    assert!((got - want).abs() < 1e-11, "{layout} {place:?} {c}: {got}");
+                }
+            }
+        }
+    }
+
+    /// The numbers of the cubic follow from its four conditions.
+    #[test]
+    fn the_cubic_of_the_trim_is_the_one_its_conditions_give() {
+        let a = 12.0 - 8.0 * 2f64.sqrt();
+        let [a, b, c] = [a, 3.0 - 4.0 * a, 3.0 * a - 2.0].map(|v| (v * 16_384.0).round());
+        assert_eq!([a, b, c], [11_244.0, 4175.0, 965.0]);
+        assert_eq!(player_trim_factor(0.0), 1.0);
+        for db in [-0.75f64, -1.5, -2.25] {
+            let w = 1.0 + db / (20.0 * 2f64.log10());
+            let want = (1.0 + (a * w + b * w * w + c * w * w * w) / 16_384.0) / 2.0;
+            assert!((player_trim_factor(db) - want).abs() < 1e-15, "{db}");
+        }
+    }
+
+    /// At the ceiling of the front wall the trim is short of its whole by the
+    /// step the ceiling is at to it, while the panner has the object at the
+    /// ceiling: nothing of it at ear level.
+    #[test]
+    fn the_ceiling_is_the_last_step_to_the_trim_alone() {
+        let state = at_codes(0.0, 0.0, 15.0);
+        for (layout, max_db, top) in [("7.1.2", -0.75, 8), ("5.1.4", -1.5, 6), ("5.1.2", -2.25, 6)]
+        {
+            let mut r = on_steps(layout);
+            gains_of(&mut r, &state);
+            let want = player_trim_factor(max_db * (1.0 - 1.0 / (0.8 * 32_768.0)));
+            for (c, g) in r.unfolded.iter().enumerate() {
+                let want = if c == top { want } else { 0.0 };
+                assert!((g - want).abs() < 1e-15, "{layout} {c}: {g}");
+            }
+            assert!(r.unfolded[top] > player_trim_factor(max_db) + 1e-6);
+        }
+    }
+
+    /// The side pair of 5.1.2 and 5.1.4 is reached half a step before the
+    /// middle of the room, at ear level alone; that of 7.1.2 at the middle.
+    #[test]
+    fn the_side_pair_of_5_1_is_half_a_step_before_the_middle() {
+        use std::f64::consts::FRAC_PI_2;
+        // 10/62 of the way back, 5285 steps
+        let y = 5285.0 / 32_768.0;
+        for (layout, side) in [
+            ("7.1.2", 0.5),
+            ("5.1.4", 32_767.0 / 65_536.0),
+            ("5.1.2", 32_767.0 / 65_536.0),
+        ] {
+            let mut r = on_steps(layout);
+            gains_of(&mut r, &at_codes(0.0, 10.0, 0.0));
+            // both share one trim
+            let got = r.unfolded[if layout == "7.1.2" { 6 } else { 4 }] / r.unfolded[0];
+            let want = (y / side * FRAC_PI_2).tan();
+            assert!((got - want).abs() < 1e-14, "{layout}: {got} {want}");
+        }
+        // the top layer has its own rows: 16/62 is 528 of 16912 steps in
+        let mut r = on_steps("5.1.4");
+        gains_of(&mut r, &at_codes(0.0, 16.0, 15.0));
+        let want = (528.0 / 16_912.0 * FRAC_PI_2).tan();
+        assert!((r.unfolded[8] / r.unfolded[6] - want).abs() < 1e-14);
     }
 
     /// The programme model's ids reach the right element, ISF objects are

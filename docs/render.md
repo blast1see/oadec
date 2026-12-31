@@ -360,6 +360,49 @@ the 12 dB it was still the nearer of the two, by 5 to 12 dB. What is left of
 the error there is about -100 dBFS, and where it comes from is not known.
 `player` stays the default. The limit was not changed after the result.
 
+#### The position steps and the trim of `player`
+
+In a TrueHD render to 7.1.2, 5.1.4 or 5.1.2 at 48 kHz with `player` timing, the
+position of an object and the targets of the loudspeakers go to the nearest
+1/32768 of the room before the panner, half a step up. On each axis, counted
+from the left wall, the front wall and ear level, the right and the back wall
+are at 32767/32768 and the ceiling is at 1. The gains between the steps follow
+the same law as elsewhere.
+
+The automatic trim is worked out at the position on the steps too, with one
+difference: the ceiling counts as 32767/32768 to the trim, while the panner has
+it at 1. An object at the ceiling of the front wall is so 1/(0.8 x 32768) short
+of the whole trim.
+
+The trim *d*, in dB, becomes a factor by a cubic in place of the power of ten.
+With w = 1 + d/(20 log10 2) the factor is 2^w/2, and 2^w between 0 and 1 is
+1 + aw + bw^2 + cw^3. Four conditions give the cubic: it is 1, the square root
+of 2 and 2 at w = 0, 1/2 and 1, and its slope at 1 is twice that at 0, so that
+it goes on into the next octave without a kink. Then a = 12 - 8 sqrt 2,
+b = 3 - 4a and c = 3a - 2; to the nearest 1/16384 they are 11244, 4175 and 965.
+The factor is at most 0.006 dB from the power of ten for these trims.
+
+In 5.1.4 and 5.1.2 an object at ear level reaches the side pair where twice its
+way from the front is 32767/32768, half a step before the middle of the room.
+The top layer and 7.1.2 have no such difference.
+
+The steps are used only where they were measured: an active object at 0 dB
+with no size, zone limit, snap, trim bypass or screen reference, elevation
+allowed, at or above ear level, at a position without extended precision, while
+the programme leaves the trims automatic and the warp mode is `warping`, as it
+is for a stream that names none. Any other object, every bed channel, E-AC-3
+JOC, `stream`, `binaural`, the other layouts and the other sample rates are
+rendered from the exact positions. An object that changes from one to the other
+ramps from the gains it has.
+
+The reference renderer's output agrees with this: over 308 positions of a point
+object at rest the largest error of this program on a loudspeaker is -163.3 dBFS
+in 7.1.2, -161.8 dBFS in 5.1.4 and -160.3 dBFS in 5.1.2, where it was -87.0 to
+-88.8 dBFS. The positions, the rule and the limits were sealed before that
+render was opened, and the rule passed; a first exam with the trim's ceiling at
+1 had not. Moving objects were not measured in these layouts: a ramp goes to the
+new gains with the timing described above.
+
 ### Warp mode
 
 The warp mode of 5.1, 2.0, 5.1.2 and 5.1.4 is the stream's: that of its first Object Audio
