@@ -916,10 +916,13 @@ fn r21_p1_silence_left_out_is_told_in_its_place() {
     let header = oadec_eac3::FrameHeader::parse(&first).unwrap();
     let first = &first[..header.frame_bytes];
     let short = [&first[..2], &[first[2] & !7, 3], &first[4..6], &[0, 0]].concat();
-    let bytes = [first, &short.repeat(306), first, &other].concat();
+    // behind silence the reader waits for the first object
+    let bytes = [&short[..], first, &short.repeat(306), first, &other].concat();
     let options = ObjectStreamOptions::default();
-    let end = decode_object_reader(&bytes[..], &options, &mut Capture::default());
+    let mut out = Capture::default();
+    let end = decode_object_reader(&bytes[..], &options, &mut out);
     assert!(matches!(end, Err(ObjectError::NoObjects)), "{end:?}");
+    assert!(out.errors > (306 - kept) * 1536, "{}", out.errors);
 }
 
 /// A frame carries one JOC payload (TS 103 420, table 55). Where it carries
