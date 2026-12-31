@@ -3328,6 +3328,113 @@ fn r21_p10_the_first_problem_is_no_change_of_channels_that_are_heard() {
     set.says(&format!("{FIRST}group 18: the programme changed from"));
 }
 
+/// What `set` says went wrong first.
+fn first_problem(set: &Set) -> Option<&str> {
+    let mut lines = set.said.lines();
+    lines.find_map(|line| line.strip_prefix("first problem: "))
+}
+
+/// A channel that is not heard is named as the first problem though the
+/// decoder counts no change there: the output is of others than the programme
+/// began with, or its channels have changed among those that are.
+#[test]
+fn r21_p10_channels_that_are_cut_are_a_first_problem() {
+    let layout = layout_named("7.1.4").unwrap();
+    let wide = ObjectOptions {
+        render: Some(RenderTo::speakers(layout, PcmForm::of(Container::Pcm))),
+        ..options()
+    };
+    let (tones, scene) = (carrier::fixture(TONES), carrier::fixture(SCENE));
+    let objects = stream(&[Back; 4]);
+    let names = |all: &str| format!("{:?}", all.split(' ').collect::<Vec<_>>());
+    let five = names("L C R Ls Rs LFE");
+    let seven = names("L C R Ls Rs LFE Lrs Rrs");
+    let of_seven =
+        format!("group 0: not all of the channels {seven} are heard in an output made of {five}");
+    for (what, bytes, told, first) in [
+        // the objects are heard whole, or the output ends before a change
+        (
+            "five",
+            [&tones[..], &scene[..5 * BYTES]].concat(),
+            40,
+            &of_seven,
+        ),
+        // and the substream that leaves with the channels is no fault
+        (
+            "six",
+            [&tones[..], &scene[..6 * BYTES]].concat(),
+            40,
+            &of_seven,
+        ),
+        (
+            "alone",
+            [&objects[..], &plain("2.0", 2), &plain("5.1", 2)].concat(),
+            1,
+            &format!("group 6: the channels changed to {five}"),
+        ),
+    ] {
+        for (tag, options) in [("5.1", None), ("7.1.4", Some(&wide))] {
+            let tag = format!("cut-{what}-{tag}");
+            let set = options.map_or_else(
+                || render(&tag, &bytes),
+                |options| written(&tag, &bytes, options),
+            );
+            assert_eq!(others_told(&set), told, "{tag}: {}", set.said);
+            assert_eq!(first_problem(&set), Some(&first[..]), "{tag}: {}", set.said);
+        }
+    }
+}
+
+/// A substream that leaves with its part is no fault, and neither named as the
+/// first problem nor in the way of one; one that is lost inside a part is named
+/// as the decoder says it, behind one that left as well.
+#[test]
+fn r21_p10_a_substream_that_leaves_is_no_first_problem() {
+    let held = |group: u64| {
+        format!(
+            "group {group}, dependent substream 0: still held back with 6 groups waiting, so the \
+             substream was flushed and reset"
+        )
+    };
+    let (high, five) = (carrier::fixture(DEPENDENT), plain("5.1", 10));
+    let few = &high[..4 * 4608];
+    let junk = [few, &five, &[0; 7]].concat();
+    let set = render("leaves", &junk);
+    set.says("7 bytes skipped");
+    assert_eq!(first_problem(&set), None, "{}", set.said);
+    let set = render("leaves-behind", &[&plain("5.1", 2)[..], &junk].concat());
+    set.says("7 bytes skipped");
+    assert_eq!(first_problem(&set), None, "{}", set.said);
+    let parts = [few, &five, few, &[0; 7]].concat();
+    let (parts, _) = sets("leaves-split", &parts, &split());
+    assert_eq!(first_problem(&parts[0]), None, "{}", parts[0].said);
+    let (head, tail) = high.split_at(7 * 4608);
+    let twice = [few, &five, head, &tail[2304..4608], tail].concat();
+    let set = render("leaves-twice", &twice);
+    set.says("1 substream frames repeated within one group");
+    let first = first_problem(&set).unwrap_or_default();
+    assert!(
+        first.starts_with("group 20, dependent substream 0: a second"),
+        "{}",
+        set.said
+    );
+    let hurt = three_substreams(true, 5..20);
+    for (what, ahead, group) in [
+        ("alone", Vec::new(), 4),
+        ("behind-channels", five.clone(), 14),
+        ("behind-another", [few, &five].concat(), 18),
+    ] {
+        let set = render(&format!("lost-{what}"), &[&ahead[..], &hurt].concat());
+        set.says("1 substreams flushed after they stopped supplying frames");
+        assert_eq!(
+            first_problem(&set),
+            Some(&held(group)[..]),
+            "{what}: {}",
+            set.said
+        );
+    }
+}
+
 /// What a tap is told of every slot of the stream: its frame, whether that has
 /// a payload, how loud its downmix and its objects are, and the matrix of the
 /// first object that has one.
@@ -3354,9 +3461,17 @@ impl JocTap for Slots {
 }
 
 fn tapped(source: &Source, leading_channels: bool) -> anyhow::Result<(JocPcm, Slots)> {
+    tapped_as(source, leading_channels, JocCompat::Standard)
+}
+
+fn tapped_as(
+    source: &Source,
+    leading_channels: bool,
+    compat: JocCompat,
+) -> anyhow::Result<(JocPcm, Slots)> {
     let measure = TapOptions {
         leading_channels,
-        ..TapOptions::default()
+        ..TapOptions::compat(compat)
     };
     let mut slots = Slots::default();
     let pcm = joc_pcm_tapped(source, &options(), measure, &mut slots)?;
@@ -3462,4 +3577,71 @@ fn r21_p10_leading_channels_change_no_other_tap() {
     let none = dump("none", &[Flat; 4], true).unwrap_err().to_string();
     assert_eq!(none, "the first frame carries no JOC payload");
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Payloads that begin no objects leave the channels ahead as they were: a tap
+/// takes them, and the first objects behind them, as one of channels alone up
+/// to there, and so does a render.
+#[test]
+fn r21_p10_a_tap_goes_on_with_channels_behind_payloads_that_begin_no_objects() {
+    let seven = carrier::groups(&carrier::fixture(TONES)).unwrap().len();
+    let seven = &carrier::fixture(TONES)[..3 * carrier::fixture(TONES).len() / seven];
+    let ahead =
+        |parts: &[(Part, usize)]| [&stream(&runs(parts))[..], seven, &stream(&[Back; 6])].concat();
+    // and one whose count goes on elsewhere: behind frames that are gone
+    let matrices = |gone| {
+        let parts = [
+            (Flat, 3),
+            (Placeless, 2),
+            (Flat, 3),
+            (Gone, gone),
+            (Back, 6),
+        ];
+        stream(&runs(&parts))
+    };
+    let clean = |gone| stream(&runs(&[(Flat, 8), (Gone, gone), (Back, 6)]));
+    for (what, bytes, clean, begin) in [
+        ("matrices", matrices(0), clean(0), 8),
+        ("count", matrices(6), clean(6), 8),
+        (
+            "seven",
+            ahead(&[(Flat, 3), (WrongSize, 1)]),
+            ahead(&[(Flat, 4)]),
+            7,
+        ),
+    ] {
+        for compat in [JocCompat::Standard, JocCompat::Dolby] {
+            let tap = |bytes: &[u8]| {
+                let source = Source::memory("tap-ends", bytes.to_vec());
+                tapped_as(&source, true, compat).unwrap()
+            };
+            let ((pcm, slots), (whole, own)) = (tap(&bytes), tap(&clean));
+            assert_eq!(
+                (whole.splices, whole.seq_gaps),
+                (0, 0),
+                "{what}, {compat:?}"
+            );
+            assert_eq!((pcm.splices, pcm.seq_gaps), (0, 0), "{what}, {compat:?}");
+            assert!(pcm.core == whole.core, "{what}, {compat:?}");
+            let at = begin * 24;
+            assert_eq!(slots.0.len(), own.0.len());
+            for (a, b) in slots.0[at..].iter().zip(&own.0[at..]).skip(8) {
+                assert!(a.4 == b.4, "{what}, {compat:?}, {}", a.0);
+            }
+            // past what the filter banks hold
+            let from = (begin + 1) * FRAME;
+            for (a, b) in pcm.objects.iter().zip(&whole.objects) {
+                let far = a[from..].iter().zip(&b[from..]).map(|(a, b)| (a - b).abs());
+                assert!(far.fold(0.0, f64::max) < 1e-9, "{what}, {compat:?}");
+            }
+        }
+        if what == "seven" {
+            // a render takes the metadata of that payload for the programme
+            // (docs/streaming.md), and a tap reads none
+            continue;
+        }
+        let tag = format!("tap-ends-{what}");
+        let (a, b) = (render(&tag, &bytes).rows, render(&tag, &clean).rows);
+        assert!(apart(&a, &b, (begin + 1) * FRAME..a.len()) < 1e-6, "{what}");
+    }
 }

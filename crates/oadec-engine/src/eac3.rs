@@ -3211,9 +3211,9 @@ fn add_stats(all: &mut oadec_eac3::ProgramStats, more: &oadec_eac3::ProgramStats
     if all.first_error.is_none() {
         all.first_error.clone_from(&more.first_error);
     }
-    if all.first_error_beside_layout.is_none() {
-        all.first_error_beside_layout
-            .clone_from(&more.first_error_beside_layout);
+    if all.first_error_beside_changes.is_none() {
+        all.first_error_beside_changes
+            .clone_from(&more.first_error_beside_changes);
     }
 }
 
@@ -11114,7 +11114,7 @@ mod r11_profile {
     fn r21_p10_the_first_problems_of_two_parts_are_the_earlier() {
         let part = |change: Option<&str>, other: Option<&str>| oadec_eac3::ProgramStats {
             first_error: change.or(other).map(str::to_string),
-            first_error_beside_layout: other.map(str::to_string),
+            first_error_beside_changes: other.map(str::to_string),
             ..Default::default()
         };
         let mut all = part(Some("a change"), None);
@@ -11122,6 +11122,6 @@ mod r11_profile {
             add_stats(&mut all, &more);
         }
         assert_eq!(all.first_error.as_deref(), Some("a change"));
-        assert_eq!(all.first_error_beside_layout.as_deref(), Some("one"));
+        assert_eq!(all.first_error_beside_changes.as_deref(), Some("one"));
     }
 }

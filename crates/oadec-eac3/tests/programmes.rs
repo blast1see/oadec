@@ -319,19 +319,19 @@ fn digest(groups: &[ProgramFrame]) -> u64 {
 }
 
 /// The stats' `Debug` text as it read before `layout_follows`,
-/// `undecoded_crc_failures`, `silence_left_out` and `first_error_beside_layout`
+/// `undecoded_crc_failures`, `silence_left_out` and `first_error_beside_changes`
 /// existed: the pinned digests were recorded then. Each count is taken out only
 /// when it counted nothing, as it must have for every pinned decode, so a pass
 /// that counted there would not match; the text is the first problem itself
-/// where no group is of other channels.
+/// where no group is of other channels and no substream stalled.
 fn pinned_stats_text(stats: &ProgramStats) -> String {
-    let beside = &stats.first_error_beside_layout;
-    if stats.layout_changes == 0 {
+    let beside = &stats.first_error_beside_changes;
+    if stats.layout_changes == 0 && stats.stalled_substreams == 0 {
         assert_eq!(beside, &stats.first_error);
     }
     format!("{stats:?}")
         .replacen(
-            &format!(", first_error_beside_layout: {beside:?} }}"),
+            &format!(", first_error_beside_changes: {beside:?} }}"),
             " }",
             1,
         )
