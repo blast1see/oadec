@@ -50,10 +50,10 @@ const PLAYER_STEPS: f64 = 32_768.0;
 pub(crate) const LAST_STEP: f64 = 1.0 - 1.0 / PLAYER_STEPS;
 
 /// `position` on the steps the `player` render was measured to pan with
-/// (docs/render.md, "The position steps of `player`"): each room axis, 0 to 1
-/// from the left wall, the front wall and ear level, to the nearest 1/32768,
-/// half a step up. The right and the back wall are the last step before 1,
-/// the ceiling is 1.
+/// (docs/render.md, "The position steps and the trim of `player`"): each room
+/// axis, 0 to 1 from the left wall, the front wall and ear level, to the
+/// nearest 1/32768, half a step up. The right and the back wall are the last
+/// step before 1, the ceiling is 1.
 pub(crate) fn on_player_steps([x, y, z]: [f64; 3]) -> [f64; 3] {
     let step = |v: f64, last: f64| ((v * PLAYER_STEPS + 0.5).floor() / PLAYER_STEPS).min(last);
     [

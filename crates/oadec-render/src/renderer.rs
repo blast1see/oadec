@@ -182,8 +182,11 @@ fn db(v: f64) -> f64 {
 
 /// A trim of `v` dB, 0 to about -6, as the factor the `player` render was
 /// measured to apply: 2^w / 2, where w = 1 + v / (20 log10 2), with 2^w as a
-/// cubic. The cubic 1 + a w + b w^2 + c w^3 is the one that is right at w = 0,
-/// 1/2 and 1 and meets that of the next octave without a kink:
+/// cubic. The three numbers of the cubic 1 + a w + b w^2 + c w^3 came from the
+/// measurement: a cubic fitted to the reference renderer's trim factors has
+/// them to within 0.05 of 1/2^14. Four conditions, found afterwards, give the
+/// same numbers. The cubic is right at w = 0, 1/2 and 1 and meets that of the
+/// next octave without a kink:
 ///
 /// - a + b + c = 1 (it is 2 at w = 1);
 /// - 4a + 2b + c = 8 (√2 - 1) (it is √2 at w = 1/2);
@@ -352,9 +355,10 @@ struct Slot {
     /// It has begun anew: its next target holds from its own sample on.
     joined: bool,
     /// The state the gains were last worked out for, and those gains
-    /// ([`Renderer::gains`]). Emptied where the trims or `distributed`
-    /// change, which they depend on too; the rest of what they depend on
-    /// (the layout, the fold and its warp, the bed row) is fixed.
+    /// ([`Renderer::gains`]). Emptied where what else they depend on
+    /// changes: the trims, `distributed`, and whether the player's steps are
+    /// asked for and the programme's warp mode has them. The rest (the
+    /// layout, the fold and its warp, the bed row) is fixed.
     known: Option<(ElementState, Vec<f32>)>,
 }
 
@@ -630,6 +634,9 @@ pub struct Renderer {
     /// The panner of the objects [`Self::takes_player_steps`] names, once
     /// [`Self::use_player_steps`] asks for it.
     player_panner: Option<PointPanner>,
+    /// The programme names a warp mode the player's steps were not measured
+    /// in ([`Self::set_player_warp`]).
+    other_warp: bool,
     /// Output index of each loudspeaker of the panner (the non-LFE outputs).
     panned: Vec<usize>,
     scratch: Vec<f64>,
@@ -731,6 +738,7 @@ impl Renderer {
             ids,
             panner: PointPanner::new(positions),
             player_panner: None,
+            other_warp: false,
             panned,
             scratch,
             unfolded: vec![0.0; inner.channels()],
@@ -767,6 +775,32 @@ impl Renderer {
             let is_side = |&k: &usize| matches!(speakers[self.panned[k]].name, "Ls" | "Rs");
             let sides: Vec<usize> = (0..self.panned.len()).filter(is_side).collect();
             self.player_panner = Some(self.panner.with_player_steps(&sides));
+            for slot in &mut self.slots {
+                slot.known = None;
+            }
+        }
+    }
+
+    /// The warp mode the programme names from sample `from` on, for a layout
+    /// that is panned alike in every mode (7.1.2) and so has none in its
+    /// options. The steps of [`Self::use_player_steps`] were measured under
+    /// warping, which is also how a programme that names none is read: under
+    /// another mode every object is rendered from its exact position. An
+    /// object the steps are for moves over the ramp of its state, as after
+    /// [`Self::set_trims`]; the others go on as they are.
+    pub fn set_player_warp(&mut self, mode: WarpMode, from: u64) {
+        let other = mode != WarpMode::Warping;
+        if other == self.other_warp {
+            return;
+        }
+        self.other_warp = other;
+        for index in 0..self.slots.len() {
+            self.slots[index].known = None;
+            self.replace_pending_gains(
+                index,
+                from,
+                |r, state| matches!(state, ElementState::Object(s) if r.has_player_steps(s)),
+            );
         }
     }
 
@@ -777,9 +811,15 @@ impl Renderer {
         player_trim_factor(self.trim.db(&Trims::Automatic, at))
     }
 
-    /// Whether an object in state `s` is panned on the player's steps: the
-    /// one place that says what the measurement covers of an object.
+    /// Whether an object in state `s` is panned on the player's steps now.
     fn takes_player_steps(&self, s: &ObjectState) -> bool {
+        !self.other_warp && self.has_player_steps(s)
+    }
+
+    /// Whether there are steps for an object in state `s`, whatever warp mode
+    /// the programme names: the one place that says what the measurement
+    /// covers of an object.
+    fn has_player_steps(&self, s: &ObjectState) -> bool {
         self.player_panner.is_some()
             && self.trims == Trims::Automatic
             && s.active
@@ -831,11 +871,13 @@ impl Renderer {
     /// object of the programme before, and no ramp from silence either: what
     /// plays up to there is for the caller to cross over from. Events queued
     /// for `from` or later are dropped, so this comes before those of the new
-    /// programme. The trims are automatic again and the beds undistributed, as
-    /// in a new renderer, and what is set of them after this is for the new
-    /// programme alone. Channels of [`Self::add_channels`] play on.
+    /// programme. The trims are automatic again, no warp mode is named and the
+    /// beds are undistributed, as in a new renderer, and what is set of them
+    /// after this is for the new programme alone. Channels of
+    /// [`Self::add_channels`] play on.
     pub fn begin_anew(&mut self, from: u64) {
         self.trims = Trims::default();
+        self.other_warp = false;
         self.bed_distribution = false;
         for &index in self.ids.values() {
             let slot = &mut self.slots[index];
@@ -926,7 +968,7 @@ impl Renderer {
                 if slot.has_target_before(from) {
                     slot.distribution_until = from.saturating_add(64);
                 }
-                self.replace_pending_gains(index, from);
+                self.replace_pending_gains(index, from, |_, _| true);
             }
         }
         BedDistributionLoss {
@@ -963,12 +1005,18 @@ impl Renderer {
             {
                 continue;
             }
-            self.replace_pending_gains(index, from);
+            self.replace_pending_gains(index, from, |_, _| true);
         }
     }
 
-    /// Recompute already queued events and insert a target for a held state.
-    fn replace_pending_gains(&mut self, index: usize, from: u64) {
+    /// Recompute already queued events and insert a target for a held state
+    /// that `moves`.
+    fn replace_pending_gains(
+        &mut self,
+        index: usize,
+        from: u64,
+        moves: impl Fn(&Self, &ElementState) -> bool,
+    ) {
         // the events of a programme that ends are as they were given
         let anew = self.slots[index].anew;
         let from = anew.map_or(from, |anew| from.max(anew));
@@ -993,6 +1041,7 @@ impl Renderer {
                         let state = self.slots[index].state.clone();
                         state.filter(|_| anew.is_none())
                     })
+                    .filter(|state| moves(self, state))
             };
             let distribution_until = self.slots[index].distribution_until;
             for (k, state) in retrimmed {
@@ -1150,17 +1199,16 @@ impl Renderer {
                 }
             }
             (Element::Object, ElementState::Object(s)) => {
-                let k = if s.active {
+                let stepped = self.takes_player_steps(s);
+                let mut p = self.object_position(s.pos);
+                let k = if stepped {
+                    p = on_player_steps(p);
+                    self.player_trim_at(p)
+                } else if s.active {
                     linear(s.gain) * self.trim_at(s.pos)
                 } else {
                     0.0
                 };
-                let mut p = self.object_position(s.pos);
-                let stepped = self.takes_player_steps(s);
-                if stepped {
-                    p = on_player_steps(p);
-                }
-                let k = if stepped { self.player_trim_at(p) } else { k };
                 let panner = self.player_panner.as_mut().filter(|_| stepped);
                 panner
                     .unwrap_or(&mut self.panner)
@@ -2292,6 +2340,159 @@ mod tests {
         }
     }
 
+    /// A renderer asked for the steps while an object rests has them for the
+    /// next state, though it is the one before again.
+    #[test]
+    fn the_player_steps_asked_for_later_are_those_of_the_next_state() {
+        let state = at_codes(40.0, 13.0, 4.0);
+        for layout in ["7.1.2", "5.1.4", "5.1.2"] {
+            let mut r = one_object(layout);
+            let old = gains_of(&mut r, &state);
+            r.use_player_steps();
+            let now = gains_of(&mut r, &state);
+            assert_ne!(now, old, "{layout}");
+            assert_eq!(now, gains_of(&mut on_steps(layout), &state), "{layout}");
+        }
+    }
+
+    /// Halfway through a ramp, an object that comes under the measurement or
+    /// leaves it, trims that take it off the steps, and those of a new
+    /// programme all go on from the gains reached, without a jump.
+    #[test]
+    fn the_player_steps_come_and_go_inside_a_ramp_without_a_jump() {
+        let a = at_codes(10.0, 12.0, 3.0);
+        let b = at_codes(50.0, 40.0, 12.0);
+        let c = at_codes(20.0, 25.0, 7.0);
+        let snapped = |s: &ObjectState| ObjectState {
+            snap: true,
+            ..s.clone()
+        };
+        let state = |s: &ObjectState| ElementState::Object(s.clone());
+        for layout in ["7.1.2", "5.1.4", "5.1.2"] {
+            let outs = crate::layout::layout(layout).unwrap().channels();
+            // half of the ramp from `from` to `to`
+            let half = |from: &[f32], to: &[f32]| -> Vec<f32> {
+                from.iter()
+                    .zip(to)
+                    .map(|(f, t)| f + (t - f) * 0.5)
+                    .collect()
+            };
+            let near = |got: &[f32], want: &[f32], what: &str| {
+                for (g, w) in got.iter().zip(want) {
+                    assert!((g - w).abs() < 1e-6, "{layout} {what}: {got:?} {want:?}");
+                }
+            };
+            for (what, from, to, last) in [
+                ("leaves", a.clone(), b.clone(), snapped(&c)),
+                ("comes", snapped(&a), snapped(&b), c.clone()),
+            ] {
+                let mut r = on_steps(layout);
+                let [first, second, end] = [&from, &to, &last].map(|s| gains_of(&mut r, s));
+                r.push(0, 0, &state(&from)).unwrap();
+                r.push(0, 16, &state(&to)).unwrap();
+                r.push(0, 48, &state(&last)).unwrap();
+                let out = run(&mut r, &[1.0; 128]);
+                let at = |i: usize| &out[i * outs..(i + 1) * outs];
+                let middle = half(&first, &second);
+                near(at(48), &middle, what);
+                near(at(80), &half(&middle, &end), what);
+                assert_eq!(*at(112), end[..], "{layout} {what}");
+            }
+
+            let mut r = on_steps(layout);
+            let [first, second] = [&a, &b].map(|s| gains_of(&mut r, s));
+            r.push(0, 0, &state(&a)).unwrap();
+            r.push(0, 16, &state(&b)).unwrap();
+            run(&mut r, &[1.0; 48]);
+            r.set_trims(Trims::Off, 48);
+            let out = run(&mut r, &[1.0; 80]);
+            near(&out[..outs], &half(&first, &second), "trims");
+            let mut old = one_object(layout);
+            old.set_trims(Trims::Off, 0);
+            assert_eq!(out[64 * outs..65 * outs], gains_of(&mut old, &b)[..]);
+
+            // the trims are automatic again for the next programme
+            let next = Event {
+                id: 10,
+                sample_pos: 160,
+                state: state(&c),
+                previous: None,
+            };
+            r.push(0, 128, &state(&a)).unwrap();
+            run(&mut r, &[1.0; 32]);
+            r.begin_anew(160);
+            r.push_event(&next).unwrap();
+            let out = run(&mut r, &[1.0; 2]);
+            assert_eq!(out[..outs], gains_of(&mut on_steps(layout), &c)[..]);
+        }
+    }
+
+    /// Where the programme names a warp mode other than warping, its objects
+    /// are off the steps, in 7.1.2 as elsewhere: a held one goes over the ramp
+    /// of its state, and back when the mode is warping again.
+    #[test]
+    fn a_warp_mode_of_the_programme_moves_a_held_object_off_the_player_steps() {
+        let state = at_codes(40.0, 13.0, 4.0);
+        let outs = 10;
+        for mode in [WarpMode::Normal, WarpMode::ProLogicIIx, WarpMode::LoRo] {
+            let mut r = on_steps("7.1.2");
+            let stepped = gains_of(&mut r, &state);
+            let old = gains_of(&mut one_object("7.1.2"), &state);
+            r.set_player_warp(WarpMode::Warping, 0);
+            r.push(0, 0, &ElementState::Object(state.clone())).unwrap();
+            r.set_player_warp(WarpMode::Warping, 16);
+            assert_eq!(run(&mut r, &[1.0; 32])[31 * outs..], stepped[..]);
+            for (at, to, from, end) in [
+                (32, mode, &stepped, &old),
+                (160, WarpMode::Warping, &old, &stepped),
+            ] {
+                r.set_player_warp(to, at);
+                let out = run(&mut r, &[1.0; 128]);
+                assert_eq!(out[..outs], from[..], "{mode:?}");
+                for c in 0..outs {
+                    let half = from[c] + (end[c] - from[c]) * 0.5;
+                    assert!((out[32 * outs + c] - half).abs() < 1e-7, "{mode:?} {c}");
+                }
+                assert_eq!(out[64 * outs..65 * outs], end[..], "{mode:?}");
+                assert_eq!(out[127 * outs..], end[..], "{mode:?}");
+            }
+            // a queued state is worked out again, and the next programme
+            // names no mode
+            r.push(0, 300, &ElementState::Object(state.clone()))
+                .unwrap();
+            r.set_player_warp(mode, 290);
+            assert_eq!(run(&mut r, &[1.0; 112])[111 * outs..], old[..]);
+            r.begin_anew(400);
+            assert_eq!(gains_of(&mut r, &state), stepped, "{mode:?}");
+        }
+    }
+
+    /// An object that is on the steps in no warp mode does not notice a change
+    /// of it: its ramp runs on.
+    #[test]
+    fn a_warp_mode_of_the_programme_leaves_the_ramps_of_other_objects() {
+        let sized = |s: ObjectState| {
+            ElementState::Object(ObjectState {
+                size: [0.5; 3],
+                ..s
+            })
+        };
+        let play = |mut r: Renderer, mode: Option<WarpMode>| {
+            r.push(0, 0, &sized(at_codes(10.0, 12.0, 3.0))).unwrap();
+            r.push(0, 16, &sized(at_codes(50.0, 40.0, 12.0))).unwrap();
+            let mut out = run(&mut r, &[1.0; 40]);
+            if let Some(mode) = mode {
+                r.set_player_warp(mode, 40);
+            }
+            out.extend(run(&mut r, &[1.0; 88]));
+            out
+        };
+        assert_eq!(
+            play(on_steps("7.1.2"), Some(WarpMode::Normal)),
+            play(one_object("7.1.2"), None)
+        );
+    }
+
     /// Trims that come to a held object take it off the steps, and the
     /// automatic trim brings it back.
     #[test]
@@ -2401,17 +2602,27 @@ mod tests {
         }
     }
 
-    /// The numbers of the cubic follow from its four conditions.
+    /// The cubic meets its four conditions as near as its numbers, each to the
+    /// nearest 1/2^14, let it: it is 1, the square root of 2 and 2 at w = 0,
+    /// 1/2 and 1, and its slope at 1 is twice that at 0. The numbers are those
+    /// the conditions give.
     #[test]
     fn the_cubic_of_the_trim_is_the_one_its_conditions_give() {
+        let step = 1.0 / 16_384.0;
+        let cubic = |w: f64| 2.0 * player_trim_factor(20.0 * 2f64.log10() * (w - 1.0));
+        let slope = |w: f64| (cubic(w + 1e-4) - cubic(w - 1e-4)) / 2e-4;
+        assert!((cubic(0.0) - 1.0).abs() < 1e-14);
+        assert!((cubic(0.5) - 2f64.sqrt()).abs() < 0.11 * step);
+        assert!((cubic(1.0) - 2.0).abs() < 1e-14);
+        assert!((slope(1.0) - 2.0 * slope(0.0)).abs() < 1.01 * step);
+        // the numbers, from the conditions and in the function
         let a = 12.0 - 8.0 * 2f64.sqrt();
         let [a, b, c] = [a, 3.0 - 4.0 * a, 3.0 * a - 2.0].map(|v| (v * 16_384.0).round());
         assert_eq!([a, b, c], [11_244.0, 4175.0, 965.0]);
-        assert_eq!(player_trim_factor(0.0), 1.0);
-        for db in [-0.75f64, -1.5, -2.25] {
-            let w = 1.0 + db / (20.0 * 2f64.log10());
-            let want = (1.0 + (a * w + b * w * w + c * w * w * w) / 16_384.0) / 2.0;
-            assert!((player_trim_factor(db) - want).abs() < 1e-15, "{db}");
+        assert!((slope(0.0) - 11_244.0 * step).abs() < 1e-8);
+        for w in [0.25, 0.75] {
+            let want = 1.0 + (11_244.0 * w + 4175.0 * w * w + 965.0 * w * w * w) * step;
+            assert!((cubic(w) - want).abs() < 1e-14, "{w}");
         }
     }
 
@@ -2421,16 +2632,20 @@ mod tests {
     #[test]
     fn the_ceiling_is_the_last_step_to_the_trim_alone() {
         let state = at_codes(0.0, 0.0, 15.0);
-        for (layout, max_db, top) in [("7.1.2", -0.75, 8), ("5.1.4", -1.5, 6), ("5.1.2", -2.25, 6)]
-        {
+        // the factors of -0.75, -1.5 and -2.25 dB, first a step short of the
+        // whole and then whole, worked out apart from this code
+        for (layout, top, want, whole) in [
+            ("7.1.2", 8, 0.917_799_096_131_572_7, 0.917_796_083_676_990_4),
+            ("5.1.4", 6, 0.841_952_556_545_352_7, 0.841_947_003_433_187_6),
+            ("5.1.2", 6, 0.772_118_839_795_241_8, 0.772_111_178_733_194_6),
+        ] {
             let mut r = on_steps(layout);
             gains_of(&mut r, &state);
-            let want = player_trim_factor(max_db * (1.0 - 1.0 / (0.8 * 32_768.0)));
             for (c, g) in r.unfolded.iter().enumerate() {
                 let want = if c == top { want } else { 0.0 };
                 assert!((g - want).abs() < 1e-15, "{layout} {c}: {g}");
             }
-            assert!(r.unfolded[top] > player_trim_factor(max_db) + 1e-6);
+            assert!(r.unfolded[top] > whole + 1e-6, "{layout}");
         }
     }
 

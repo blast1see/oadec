@@ -70,8 +70,9 @@ pub struct RenderTo {
 impl RenderTo {
     /// Whether the render follows a warp mode: a downmix to 5.1 or 2.0, and
     /// 5.1.2 and 5.1.4, whose surrounds the mode places or folds. The other
-    /// layouts, the virtual 7.1.4 of a binaural render among them, have no
-    /// use for one.
+    /// layouts, the virtual 7.1.4 of a binaural render among them, pan alike in
+    /// every mode; the position steps of `player` in 7.1.2 follow the mode the
+    /// stream names by themselves (`RenderWriter::apply_payload`).
     #[must_use]
     pub fn follows_warp(&self) -> bool {
         downmixes(self.layout)
@@ -339,8 +340,8 @@ const SCALE: f32 = 1.0 / 8_388_608.0;
 pub(crate) struct RenderWriter {
     renderer: Renderer,
     motion_scale: u64,
-    /// The render has the rate the position steps of `player` were measured
-    /// at, 48 kHz.
+    /// The render is to loudspeakers and has the rate the position steps of
+    /// `player` were measured at, 48 kHz.
     player_steps: bool,
     /// TrueHD payload settings, in effective sample order.
     payloads: VecDeque<(u64, Box<Oamd>)>,
@@ -469,7 +470,7 @@ impl RenderWriter {
         Ok(Self {
             renderer,
             motion_scale: motion_scale(rate),
-            player_steps: rate == 48_000,
+            player_steps: rate == 48_000 && to.binaural.is_none(),
             payloads: VecDeque::new(),
             binaural,
             ears: Vec::new(),
@@ -526,7 +527,9 @@ impl RenderWriter {
     /// first sample, for every object and every bed channel rendered as one,
     /// its events pushed already included; a payload without one keeps the
     /// trims before it. Called once the timeline has taken the payload. What
-    /// the layout leaves out of them is counted, once per change.
+    /// the layout leaves out of them is counted, once per change. The warp
+    /// mode beside the trims says from there on whether objects have the
+    /// position steps of `player`, where the render has no mode of its own.
     fn apply_payload(&mut self, oamd: &Oamd, at: u64) {
         let distribution = self.renderer.set_bed_distribution(
             oamd.program.bed_chan_distribute,
@@ -540,6 +543,11 @@ impl RenderWriter {
         let Some(element) = oamd.trim_element() else {
             return;
         };
+        if self.mode.is_none()
+            && let Some(mode) = WarpMode::from_code(element.warp_mode)
+        {
+            self.renderer.set_player_warp(mode, at);
+        }
         let trims = Trims::from_element(element);
         self.note_trim_bypasses(oamd, element, &trims, at);
         if &trims == self.renderer.trims() {
@@ -1172,16 +1180,23 @@ mod tests {
         };
         let form = PcmForm::of(Container::Pcm);
         let speakers = |name| RenderTo::speakers(layout_named(name).unwrap(), form);
+        let headphones = RenderTo::binaural(synthetic_hrir(48_000), None, form);
         // no ramp and the first sample: the timing itself changes nothing
         let event = object_event(0, damf_position([40.0 / 62.0, 13.0 / 62.0, 4.0 / 15.0]), 0);
         for (name, to, rate, changes) in [
             ("steps", speakers("5.1.4"), 48_000, true),
             ("rate-44", speakers("5.1.4"), 44_100, false),
             ("rate-96", speakers("5.1.4"), 96_000, false),
+            ("steps-7", speakers("7.1.2"), 48_000, true),
+            ("steps-5", speakers("5.1.2"), 48_000, true),
             ("layout", speakers("7.1.4"), 48_000, false),
+            ("binaural", headphones.clone(), 48_000, false),
             (
-                "binaural",
-                RenderTo::binaural(synthetic_hrir(48_000), None, form),
+                "binaural-5",
+                RenderTo {
+                    layout: layout_named("5.1.4").unwrap(),
+                    ..headphones
+                },
                 48_000,
                 false,
             ),
@@ -1203,6 +1218,102 @@ mod tests {
             };
             assert_eq!(render(truehd_first(0)) != render(None), changes, "{name}");
         }
+    }
+
+    /// A payload with nothing but the warp mode `mode` and automatic trims.
+    fn warp_payload(mode: WarpMode) -> Oamd {
+        use oadec_emdf::oamd::Element;
+        let mut oamd = Oamd::parse(&crate::oamd::vectors::trim_surround(6)).unwrap();
+        oamd.elements
+            .retain(|md| matches!(md.element, Element::Trim(_)));
+        let Element::Trim(trim) = &mut oamd.elements[0].element else {
+            unreachable!()
+        };
+        (trim.warp_mode, trim.global_trim_mode) = (mode.code(), 0);
+        oamd
+    }
+
+    /// 7.1.2 pans alike in every warp mode, and the steps of `player` in it
+    /// are of a stream that names warping or none: the mode of each payload
+    /// counts from its first sample on, and a held object moves over its ramp.
+    /// 5.1.4 keeps the mode it was opened with.
+    #[test]
+    fn the_player_steps_follow_the_warp_mode_the_stream_names() {
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let form = PcmForm::of(Container::Pcm);
+        let pos = damf_position([40.0 / 62.0, 13.0 / 62.0, 4.0 / 15.0]);
+        let render = |layout: &str, steps: bool, warp, modes: &[(u64, WarpMode)]| {
+            let path = std::env::temp_dir().join(format!(
+                "oadec-player-warp-{layout}-{}.pcm",
+                std::process::id()
+            ));
+            let to = RenderTo::speakers(layout_named(layout).unwrap(), form);
+            let mut writer = RenderWriter::create(&path, &program, 48_000, &to, warp).unwrap();
+            writer.player_steps &= steps;
+            // repeated, as a stream does: the gains are kept ones
+            for ramp in [0, 64] {
+                writer
+                    .push_event(&object_event(0, pos, ramp), truehd_first(0))
+                    .unwrap();
+            }
+            for &(sample, mode) in modes {
+                writer.note_payload(
+                    &warp_payload(mode),
+                    PayloadTime {
+                        sample,
+                        au_start: Some(sample),
+                    },
+                );
+            }
+            writer
+                .write_frames(std::iter::repeat_n(&[4_194_304][..], 2048), 1)
+                .unwrap();
+            writer.finish().unwrap();
+            let pcm = std::fs::read(&path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            pcm.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect::<Vec<_>>()
+        };
+        let (normal, warping) = (WarpMode::Normal, WarpMode::Warping);
+        let old = render("7.1.2", false, None, &[]);
+        let steps = render("7.1.2", true, None, &[]);
+        assert_ne!(old, steps);
+        for mode in [normal, WarpMode::ProLogicIIx, WarpMode::LoRo] {
+            assert!(render("7.1.2", true, None, &[(0, mode)]) == old, "{mode:?}");
+        }
+        assert!(render("7.1.2", true, None, &[(0, warping), (640, warping)]) == steps);
+
+        for (modes, first, last) in [
+            ([(0, warping), (640, normal)], &steps, &old),
+            ([(0, normal), (640, warping)], &old, &steps),
+        ] {
+            let out = render("7.1.2", true, None, &modes);
+            // where the change falls on the player's grid, a block or two on
+            let begin = out.iter().zip(first).position(|(a, b)| a != b).unwrap() / 10;
+            assert!((640..=704).contains(&begin), "{begin}");
+            assert!(out[(begin + 64) * 10..] == last[(begin + 64) * 10..]);
+            // from the change on no sample moves by more than the ramp has it
+            let whole = (0..10)
+                .map(|c| (first[c + 10_240] - last[c + 10_240]).abs())
+                .fold(0.0, f32::max);
+            assert!(whole > 1e-6);
+            for i in 6400..out.len() {
+                let moved = (out[i] - out[i - 10]).abs();
+                assert!(moved <= whole / 64.0 + 1e-7, "{i}: {moved} of {whole}");
+            }
+        }
+
+        let opened = render("5.1.4", true, Some(warping), &[]);
+        assert!(render("5.1.4", true, Some(warping), &[(0, normal)]) == opened);
+        assert!(opened != render("5.1.4", false, Some(warping), &[]));
     }
 
     #[test]
