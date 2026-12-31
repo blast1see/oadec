@@ -156,13 +156,18 @@ fn film(stream: &[u8], video: usize) -> Vec<u8> {
     let picture = vec![0x5A; video];
     let clusters: Vec<Vec<u8>> = frames(stream)
         .iter()
-        .enumerate()
+        .scan(0, |heard, frame| {
+            // a dependent frame sounds with the one before it
+            let header = oadec_eac3::FrameHeader::parse(frame).unwrap();
+            *heard += u64::from(header.stream_type != oadec_eac3::StreamType::Dependent);
+            Some((*heard - 1, frame))
+        })
         .map(|(k, frame)| {
             let blocks = [
                 mkv::simple(1, 0, mkv::Lacing::None, &[&picture]),
                 mkv::simple(2, 0, mkv::Lacing::None, &[frame]),
             ];
-            mkv::cluster(32 * k as u64, &blocks)
+            mkv::cluster(32 * k, &blocks)
         })
         .collect();
     mkv::file(&tracks, &clusters)
