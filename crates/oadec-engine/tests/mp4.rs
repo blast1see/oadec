@@ -150,6 +150,19 @@ fn r21_p5_a_file_is_told_by_its_first_bytes() {
         assert_eq!(Container::of(&fixture(name)[..8]), None);
         assert_eq!(Container::of(&[]), None);
     }
+    // the size of a box can be the first bytes of a syncframe, and its type
+    // the rest of its header
+    for kind in [
+        b"free", b"skip", b"wide", b"pdin", b"sidx", b"moov", b"moof", b"ftyp", b"styp",
+    ] {
+        let head = |size: [u8; 4]| [&size[..], kind].concat();
+        assert_eq!(Container::of(&head([0x0b, 0x77, 2, 0xfc])), None);
+        let of_a_size = Container::of(&head([0x0b, 0x78, 2, 0xfc]));
+        assert_eq!(of_a_size, Some(Container::Mp4));
+    }
+    // media data of that size there can be
+    let media = [0x0b, 0x77, 2, 0xfc, b'm', b'd', b'a', b't'];
+    assert_eq!(Container::of(&media), Some(Container::Mp4));
     let said = [Container::Matroska, Container::Mp4].map(|of| of.to_string());
     assert_eq!(said, ["Matroska", "MP4"]);
 }
@@ -199,6 +212,31 @@ fn r21_p5_damage_is_counted_once_for_all_readers() {
         );
     }
     assert!(track.is_faulty() && !track.is_cut());
+}
+
+/// What one reader was told behind the end of the track another one that stops
+/// there does not take back, whichever of them reads first.
+#[test]
+fn r21_p5_a_reader_that_stops_at_the_last_byte_takes_nothing_back() {
+    let of = sound_of("truehd-20-44k.thd");
+    let stream = fixture("truehd-20-44k.thd");
+    let mut bytes = film(&of);
+    bytes.extend(sized(b"free", 3, &[0; 40]));
+    let file = Temp::new("behind", &bytes);
+    let source = file.source();
+    let track = source.track().unwrap();
+    let stops = |source: &Source| {
+        let mut reader = source.open().unwrap();
+        reader.read_exact(&mut vec![0; stream.len()]).unwrap();
+    };
+    stops(&source);
+    assert!(!track.is_faulty());
+    read_by(source.open().unwrap(), 500);
+    let seen = (track.to_json(), track.said());
+    assert_eq!(seen.0["container"]["damages"], 1);
+    stops(&source);
+    assert!(track.is_faulty());
+    assert_eq!((track.to_json(), track.said()), seen);
 }
 
 /// The three ways a file ends otherwise than its track does.
@@ -417,6 +455,74 @@ fn r21_p5_an_edit_list_moves_the_time_and_not_the_sound() {
     assert!(
         said[0].contains("a player leaves out the last "),
         "{said:?}"
+    );
+}
+
+/// The times of a part of a longer track do not begin at 0. What a list leaves
+/// out is what lies before the time it begins with, and that can be nothing.
+#[test]
+fn r21_p5_what_an_edit_list_leaves_out_is_counted_from_the_first_sample() {
+    let of = sound_of("authored-scene.ec3");
+    let start = 480_000;
+    for (time, first, line) in [
+        (start, 0, None),
+        (start - 48_000, 1_000_000_000, None),
+        (
+            start + 480,
+            -10_000_000,
+            Some("a player leaves out the first 0.010000 s"),
+        ),
+    ] {
+        let mut trak = mp4::Trak::new(mp4_film::TRACK, of.codec, &[], 1);
+        trak.mdhd = mp4::mdhd(of.timescale);
+        trak.edts = edits(&[[0, time, NORMAL]]);
+        let more = mp4::mvex(&[[mp4_film::TRACK, 1, of.ticks, 0]]);
+        let head = mp4::first(&[trak], &more, &[]);
+        let bytes = [head, part(&of.samples, start as u64)].concat();
+        let (file, said) = told(&bytes);
+        assert_eq!(file["timestamps"]["first_ns"], first, "{time}");
+        let of_list = said.iter().find(|line| line.contains("edit list"));
+        match line {
+            Some(line) => assert!(of_list.unwrap().ends_with(line), "{said:?}"),
+            None => assert_eq!(of_list, None, "{time}"),
+        }
+    }
+}
+
+/// A list that moves the sound once, but further than there are nanoseconds
+/// for, is told as that.
+#[test]
+fn r21_p5_an_edit_list_that_moves_the_sound_by_centuries_says_so() {
+    let of = sound_of("authored-scene.ec3");
+    let (mut traks, media) = listed(&of, 3, 700);
+    let entries = [
+        2_u32.to_be_bytes().to_vec(),
+        10_000_000_000_000_u64.to_be_bytes().to_vec(),
+        (-1_i64).to_be_bytes().to_vec(),
+        0x1_0000_u32.to_be_bytes().to_vec(),
+        [0; 16].to_vec(),
+        0x1_0000_u32.to_be_bytes().to_vec(),
+    ];
+    traks[1].edts = mp4::bx(b"edts", &mp4::full(b"elst", 1, 0, &entries.concat()));
+    let (file, said) = told(&mp4::first(&traks, &[], &media));
+    let why = "the edit list of the track moves the sound by more than three centuries";
+    assert_eq!(file["timestamps"]["why_not"], why);
+    assert_eq!(said.len(), 1, "{said:?}");
+    let words = "and it moves the sound by more than three centuries, so nothing is said";
+    assert!(
+        said[0].starts_with("warning: ") && said[0].contains(words),
+        "{said:?}"
+    );
+}
+
+/// A file without any track is asked for one by what numbers it.
+#[test]
+fn r21_p5_a_file_without_tracks_has_no_track_id() {
+    let file = Temp::new("empty", &mp4::first(&[], &[], &[]));
+    let e = Source::named(&file.0, Some(1)).unwrap_err().to_string();
+    assert!(
+        e.ends_with("has no track 1; --track takes the track_ID. It has no audio track."),
+        "{e}"
     );
 }
 

@@ -13,11 +13,11 @@
 
 use std::collections::VecDeque;
 
-use oadec_eac3::StreamType;
+use oadec_eac3::{StreamType, find_sync};
 use oadec_truehd::extract::{ExtractStats, Framer, Window};
 use serde_json::{Value, json};
 
-use crate::eac3::{Split, Splitter};
+use crate::eac3::{READ_BYTES, Split, Splitter};
 
 /// The steps that are kept one by one; all are counted.
 const STEPS: usize = 256;
@@ -25,9 +25,13 @@ const STEPS: usize = 256;
 const WAITING: usize = 32;
 /// More bytes than the longest unit has.
 const UNIT: usize = 1 << 13;
-/// How many bytes behind a syncframe have to be there before it is told of:
-/// fewer than can wait of the smallest blocks.
-const BEHIND: usize = 16;
+/// The same of blocks that begin like a syncframe. They wait for the end of
+/// the longest one and for the sync word behind it: more than there are of the
+/// shortest, whose header alone has eight bytes.
+const ALIKE: usize = UNIT / 8;
+/// How many bytes without a sync word come before the splitter is asked again
+/// what they are.
+const LOOK: usize = READ_BYTES / 4;
 
 const SECOND: u32 = 1_000_000_000;
 /// The longest drift, in nanoseconds, that no line of a run says.
@@ -77,6 +81,8 @@ pub enum Unmeasured {
     NoTimestamp,
     /// The file has an edit list that does more than move the sound once.
     EditList,
+    /// It has one that moves the sound by more than three centuries.
+    FarEdit,
     /// No block with a timestamp begins where a unit of the sound does, or
     /// one alone of several.
     NoUnit,
@@ -89,6 +95,9 @@ impl std::fmt::Display for Unmeasured {
         f.write_str(match self {
             Self::NoTimestamp => "no block with a timestamp was read",
             Self::EditList => "the edit list of the track does more than move the sound once",
+            Self::FarEdit => {
+                "the edit list of the track moves the sound by more than three centuries"
+            }
             Self::NoUnit => {
                 "fewer than two blocks with a timestamp begin where a unit of the sound does"
             }
@@ -150,8 +159,11 @@ impl Stamps {
     /// Of an AC-3 or E-AC-3 track, whose syncframes are followed.
     pub fn of_ac3() -> Self {
         Self::new(Units::Ac3(Ac3 {
-            splitter: Splitter::new(BEHIND),
+            splitter: Splitter::new(READ_BYTES),
             programme: None,
+            last: 0,
+            half: false,
+            unread: None,
         }))
     }
 
@@ -212,7 +224,11 @@ impl Stamps {
     pub fn found(&self) -> Timestamps {
         let line = &self.line;
         let mut found = line.found.clone();
-        if found.first_ns.is_none() && found.why_not != Some(Unmeasured::EditList) {
+        let by_edits = matches!(
+            found.why_not,
+            Some(Unmeasured::EditList | Unmeasured::FarEdit)
+        );
+        if found.first_ns.is_none() && !by_edits {
             found.why_not = Some(Unmeasured::NoTimestamp);
         } else if found.blocks == 0 || found.blocks == 1 && found.unmatched_blocks > 0 {
             found.why_not.get_or_insert(Unmeasured::NoUnit);
@@ -267,27 +283,35 @@ struct Line {
 }
 
 impl Line {
-    /// There is a byte of the next block. Where a unit has `begun` and is
-    /// still to end, that byte is in it.
-    fn enter(&mut self, begun: bool) {
-        let Some(mark) = self.next.take() else {
-            return;
-        };
+    /// The next block, if there is one: there is a byte of it.
+    fn enter(&mut self) -> Option<Mark> {
+        let mark = self.next.take()?;
         if self.found.first_ns.is_none() {
             self.found.first_ns = mark.timestamp_ns;
         }
         self.found.last_ns = mark.timestamp_ns.or(self.found.last_ns);
-        if self.marks.len() == WAITING {
+        Some(mark)
+    }
+
+    /// The block `mark` waits for a unit, with up to `most` of them. Where one
+    /// has `begun` and is still to end, the block begins in it.
+    fn wait(&mut self, mark: Mark, most: usize, begun: bool) {
+        if self.marks.len() == most {
             self.found.unmatched_blocks += 1;
             if begun {
-                // the unit may begin with the first
-                self.marks.remove(1);
-            } else {
-                self.found.why_not.get_or_insert(Unmeasured::Waiting);
-                self.marks.pop_front();
+                return;
             }
+            self.found.why_not.get_or_insert(Unmeasured::Waiting);
+            self.marks.pop_front();
         }
         self.marks.push_back(mark);
+    }
+
+    /// The last block that waits does not begin like a unit.
+    fn refuse(&mut self) {
+        if self.marks.pop_back().is_some() {
+            self.found.unmatched_blocks += 1;
+        }
     }
 
     /// The marks before the byte `at` of the track, where no unit begins.
@@ -358,15 +382,53 @@ enum Units {
 struct Ac3 {
     splitter: Splitter,
     programme: Option<u8>,
+    /// The last byte, and whether it is all there is of the last block that
+    /// waits: the first half of a sync word.
+    last: u8,
+    half: bool,
+    /// How many bytes came since the splitter was asked, where it holds no
+    /// sync word: to look through all of them again for each few more would
+    /// have no end.
+    unread: Option<usize>,
 }
 
 impl Ac3 {
     fn read(&mut self, bytes: &[u8], line: &mut Line) {
-        // what the splitter holds may begin with a frame, and is told of as
-        // soon as it does not
-        line.enter(true);
+        // a sync word can lie in two reads
+        let goes_on = self.last == 0x0b && bytes[0] == 0x77;
+        self.last = bytes[bytes.len() - 1];
+        if std::mem::take(&mut self.half) && !goes_on {
+            line.refuse();
+        }
+        // a frame begins with a sync word, so a block that does not is none's.
+        // The others wait, also in a frame that has begun: with a header that
+        // is wrong it is none, and they are the frames
+        if let Some(mark) = line.enter() {
+            if mark.track_offset == 0 {
+                // no sound is before it, so what is missing up to the first
+                // block that begins with a frame is a gap
+                line.at = mark.timestamp_ns;
+                line.first = line.at;
+            }
+            self.half = bytes == [0x0b];
+            if self.half || bytes.starts_with(&[0x0b, 0x77]) {
+                line.wait(mark, ALIKE, false);
+            } else {
+                line.found.unmatched_blocks += 1;
+            }
+        }
         self.splitter.push(bytes);
+        if let Some(unread) = &mut self.unread
+            && !goes_on
+            && find_sync(bytes, 0).is_none()
+        {
+            *unread += bytes.len();
+            if *unread < LOOK {
+                return;
+            }
+        }
         self.find(line);
+        self.unread = self.splitter.is_lost().then_some(0);
     }
 
     fn find(&mut self, line: &mut Line) {
@@ -414,7 +476,10 @@ struct TrueHd {
 
 impl TrueHd {
     fn read(&mut self, mut bytes: &[u8], line: &mut Line) {
-        line.enter(self.framer.is_locked() && !self.held.is_empty());
+        if let Some(mark) = line.enter() {
+            let begun = self.framer.is_locked() && !self.held.is_empty();
+            line.wait(mark, WAITING, begun);
+        }
         while !self.held.is_empty() {
             let (before, n) = (self.held.len(), bytes.len().min(UNIT));
             let mut held = std::mem::take(&mut self.held);

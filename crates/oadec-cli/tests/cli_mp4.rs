@@ -704,8 +704,8 @@ fn r21_p5_a_fault_before_any_sound_is_an_error() {
     let of = sound(name, &fixture(name));
     let whole = film(&of);
     let (traks, media) = listed(&of, 3, 0);
-    let first_sample = mp4::first(&traks[1..], &[], &media).len() - media.len();
-    let cut = mp4::first(&traks[1..], &[], &media)[..first_sample + 20].to_vec();
+    let mut cut = mp4::first(&traks[1..], &[], &media);
+    cut.truncate(cut.len() - media.len());
     let version = {
         let mut whole = whole.clone();
         let at = whole.windows(4).position(|w| w == b"mvhd").unwrap();
@@ -717,13 +717,13 @@ fn r21_p5_a_fault_before_any_sound_is_an_error() {
         traks[1].edts = bx(b"edts", &full(b"elst", 2, 0, &[0; 4]));
         mp4::first(&traks, &[], &media)
     };
-    for (what, bytes, why) in [
+    let cases = [
         (
             "damage alone",
             [head(&of), sized(b"free", 3, &[0; 40])].concat(),
             "a box size that is not valid",
         ),
-        ("no sample at all", cut[..first_sample].to_vec(), "is cut"),
+        ("no sample at all", cut, "is cut"),
         ("a cut in the head", whole[..90].to_vec(), "is cut"),
         (
             "a box of another version",
@@ -735,8 +735,10 @@ fn r21_p5_a_fault_before_any_sound_is_an_error() {
             edit,
             "of a version that is not known",
         ),
-    ] {
-        let film = dir.file("silent.mp4", &bytes);
+    ];
+    for (k, (what, bytes, why)) in cases.into_iter().enumerate() {
+        // a name of its own: the file before may still be looked at
+        let film = dir.file(&format!("silent-{k}.mp4"), &bytes);
         let out = dir.at("o.wav");
         for file in [&film[..], "-"] {
             for args in [
@@ -746,12 +748,18 @@ fn r21_p5_a_fault_before_any_sound_is_an_error() {
                 vec!["decode", file, "-o", &out, "--format", "damf"],
             ] {
                 let ran = run(&args, &bytes);
-                let heard = text(&ran.stderr);
-                assert_eq!(ran.status.code(), Some(2), "{what}, {args:?}: {heard}");
+                let heard = said(&ran);
+                let status = ran.status;
+                assert_eq!(
+                    status.code(),
+                    Some(2),
+                    "{what}, {args:?}: {status}: {heard}"
+                );
                 assert!(heard.contains(why), "{what}, {args:?}: {heard}");
             }
         }
-        assert_eq!(files(&dir.0).len(), 1, "{what} left a file");
+        let left: Vec<String> = files(&dir.0).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(left.len(), k + 1, "{what} left a file: {left:?}");
     }
 }
 

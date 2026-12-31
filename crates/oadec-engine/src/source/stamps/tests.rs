@@ -343,51 +343,203 @@ fn frames_that_sound_at_one_time_are_counted_once() {
     }
 }
 
-/// Of a damaged stream every frame that is counted is one the decoder finds,
-/// and it finds few that are not: where the stream was lost.
+/// The header of an E-AC-3 syncframe of two channels, six blocks and `bytes`
+/// bytes.
+fn header(bytes: usize) -> [u8; 8] {
+    let words = (bytes / 2 - 1).to_be_bytes();
+    let [.., high, low] = words;
+    [0x0b, 0x77, high, low, 0x34, 0x80, 0, 0]
+}
+
+/// The syncframes the decoder is given of `stream`: where each begins, and the
+/// samples in all that follow in time.
+fn decoded(stream: &[u8]) -> (Vec<u64>, u64) {
+    let source = crate::source::Source::memory("a stream", stream.to_vec());
+    let (mut places, mut samples) = (Vec::new(), 0);
+    crate::eac3::for_each_frame(&source, |offset, _, header| {
+        assert_eq!((header.sample_rate, header.substream_id), (48_000, 0));
+        places.push(offset);
+        samples += header.samples() as u64;
+        Ok(())
+    })
+    .unwrap();
+    (places, samples)
+}
+
+/// `stream` in reads of the lengths `most` gives, with a block at each of
+/// `places`.
+fn followed_ac3(stream: &[u8], places: &[u64], mut most: impl FnMut() -> usize) -> Stamps {
+    let mut stamps = Stamps::of_ac3();
+    let (mut at, mut next) = (0, places.iter().map(|&at| at as usize).peekable());
+    while at < stream.len() {
+        if next.next_if_eq(&at).is_some() {
+            stamps.mark(mark(at as u64));
+        }
+        let end = next.peek().copied().unwrap_or(stream.len());
+        let read = most().min(end - at);
+        stamps.read(&stream[at..at + read]);
+        at += read;
+    }
+    stamps.finish();
+    stamps
+}
+
+/// Of a stream that is damaged in whatever way the frames that are counted are
+/// the ones the decoder is given, every one of them and no other, in whatever
+/// pieces the stream comes.
 #[test]
 fn the_syncframes_followed_are_those_of_the_decoder() {
-    let frames = syncframes("authored-scene.ec3");
+    let real = syncframes("authored-scene.ec3");
     let mut draws = Draws(0x51_7cc1_b727_220a);
-    let (mut all, mut missed) = (0, 0);
-    for round in 0..300 {
-        let mut stream = frames[..12].concat();
-        for _ in 0..draws.below(4) {
-            let at = draws.below(stream.len());
-            match draws.below(4) {
+    let (mut all, mut lost) = (0, 0);
+    for round in 0..600 {
+        // the frames of a stream, or frames of other lengths, most of which
+        // are whole multiples of 16 bytes as those of real streams are
+        let mut stream = if round % 2 == 0 {
+            real[..12].concat()
+        } else {
+            let long = 16 * (4 + draws.below(200)) + 2 * (draws.below(4) / 3);
+            let frame = |k: usize| {
+                let mut frame = vec![(k * 7) as u8 | 0x80; long];
+                frame[..8].copy_from_slice(&header(long));
+                frame
+            };
+            (0..12).flat_map(frame).collect()
+        };
+        for _ in 0..1 + draws.below(4) {
+            let at = draws.below(3) / 2 * draws.below(stream.len());
+            match draws.below(6) {
                 0 => stream[at] ^= 1 << draws.below(8),
                 1 => drop(stream.drain(at..(at + 1 + draws.below(900)).min(stream.len()))),
                 2 => drop(stream.splice(at..at, vec![0x0b; 1 + draws.below(200)])),
-                _ => drop(stream.splice(at..at, [0x0b, 0x77])),
+                3 => drop(stream.splice(at..at, [0x0b, 0x77])),
+                4 => drop(stream.splice(at..at, vec![0; 1 + draws.below(64)])),
+                _ => {
+                    let long = [4094, 4096][draws.below(2)];
+                    drop(stream.splice(at..at, header(long)));
+                }
             }
         }
-        stream.truncate(stream.len() - draws.below(400));
-        let mut decoder = Splitter::new(1 << 20);
-        decoder.push(&stream);
-        decoder.finish();
-        let mut places = Vec::new();
-        loop {
-            match decoder.next() {
-                Split::Frame { offset, .. } => places.push(offset),
-                Split::End => break,
-                _ => {}
-            }
+        stream.truncate(stream.len() - draws.below(400).min(stream.len() - 1));
+        let (places, samples) = decoded(&stream);
+        for most in [1, 15, 16, 17, 4096, 0] {
+            let what = format!("stream {round}, pieces of {most}");
+            let stamps = followed_ac3(&stream, &places, || match most {
+                0 => 1 + draws.below(3000),
+                most => most,
+            });
+            let found = &stamps.line.found;
+            assert_eq!(
+                (found.blocks, found.unmatched_blocks, found.why_not),
+                (places.len() as u64, 0, None),
+                "{what}"
+            );
+            let ns = samples * 1_000_000_000 / 48_000;
+            assert_eq!(stamps.line.sound.ns(), ns as i64, "{what}");
         }
-        // a block at every byte says where a frame was found
+        all += places.len();
+        lost += usize::from(places.len() < 12);
+    }
+    assert!(all > 4000 && lost > 200, "{all} {lost}");
+}
+
+/// Bytes that are no stream are held up to a limit and are looked through once
+/// or a few times, however small the blocks they come in; the blocks in them do
+/// not wait, and the frames behind them are found.
+#[test]
+fn what_is_no_syncframe_is_not_held_for_ever() {
+    let frames = syncframes("authored-scene.ec3");
+    let mut stamps = Stamps::of_ac3();
+    let (mut at, mut held) = (0, 0);
+    let mut block = |stamps: &mut Stamps, bytes: &[u8]| {
+        stamps.mark(mark(at));
+        stamps.read(bytes);
+        at += bytes.len() as u64;
+        let Units::Ac3(units) = &stamps.units else {
+            unreachable!()
+        };
+        held = held.max(units.splitter.held());
+    };
+    for _ in 0..9 << 14 {
+        // the first half of a sync word, and no second one
+        block(&mut stamps, &[[0; 63].as_slice(), &[0x0b]].concat());
+    }
+    for frame in &frames[..4] {
+        block(&mut stamps, frame);
+    }
+    stamps.finish();
+    assert!(held < (5 << 20) + 64 + 2000, "{held}");
+    let found = stamps.found();
+    assert_eq!(found.why_not, None);
+    assert_eq!((found.blocks, found.unmatched_blocks), (4, 9 << 14));
+    assert_eq!(found.sound_ns, Some(4 * 32_000_000));
+}
+
+/// A sync word that lies in two blocks begins none of the second, and one byte
+/// that could begin one waits for the next.
+#[test]
+fn a_block_that_does_not_begin_like_a_syncframe_does_not_wait() {
+    let frame = &syncframes("authored-scene.ec3")[0];
+    let mut stamps = Stamps::of_ac3();
+    let (mut at, mut waiting) = (0, Vec::new());
+    let long = header(4096);
+    for bytes in [
+        &long[..],
+        &[0x0b],
+        &[0x0b],
+        &[0x77],
+        &[0x0b, 1],
+        &[0x0b, 0x77],
+        &[5],
+    ] {
+        stamps.mark(mark(at));
+        stamps.read(bytes);
+        at += bytes.len() as u64;
+        waiting.push(stamps.line.marks.len());
+    }
+    assert_eq!(waiting, [1, 2, 2, 2, 2, 3, 3]);
+    assert_eq!(stamps.line.found.unmatched_blocks, 4);
+    for _ in 0..3 {
+        stamps.mark(mark(at));
+        stamps.read(frame);
+        at += frame.len() as u64;
+    }
+    stamps.finish();
+    let found = stamps.found();
+    assert_eq!((found.blocks, found.unmatched_blocks), (3, 7));
+}
+
+/// Behind a header that is wrong and asks for the longest frame there is, all
+/// that begin like one wait. Where they are more than can, it is said that
+/// nothing was measured.
+#[test]
+fn as_many_blocks_wait_as_the_longest_syncframe_can_hide() {
+    let frames = &syncframes("authored-scene.ec3")[..3];
+    // the first and a frame lie in what is asked for with them; what they
+    // begin is of a type there is none of
+    for (blocks, waits) in [(1022, true), (1023, false)] {
         let mut stamps = Stamps::of_ac3();
-        for (at, byte) in stream.iter().enumerate() {
-            if places.contains(&(at as u64)) {
-                stamps.mark(mark(at as u64));
-            }
-            stamps.read(&[*byte]);
+        let mut at = 0;
+        let long = header(4096);
+        let few = vec![[0x0b, 0x77, 0xff].as_slice(); blocks];
+        let sound = frames.iter().map(Vec::as_slice);
+        for bytes in [&long[..]].into_iter().chain(few).chain(sound) {
+            stamps.mark(mark(at));
+            stamps.read(bytes);
+            at += bytes.len() as u64;
         }
         stamps.finish();
-        let (blocks, sound) = (stamps.line.found.blocks, stamps.line.sound.ns());
-        assert_eq!(sound, blocks as i64 * 32_000_000, "stream {round}");
-        all += places.len() as u64;
-        missed += places.len() as u64 - blocks;
+        let found = stamps.found();
+        assert_eq!(found.why_not.is_none(), waits, "{blocks}: {found:?}");
+        assert_eq!(
+            (found.blocks, found.unmatched_blocks),
+            (3, blocks as u64 + 1)
+        );
+        if !waits {
+            assert_eq!(found.why_not, Some(Unmeasured::Waiting));
+            assert_eq!(found.sound_ns, None);
+        }
     }
-    assert!(all > 2000 && missed * 100 < all, "{missed} of {all}");
 }
 
 /// The time of the samples is worked out from all of them, and does not add

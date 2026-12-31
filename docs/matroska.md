@@ -164,7 +164,8 @@ syncframes, found by the same code as well, and not by the `DefaultDuration`
 the file states. A dependent frame, and one of another programme than the first,
 sounds with the frame before it and adds nothing. A frame whose header does not
 read is not there, though a decode puts silence of its length in its place, so
-it is a gap here. A frame the track is cut in is not there either.
+it is a gap here, also where it is the first of the track. A frame the track is
+cut in is not there either.
 
 Where the timestamps cannot be held against the sound, `why_not` has the
 reason, and nothing is made up: there are then no gaps, overlaps, stray
@@ -176,10 +177,12 @@ are counted. The reasons are that
   ([`mp4.md`](mp4.md#the-edit-list));
 - fewer than two blocks begin with a unit, and others do not. One block alone
   is held against its unit, and has no drift;
-- more than 32 blocks began before it could be told whether a unit begins at
-  the first of them. That takes some 70 bytes of a stream that was just begun
-  or lost, so blocks of a byte or two. The blocks inside a unit that has begun
-  do not wait, and neither do those in bytes that are passed over.
+- more blocks began than can wait before it could be told whether a unit begins
+  at the first of them. In TrueHD 32 can. That takes some 70 bytes of a stream
+  that was just begun or lost, so blocks of a byte or two; the blocks inside a
+  unit that has begun do not wait, and neither do those in bytes that are passed
+  over. In AC-3 and E-AC-3 only a block that begins with a sync word waits, for
+  up to 4 KiB, and 1024 can, which is more than there are syncframes in that.
 
 None of this is a finding. It changes neither the output nor the exit code.
 With `--json` it is `timestamps` in `container`, with the first 256 gaps and
@@ -344,7 +347,8 @@ with arithmetic that cannot run over.
 | A block of the track that is read | 16 MiB, passed on in pieces |
 | Timestamp anomalies kept | 256 |
 | Gaps and overlaps kept | 256 |
-| Blocks that wait for a unit of the sound | 32 |
+| Blocks that wait for a unit of the sound | 32 of TrueHD; 1024 of AC-3 and E-AC-3, that begin with a sync word |
+| Bytes held to find a syncframe behind others that are none | 5 MiB |
 
 What is done with each class of broken file, before the first byte of sound
 and after it. "Refused" is an error from `probe` or `select`; "damage" is

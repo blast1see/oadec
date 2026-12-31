@@ -116,7 +116,7 @@ enum Command {
     /// Print what a stream declares about itself.
     Info {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a) file with
+        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with
         /// a track of one; `-` reads any of them from standard input.
         file: PathBuf,
         /// Machine-readable JSON instead of text.
@@ -136,7 +136,7 @@ enum Command {
     /// Check the integrity of every access unit or frame and report the failure counts.
     Verify {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a) file with
+        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with
         /// a track of one; `-` reads any of them from standard input.
         file: PathBuf,
         /// Machine-readable JSON instead of text.
@@ -215,7 +215,7 @@ enum Command {
     /// the place a finding of verify points to, opened up.
     Au {
         /// Raw TrueHD (.thd/.mlp), AC-3 or E-AC-3 (.ac3/.ec3/.eac3)
-        /// elementary stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a)
+        /// elementary stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov)
         /// file with a track of one; `-` reads TrueHD, raw or in a file, from
         /// standard input.
         file: PathBuf,
@@ -242,7 +242,7 @@ enum Command {
     /// Walk an AC-3, E-AC-3 or TrueHD stream, find the EMDF containers and report the metadata timing.
     Emdf {
         /// Raw AC-3, E-AC-3 (.ac3/.ec3/.eac3) or TrueHD (.thd/.mlp) elementary
-        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a) file with
+        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with
         /// a track of one; `-` reads any of them from standard input.
         file: PathBuf,
         /// Machine-readable JSON instead of text.
@@ -255,7 +255,7 @@ enum Command {
     /// Parse every Object Audio Metadata payload and report what it carries.
     Oamd {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a) file with
+        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with
         /// a track of one; `-` reads any of them from standard input.
         file: PathBuf,
         /// Machine-readable JSON instead of text.
@@ -269,7 +269,7 @@ enum Command {
     /// write the object program as a DAMF set or ADM BWF file.
     Decode {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a) file with
+        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with
         /// a track of one; `-` reads any of them from standard input.
         file: PathBuf,
         /// Output file, or `-` to write the samples to standard output as they
@@ -674,7 +674,7 @@ enum Command {
     /// with --metadata, the object metadata of two files.
     Compare {
         /// With --metadata also the .atmos file of a DAMF set. Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a) file with
+        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with
         /// a track of one; `-` reads any of them from standard input.
         file: PathBuf,
         /// Reference PCM file (headerless, interleaved).
@@ -732,7 +732,7 @@ enum Command {
     #[command(hide = true)]
     Eac3Blocks {
         /// Raw E-AC-3 (.ec3/.eac3/.ac3) elementary stream, or a
-        /// Matroska (.mkv/.mka) or MP4 (.mp4/.m4a) file with a track of one;
+        /// Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with a track of one;
         /// `-` reads any of them from standard
         /// input.
         file: PathBuf,

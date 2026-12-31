@@ -112,7 +112,7 @@ pub fn arriving(
         return Ok((Box::new(headed), None));
     };
     let demux = Demux::probe(of, headed).with_context(|| format!("reading {name}"))?;
-    let track = ContainerTrack::chosen(name, demux.tracks(), wanted, 0)?;
+    let track = ContainerTrack::chosen(of, name, demux.tracks(), wanted, 0)?;
     let reader = track.reader(demux)?;
     Ok((reader, Some(track)))
 }
@@ -213,13 +213,15 @@ impl ContainerTrack {
     ) -> Result<(Demux<File>, Self)> {
         let size = file.metadata().map_or(0, |of| of.len());
         let demux = Demux::probe_seekable(of, file).with_context(|| format!("reading {name}"))?;
-        let track = Self::chosen(name, demux.tracks(), wanted, size)?;
+        let track = Self::chosen(of, name, demux.tracks(), wanted, size)?;
         Ok((demux, track))
     }
 
-    /// The track of `tracks` numbered `wanted`; without a number the only
-    /// one that can be read, or the only default one among those.
+    /// The track of `tracks`, those of a file of the kind `of`, numbered
+    /// `wanted`; without a number the only one that can be read, or the only
+    /// default one among those.
     fn chosen(
+        of: Container,
         name: &str,
         tracks: Vec<TrackSource>,
         wanted: Option<u64>,
@@ -232,9 +234,9 @@ impl ContainerTrack {
         };
         let source = if let Some(number) = wanted {
             let Some(track) = tracks.iter().find(|track| track.number() == number) else {
-                let takes = match tracks.first().map(TrackSource::container) {
-                    Some(Container::Mp4) => "track_ID",
-                    _ => "TrackNumber, which is not the id of mkvextract",
+                let takes = match of {
+                    Container::Mp4 => "track_ID",
+                    Container::Matroska => "TrackNumber, which is not the id of mkvextract",
                 };
                 return Err(crate::calls::refusal(format!(
                     "{name} has no track {number}; --track takes the {takes}. {}",
@@ -565,7 +567,7 @@ impl<B: Blocks> TrackBytes<B> {
         let offset = self.reader.input_offset();
         if offset >= seen.offset {
             seen.offset = offset;
-            seen.summary = self.reader.summary();
+            seen.summary.join(self.reader.summary());
             if seen
                 .marks
                 .last()

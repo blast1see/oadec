@@ -655,6 +655,12 @@ impl Splitter {
         }
     }
 
+    /// Whether the bytes it holds, from the place it is at, have no sync word
+    /// in them: without one behind them nothing begins there.
+    pub(crate) fn is_lost(&self) -> bool {
+        find_sync(self.bytes(self.lo, self.data_end()), 0).is_none()
+    }
+
     /// The bytes it holds.
     #[cfg(test)]
     pub(crate) fn held(&self) -> usize {

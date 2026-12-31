@@ -13,7 +13,8 @@ pub const SIGNATURE: usize = 8;
 
 /// Whether an input that begins with `head`, its first [`SIGNATURE`] bytes,
 /// is an MP4 file: whether they are the header of a box a file begins with.
-/// No raw stream of the codecs that are read begins like that.
+/// No raw stream of the codecs that are read begins like that but one of
+/// E-AC-3 with a `bsid` from 12 to 14, by its size as a box of 183 MiB or more.
 #[must_use]
 pub fn is_mp4(head: &[u8]) -> bool {
     let Some((size, kind)) = head.split_first_chunk::<4>() else {

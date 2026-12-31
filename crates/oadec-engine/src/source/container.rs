@@ -10,6 +10,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::path::Path;
 
+use oadec_eac3::FrameHeader;
 use oadec_mkv as mkv;
 use oadec_mp4 as mp4;
 use oadec_truehd::MajorSync;
@@ -47,7 +48,7 @@ impl Container {
     pub fn of(head: &[u8]) -> Option<Self> {
         if is_matroska(head) {
             Some(Self::Matroska)
-        } else if mp4::is_mp4(head) {
+        } else if mp4::is_mp4(head) && !is_syncframe(head) {
             Some(Self::Mp4)
         } else {
             None
@@ -80,6 +81,13 @@ impl Container {
 pub fn is_matroska(head: &[u8]) -> bool {
     head.strip_prefix(&mkv::SIGNATURE)
         .is_some_and(|after| MajorSync::pattern_at(after).is_none())
+}
+
+/// Whether the first eight bytes of what may be an MP4 file are the header of
+/// a syncframe. A box of that size would have 183 MiB or more, which of those a
+/// file begins with only the media data have.
+fn is_syncframe(head: &[u8]) -> bool {
+    head.get(4..8) != Some(b"mdat") && FrameHeader::parse(head).is_ok()
 }
 
 /// Whether the file at `path` is a regular one, can be opened, and is a
@@ -352,10 +360,10 @@ impl TrackSource {
             Self::Mp4(track) if track.codec == Some(mp4::Codec::TrueHd) => Stamps::of_truehd(),
             _ => Stamps::of_ac3(),
         };
-        if self.edited().is_unread() {
-            return stamps.unmeasured(Unmeasured::EditList);
+        match self.edited().unread() {
+            Some(why) => stamps.unmeasured(why),
+            None => stamps,
         }
-        stamps
     }
 
     /// What the file does to the sound of the track when it is played.
@@ -375,8 +383,10 @@ pub(super) struct Edited {
     /// The list itself, for a report; null where there is none.
     pub list: Value,
     /// How much later than its own times say the sound is heard, below 0
-    /// earlier. `None` where the list does more than move it once.
+    /// earlier. `None` where the list does more than move it once, or moves it
+    /// further than there is a number for, which is `far`.
     shift_ns: Option<i64>,
+    far: bool,
     /// There is one, and it says something.
     any: bool,
     /// For how long a player puts the sound off, and how much of its
@@ -444,6 +454,7 @@ impl Edited {
         of.after_ns = ns(after, timescale);
         of.skipped_ns = ns(from.into(), track.timescale);
         of.shift_ns = (of.after_ns - of.skipped_ns).try_into().ok();
+        of.far = of.shift_ns.is_none();
         // a file that goes on in fragments leaves the length open with 0
         of.until_ns = (edit.duration > 0).then(|| {
             let long = ns(edit.duration.into(), timescale);
@@ -452,9 +463,15 @@ impl Edited {
         of
     }
 
-    /// Whether there is a list that does more than move the sound once.
-    fn is_unread(&self) -> bool {
-        self.any && self.shift_ns.is_none()
+    /// Why nothing can be measured by the times of the track, where there is a
+    /// list that keeps it from being so.
+    fn unread(&self) -> Option<Unmeasured> {
+        let why = if self.far {
+            Unmeasured::FarEdit
+        } else {
+            Unmeasured::EditList
+        };
+        (self.any && self.shift_ns.is_none()).then_some(why)
     }
 
     /// The time in nanoseconds a sample is heard at, whose own time is `time`
@@ -466,20 +483,26 @@ impl Edited {
             .ok()
     }
 
-    /// The line a run says of the list, of a track whose last sample ends at
-    /// `end_ns` of its own times, where that is known; none where a player
-    /// presents the track as it is.
-    fn said(&self, end_ns: Option<i128>) -> Option<String> {
+    /// The line a run says of the list, of a track whose samples begin at
+    /// `first_ns` of its own times and end at `end_ns`, where those are known;
+    /// none where a player presents the track as it is.
+    fn said(&self, first_ns: Option<i128>, end_ns: Option<i128>) -> Option<String> {
         if !self.any {
             return None;
         }
-        if self.is_unread() {
-            return Some(
-                "warning: the edit list of the track is not applied, and it does more than move \
-                 the sound once, so nothing is said of where that lies beside the picture"
-                    .to_owned(),
-            );
+        if self.unread().is_some() {
+            let does = if self.far {
+                "moves the sound by more than three centuries"
+            } else {
+                "does more than move the sound once"
+            };
+            return Some(format!(
+                "warning: the edit list of the track is not applied, and it {does}, so nothing is \
+                 said of where that lies beside the picture"
+            ));
         }
+        // the times of a track that goes on from another part begin later
+        let first = self.skipped_ns - first_ns.unwrap_or(0);
         let left =
             self.until_ns.zip(end_ns).map_or(
                 0,
@@ -489,7 +512,7 @@ impl Edited {
             );
         let does: Vec<String> = [
             ("puts the sound off by", self.after_ns),
-            ("leaves out the first", self.skipped_ns),
+            ("leaves out the first", first),
             ("leaves out the last", left),
         ]
         .iter()
@@ -512,7 +535,9 @@ pub(super) enum Summary {
     Matroska(mkv::Summary),
     Mp4 {
         of: mp4::Summary,
-        /// Where the last sample ends, in the times of the track.
+        /// Where the first sample begins and the last one ends, in the times
+        /// of the track.
+        first_ns: Option<i128>,
         end_ns: Option<i128>,
     },
 }
@@ -524,8 +549,41 @@ impl Summary {
             TrackSource::Matroska(_) => Self::Matroska(mkv::Summary::default()),
             TrackSource::Mp4(_) => Self::Mp4 {
                 of: mp4::Summary::default(),
+                first_ns: None,
                 end_ns: None,
             },
+        }
+    }
+
+    /// Adds what another reader of the file has counted. One of the two may
+    /// have been told more of the file at the same place in it, and nothing
+    /// that was seen is taken back.
+    pub fn join(&mut self, other: Self) {
+        match (self, other) {
+            (Self::Matroska(all), Self::Matroska(of)) => {
+                all.unknown_elements = all.unknown_elements.max(of.unknown_elements);
+                all.stray_blocks = all.stray_blocks.max(of.stray_blocks);
+                all.data_after_segment = all.data_after_segment.or(of.data_after_segment);
+            }
+            (
+                Self::Mp4 {
+                    of: all,
+                    first_ns: first,
+                    end_ns: end,
+                },
+                Self::Mp4 {
+                    of,
+                    first_ns,
+                    end_ns,
+                },
+            ) => {
+                all.unknown_boxes = all.unknown_boxes.max(of.unknown_boxes);
+                all.tail = all.tail.take().or(of.tail);
+                *first = first.or(first_ns);
+                *end = (*end).max(end_ns);
+            }
+            // the readers of a track are of one kind
+            _ => {}
         }
     }
 
@@ -582,7 +640,9 @@ impl Summary {
     pub fn edits_said(&self, edited: &Edited, whole: bool) -> Option<String> {
         match self {
             Self::Matroska(_) => None,
-            Self::Mp4 { end_ns, .. } => edited.said(end_ns.filter(|_| whole)),
+            Self::Mp4 {
+                first_ns, end_ns, ..
+            } => edited.said(*first_ns, end_ns.filter(|_| whole)),
         }
     }
 
@@ -688,6 +748,7 @@ impl<R: Read + Send> Blocks for Edits<R> {
         let timing = self.reader.timing();
         Summary::Mp4 {
             of: self.reader.summary().clone(),
+            first_ns: timing.first.map(|first| timing.ns(first)),
             end_ns: timing.end.map(|end| timing.ns(end)),
         }
     }
