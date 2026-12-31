@@ -2942,7 +2942,9 @@ pub fn write_as(
         bail!(crate::damf::SPLIT_IS_OBJECTS);
     }
     // held until the output is written, so the input keeps its identity
-    let input = source.output_guard()?;
+    let input = source
+        .output_guard()
+        .with_context(|| format!("opening {}", source.name()))?;
     let started = Instant::now();
     let dir = base
         .parent()
@@ -4130,6 +4132,22 @@ mod tests {
         }
         drop(held);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A source that has gone by the time the output is made is named in the
+    /// error, and leaves no output.
+    #[test]
+    fn r21_p8b_a_source_that_is_gone_is_named() {
+        let dir = std::env::temp_dir().join(format!("oadec-joc-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("gone.ec3");
+        let source = crate::source::Source::file(&path);
+        let opts = Options::default();
+        let e = write(&source, &dir.join("out"), &opts, &mut io::sink()).unwrap_err();
+        assert_eq!(e.to_string(), format!("opening {}", path.display()));
+        let cause = e.downcast_ref::<io::Error>().unwrap();
+        assert_eq!(cause.kind(), io::ErrorKind::NotFound);
+        assert!(!dir.exists());
     }
 
     /// The samples the counter gives go to the bytes skipped before the

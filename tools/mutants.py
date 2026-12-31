@@ -16909,6 +16909,10 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/object_stream.rs',
      'self.gap_at(self.samples(), unit, offset, bytes, samples)',
      'self.gap_at(self.samples() + 40, unit, offset, bytes, samples)'),
+    ('r21-p8b-a-source-that-is-gone-has-no-name',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '    let input = source\n        .output_guard()\n        .with_context(|| format!("opening {}", source.name()))?;\n    let started',
+     '    let input = source.output_guard()?;\n    let started'),
 ]
 
 
