@@ -16881,6 +16881,12 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3_objects.rs',
      'let told = std::mem::take(&mut self.silence_told);',
      'let told = self.silence_told;'),
+    # Round 21, P10: the module is compiled out, so the file is not looked for
+    # on any system and only the text of the source tells of it.
+    ('r21-p10-a-module-path-inside-an-inline-module',
+     'crates/oadec-cli/tests/cli_burst.rs',
+     '#[path = "support/schema.rs"]\nmod schema;\n',
+     '#[path = "support/schema.rs"]\nmod schema;\n#[cfg(any())]\nmod held {\n    #[path = "../support/schema.rs"]\n    mod schema;\n}\n'),
 ]
 
 
