@@ -991,7 +991,7 @@ workspace calls, is held to a new bank by a test of its own. Every delivery
 of every stream of the corpus is the same byte for byte, and the campaign of
 200 000 damaged streams gives the answers it gave.
 
-## Where it stands at the end of the round
+## Where it stood at the end of the engine round (November 2026)
 
 Each section above lays one change beside the build before it. This one lays
 the binary the baseline was measured with beside the binary at the end of

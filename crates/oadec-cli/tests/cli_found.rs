@@ -215,7 +215,7 @@ fn a_presentation_over_a_substream_that_is_not_there_stops_a_decode_and_no_rule_
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// One of the three things `verify` counts and a delivery does not: a
+/// One of the things `verify` counts and a delivery does not: a
 /// complexity index that disagrees with the object total changes neither the
 /// audio nor the metadata a decode delivers (`docs/exit-codes.md`).
 #[test]

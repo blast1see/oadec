@@ -3,7 +3,8 @@
 Facts about AC-3 / Enhanced AC-3 (ETSI TS 102 366 V1.4.1) that the decoder
 relies on and that took a measurement or a second reading to pin down.
 Clause numbers refer to that document unless another is named; "measured"
-means checked on the streams listed under `docs/evidence/`.
+means checked on the streams recorded under `docs/audit/evidence/` and, for
+September 2026, `docs/evidence/`.
 
 Two coding tools are not described the same way in every edition of the
 standard, so this file names the document each time: **ETSI TS 102 366**
@@ -131,9 +132,9 @@ four are the same specification, and for enhanced coupling they disagree.
     transform across the blocks has nothing to give them. What Dolby's
     decoder gives them has since been read, and a decode draws it unless it
     is told not to (below).
-  - **Frames of fewer than six blocks** and **a substream converted from
-    AC-3** are in no stream at hand. The first take the states of the blocks
-    they have; the second is taken as the independent substream it is.
+  - **Frames of fewer than six blocks** and **a substream converted from AC-3**
+    were in no stream of this measurement. The first take the states of the
+    blocks they have; the second is taken as the independent substream it is.
 
   **The fill of a hybrid-transform coupling channel.** Dolby's Reference
   Player 4.3 gives a coefficient without bits of a coupling channel coded
@@ -361,7 +362,7 @@ four are the same specification, and for enhanced coupling they disagree.
   | 7.1 library stream, core | -1,0 -0,3 | 40,2 42,4 |
   | the same, side and rear | 1,8 2,1 2,0 2,2 | 50,2 49,4 47,3 49,3 |
   | DEE 7.1 384 noise, core | -1,2 -0,5 | 89,4 83,2 |
-  | the same, side and rear | 1,7 1,6 1,2 1,5 | 50,2 48,8 46,0 44,8 |
+  | the same, side and rear | 1,7 1,6 1,2 1,5 | 52,3 51,8 50,8 49,5 |
   | DEE 7.1 448 noise, core | -0,1 0,6 | 91,6 90,8 |
   | the same, side and rear | 1,8 1,7 1,4 1,7 | 50,6 50,2 50,2 49,9 |
 
@@ -377,8 +378,8 @@ four are the same specification, and for enhanced coupling they disagree.
   share part of their signal, encoded by the Dolby Encoding Engine 5.2.1
   (`pcm_to_ddp`, `encoder_mode` `ddp71`), the core coupled from bin 61 and the dependent
   substream from bin 37 in every block, 75 frame groups measured. With
-  `--aht-coupling-fill dolby` the side and rear pairs of the 384 kbit/s
-  stream stand at 52,3 51,8 50,8 49,5; the rest is unchanged. Forty groups
+  `--aht-coupling-fill none` the side and rear pairs of the 384 kbit/s
+  stream stand at 50,2 48,8 46,0 44,8; the rest is unchanged. Forty groups
   of that stream are the coupled 7.1 fixture of the tests; the fill changes
   nothing in those forty. The command-line encoder of Dolby Media Encoder
   4.0.1 writes no 7.1 with an E-AC-3 core. In its Blu-ray mode it writes one
@@ -1085,32 +1086,32 @@ block at each end. A syncframe whose own header does not read is concealed the
 same way where it can be told
 ([below](#a-syncframe-whose-header-does-not-read)).
 
-At the start of a stream the decoder awaits a trustworthy access unit for
-at least two seconds of coded duration, within a 16 MiB input limit. A unit
-that arrives in time establishes the prefix's channel layout. If the bound
-or end of stream arrives first without a usable layout, the decoder keeps
-the healthy frames and releases the unresolved syncframes. Their CRC failures
-are counted in the default decode. The decoder then counts the samples of
-unresolved starting cores without keeping their bytes. It writes that duration
-as silence when a trustworthy layout becomes available. A later unit can
-establish the layout if delivery has yet to open, or update it for outputs
-that follow layout changes. An entirely damaged stream can produce no audio.
-If a 7.1 stream starts with healthy cores and more than two seconds of
+At the start of a stream the decoder awaits a trustworthy access unit for at
+least two seconds of coded duration, within a 16 MiB input limit. A unit that
+arrives in time establishes the prefix's channel layout. If the bound or end of
+stream arrives first without a usable layout, the decoder keeps the healthy
+frames and releases the unresolved syncframes. Their CRC failures are counted
+in the default decode. The decoder then counts the samples of unresolved
+starting cores without keeping their bytes. It writes that duration as silence,
+up to the limit below, when a trustworthy layout becomes available. A later
+unit can establish the layout if delivery has yet to open, or update it for
+outputs that follow layout changes. An entirely damaged stream can produce no
+audio. If a 7.1 stream starts with healthy cores and more than two seconds of
 damaged dependents, a fixed-layout WAVE delivery stays at 5.1, while split
-delivery writes a second file when the 7.1 layout returns.
-When a particular programme or every programme is requested, a stream whose CRC
-failures leave none to identify is reported with the CRC count and exits 2.
-An all-programmes report includes the input's unresolved CRC failures
-separately from the verdicts of the programmes it could identify.
-In a two-programme stream, frequent damage after a missing second-programme
-core can still shorten that programme if its slot can no longer be identified.
+delivery writes a second file when the 7.1 layout returns. When a particular
+programme or every programme is requested, a stream whose CRC failures leave
+none to identify is reported with the CRC count and exits 2. An all-programmes
+report includes the input's unresolved CRC failures separately from the
+verdicts of the programmes it could identify. In a two-programme stream,
+frequent damage after a missing second-programme core can still shorten that
+programme if its slot can no longer be identified.
 
-JOC matrices, clip gain and object metadata already read from valid frames
-hold through a concealed carrier. It supplies no metadata events. An initial
-run of concealed carriers takes its full place on the object timeline. Once
-usable JOC and OAMD describe the programme, object audio begins with silence
-for that interval and fades in over its first block. Without a usable
-programme, object output ends with an error.
+JOC matrices, clip gain and object metadata already read from valid frames hold
+through a concealed carrier. It supplies no metadata events. An initial run of
+concealed carriers takes its place on the object timeline, up to the limit
+below. Once usable JOC and OAMD describe the programme, object audio begins
+with silence for that interval and fades in over its first block. Without a
+usable programme, object output ends with an error.
 
 **The silence has a limit.** A syncframe can be eight bytes long and stand for
 1 536 samples, so a small damaged file used to become an output of any length:
@@ -1158,8 +1159,9 @@ report), `delivery.length.exact` is false, and it exits 7:
 integrity: 1000 CRC failures, 1000 E-AC-3 syncframes concealed after CRC failure, 1216512 samples of silence left out, more than the damaged E-AC-3 syncframes have room for
 ```
 
-`info`, `verify` and `compare` count every frame, and so does a
-`ProgramDecoder` that was given no `SilenceAllowance`.
+`info`, `verify` and a `compare` of the audio count every frame, and so does a
+`ProgramDecoder` that was given no `SilenceAllowance`. `compare --metadata`
+reads a stream as `decode --format damf --metadata-only` does, with the limit.
 
 `decode --on-crc-error decode` reads the body even when the checksum fails,
 as in 0.19.0. A decode that delivers output with CRC failures reports them and
@@ -1839,7 +1841,7 @@ decoded.
 `verify` had no rule for the last three when this was written. It warns of each
 since: `audblk.parameter_reuse`, `audblk.delta_reserved` and
 `audblk.delta_range`. A warning leaves the exit code of `verify` and of `decode`
-at 0, unless `verify --fail-on warning` asks for 7.
+at 0, unless `verify --fail-on warning` or `--fail-on info` asks for 7.
 
 ### What it gave the tests
 
@@ -2002,9 +2004,9 @@ the core would write at. No sample, verdict or exit code changes with it.
 A length is given where everything it rests on is seen: the two groups the
 counter does not follow on between touch, byte to byte; each has one JOC
 payload, in a carrier whose checksum holds; both are as long; and the counter
-moves on by no more than half a turn. That is what a stream has where groups
-were cut out of it. In every other case the place is told and the length is
-not known (`null`):
+skips no more than half a turn, 511 groups. That is what a stream has where
+groups were cut out of it. In every other case the place is told and the length
+is not known (`null`):
 
 - Other bytes lie between the two groups, those of another programme among
   them. `verify`, and a decode under
@@ -2031,7 +2033,7 @@ there tells nothing of what is behind it.
 The groups after the place follow the ones before it, and their object
 metadata stays on their samples. `decode --fill-missing` puts silence there
 where the counters beside the place bear the length out, and nowhere in a
-stream without JOC or in one of several programmes
+stream without JOC or where frames of another programme lie between the groups
 ([`truehd.md`](truehd.md#filling-what-is-missing)).
 
 ### The same container in a TrueHD access unit

@@ -916,8 +916,9 @@ gst-launch-1.0 filesrc location=in.ec3 ! dlbac3parse enable-metadata=true \
 
 **The objects themselves.** `dlbaudiodecbin` sets the decoder to
 `out-ch-config=RAW` (21) when the content is Atmos, and that value can be
-given directly. It is not in the element's own enumeration, which stops at
-7.1, but the property takes it:
+given directly. In Reference Player 3.2.0 it is not in the element's own
+enumeration, which stops at 7.1, but the property takes it; 4.3 lists it as
+`(21): raw`:
 
 ```
 gst-launch-1.0 filesrc location=in.ec3 ! dlbac3parse enable-metadata=true \
@@ -1377,14 +1378,15 @@ has two data points or a steep object, and 18 have sparse ones, all of them rows
 whose elements sound together. Configurations 1 and 2 stay unseen there. As TrueHD the
 stream has an LFE and 11, 13 or 15 objects for 12, 14 or 16 elements asked.
 
-**What a stream says of the programme.** Every E-AC-3 stream has a trim element
-and no TrueHD one has, as in a library. The warp mode is warping unless the master
-names one, and Lo/Ro in the 7 rows whose master names that; a TrueHD stream has
-none. In E-AC-3 the sample offset and the block offset factor are 0 in every
-payload and every ramp is 1536 samples but one of 512 or 1024 in 6 of the 7 `bluray`
-streams; in TrueHD the offsets go round 0, 8, 16 and 24, the factor is 0 or 1, and
-49 of 51 streams have one ramp that is not 1536, of 96 to 1344 samples. The dialogue
-normalisation is the encoder's own measurement, 9 to 31.
+**What a stream says of the programme.** Every E-AC-3 stream of the matrix has
+a trim element and no TrueHD one has. The warp mode is warping unless the
+master names one, and Lo/Ro in the 7 rows whose master names that; a TrueHD
+stream has none. In E-AC-3 the sample offset and the block offset factor are 0
+in every payload and every ramp is 1536 samples but one of 512 or 1024 in 6 of
+the 7 `bluray` streams; in TrueHD the offsets go round 0, 8, 16 and 24, the
+factor is 0 or 1, and 49 of 51 streams have one ramp that is not 1536, of 96 to
+1344 samples. The dialogue normalisation is the encoder's own measurement, 9 to
+31.
 
 **The two decoders make the same elements.** Dolby's object decode lines up with
 `oadec decode --format damf --no-bed-conform` at lag 0 in all 51 rows, and in both
@@ -1571,7 +1573,7 @@ the figures, thresholds and verdicts are in
 - `drp.exe --metadata-directory` writes one `audio.csv` of stream-level fields
   (object counts, bed, complexity, dialogue normalisation, downmix; per
   presentation for TrueHD) and no per-object position or gain. `drp.exe` reads a
-  raw TrueHD stream but not the MP4 wrapping the GStreamer path needs.
+  raw TrueHD stream but not the MP4 wrapping the older GStreamer path needs.
 - `atmos_info --validate 1` (AtmosInfo 2.0.0) accepts oadec's DAMF; it refuses an
   ADM BWF without the origin marker ("Content was not authored with Dolby
   tools") and accepts one written with `--dolby-origin-tag`.

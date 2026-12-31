@@ -70,7 +70,7 @@ pub struct Survey {
     pub info: Said,
     /// `verify`.
     pub verify: Said,
-    /// Whether what `verify` found is a fault of a delivery too. Three things
+    /// Whether what `verify` found is a fault of a delivery too. Some things
     /// it counts in an AC-3 family stream are not (`docs/exit-codes.md`): a
     /// frame that ends inside its own tail, an EMDF payload configuration
     /// outside the table, and a complexity index that disagrees with the
@@ -315,8 +315,8 @@ pub fn check(s: &Survey) -> Result<(), String> {
     // A fault `verify` finds is a fault to every command that takes its
     // verdict: the decode of every presentation beside its own pass, the two
     // metadata walks beside theirs, and every delivery, which is faulty or
-    // was not made. The three things the policy keeps out of the verdict of a
-    // delivery are the exception, and for a delivery alone.
+    // was not made. What the policy keeps out of the verdict of a
+    // delivery is the exception, and for a delivery alone.
     if s.verify == Said::Faulty {
         if s.verify_decode != Said::Faulty {
             return fail("verify --decode clears what verify found");

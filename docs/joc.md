@@ -62,7 +62,7 @@ that the decoder relies on. Clause numbers refer to that document.
   pinned by a unit test rather than measured.
 
   Measured against Dolby's object decoder on **all** the sparse material there
-  is: 150 object updates in ten frames of three streaming titles, out of
+  was then: 150 object updates in ten frames of three streaming titles, out of
   32 493 245 object updates in the whole library. Five clips, each cut around
   the frames `verify --json` names. The number below is the worst sparse frame
   of a clip against that same clip's own median away from those frames, so it
@@ -343,18 +343,18 @@ that the decoder relies on. Clause numbers refer to that document.
   median of the fourteen, and on one they lost 1,3 dB. The clip gain below is
   what was left of them.
   `docs/audit/evidence/engine-round-2026-11/49-the-operator-on-the-lowest-subband.json`.
-- **Configuration 0 is rare, and Dolby does upmix it.** It appears twice in the
-  material read so far, in a hybrid disc remux and in a second remux. Dolby
-  gives the first six channels rather than sixteen objects -- `Channel-based decoding
-  joc_enable(1), jocd_out_mode(1)` -- and that single observation used to carry
-  the claim that the configuration itself turns its upmix off. It does not.
-  Dolby decodes **the second's** configuration 0 to sixteen objects, and ours agree
-  with its to **52,44 dB** at worst and 54,38 median, the closest agreement of
-  any title measured here, with an inter-object correlation structure identical
-  to four decimal places. So whatever makes Dolby refuse the first belongs
-  to that stream. oadec follows clause 6.6, which draws no distinction, and reconstructs
-  the objects either way.
-  `docs/audit/evidence/remediation/configuration-0-vs-dolby.json`.
+- **Configuration 0 is rare, and Dolby does upmix it.** The first two seen were
+  a hybrid disc remux and a second remux; round 19 counts four in 152 streams.
+  Dolby gives the first six channels rather than sixteen objects --
+  `Channel-based decoding joc_enable(1), jocd_out_mode(1)` -- and that single
+  observation used to carry the claim that the configuration itself turns its
+  upmix off. It does not. Dolby decodes **the second's** configuration 0 to
+  sixteen objects, and ours agree with its to **52,44 dB** at worst and 54,38
+  median, the closest agreement of any title measured here, with an
+  inter-object correlation structure identical to four decimal places. So
+  whatever makes Dolby refuse the first belongs to that stream. oadec follows
+  clause 6.6, which draws no distinction, and reconstructs the objects either
+  way. `docs/audit/evidence/remediation/configuration-0-vs-dolby.json`.
 
   **Relabelling does not test this, and neither does any other in-place
   rewrite.** A configuration 3 stream relabelled as 0 also drops to six
@@ -363,15 +363,17 @@ that the decoder relies on. Clause numbers refer to that document.
   too, and Dolby discards any payload that has been rewritten. Rewriting
   `joc_offset_ts_bits` to 4 and to 12 moves Dolby's output away from the
   original by exactly the same distance in every frame, to one decimal, while
-  the three frames the tool happened not to change come back bit-identical;
-  and a sweep of our own switch position against Dolby's decode of a rewritten
+  the three frames the tool happened not to change come back bit-identical; and
+  a sweep of our own switch position against Dolby's decode of a rewritten
   stream has no optimum, rising monotonically to 60,95 dB where our switch
   stops firing at all. Dolby holds the previous matrix on a rewritten payload.
   The likely mechanism is the EMDF protection words, which clause H.2.2.4.3 of
   TS 102 366 leaves implementation-dependent and which no third party can
-  recompute. Frame-level rewriting is fine -- `eac3-ecpl-inject` redoes the
-  same frame check and Dolby decodes its output normally -- so it is the
-  container that is protected.
+  recompute. Frame-level rewriting was fine in Reference Player 3.2.0 --
+  `eac3-ecpl-inject` redoes the same frame check and 3.2.0 decodes its output
+  normally -- so it is the container that is protected. Version 4.3 refuses
+  such a stream where its source carries Evolution data
+  (`docs/dolby-tools.md`).
   `docs/audit/evidence/remediation/payload-rewrite-rejected.json`.
 - **The seven-channel configurations do not all end in the same pair.**
   Table 47 gives the downmix channels: configuration 1 ends `Lb, Rb`, the rear
@@ -704,8 +706,9 @@ that the decoder relies on. Clause numbers refer to that document.
   objects; JOC objects fill that order minus the LFE. Complexity index 16
   in the streams measured means 15 JOC objects plus the LFE bed.
 - **The Dolby decoder writes objects too**, which is what settled the two
-  points above. Its GStreamer element `dlbac3dec` takes an undocumented
-  `out-ch-config=21` ("RAW") and then emits the coded objects as PCM instead
+  points above. Its GStreamer element `dlbac3dec` takes
+  `out-ch-config=21` ("RAW"; Reference Player 3.2.0 does not list it, 4.3
+  does) and then emits the coded objects as PCM instead
   of a channel bed, and `dlboar` renders them to up to 9.1.6.
   `docs/dolby-tools.md` has the pipeline; `docs/evidence/2026-09-09-c.md` has
   the measurements.

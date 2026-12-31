@@ -242,7 +242,7 @@ oadec_diag::catalog! {
         id: "oamd.stale_size",
         severity: Warning,
         legacy: Some("oamd_stale_sizes"),
-        summary: "an element of an Object Audio Metadata payload whose declared size is not the size its syntax takes; counted, and no verdict rests on it",
+        summary: "an element of an Object Audio Metadata payload whose declared size is not the size its syntax takes; counted, and the default verdict does not rest on it",
         provenance: [spec(TS_103_420, "clause 5"), measured(MATRIX)],
     },
     /// An Object Audio Metadata payload of another syntax version.
@@ -506,7 +506,7 @@ oadec_diag::catalog! {
         id: "frame.five_eighths",
         severity: Warning,
         legacy: None,
-        summary: "an AC-3 frame's syncinfo, bsi and blocks 0 and 1 run past the first five eighths of the frame, which crc1 covers, or the mantissas of block 5 begin inside them: a decoder that starts at that point reads what it has not checked",
+        summary: "an AC-3 frame's syncinfo, bsi and blocks 0 and 1 run past the first five eighths of the frame, which crc1 covers, or the mantissas of block 5, the declared auxiliary data and the error check take more than the last three eighths: a decoder that starts at that point reads what it has not checked",
         provenance: [spec(TS_102_366, "4.5, items 1 and 2; 6.10.1, Table 6.34"), measured(R10_CENSUS)],
     },
     /// Substreams out of their order (round 10).
@@ -875,9 +875,8 @@ mod tests {
         }
     }
 
-    /// The three things `verify` counts and a delivery does not, the fourth
-    /// being the same thing in a dependent substream; and a rule that fails
-    /// no stream.
+    /// The things `verify` counts and a delivery does not, and the rules that
+    /// fail no stream.
     #[test]
     fn what_is_no_fault_of_a_delivery_is_these_and_no_other() {
         let not: Vec<&str> = RuleId::ALL

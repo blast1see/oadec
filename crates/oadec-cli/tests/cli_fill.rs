@@ -350,7 +350,7 @@ fn reports_and_logs_say_why_a_place_is_left() {
 }
 
 /// Between two groups of a programme lie those of the others, so that they
-/// never touch: nothing is filled in a stream of several, and that is said to
+/// never touch: nothing is filled where they take turns, and that is said to
 /// be why. Each programme alone, taken out of it, is filled.
 #[test]
 fn a_stream_of_several_programmes_is_not_filled() {

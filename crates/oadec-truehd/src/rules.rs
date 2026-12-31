@@ -382,7 +382,7 @@ oadec_diag::catalog! {
         id: "evo.oamd_unusable",
         severity: Error,
         legacy: None,
-        summary: "an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload that says what the programme is since the major sync that declared it: an object output can make nothing of it and says so",
+        summary: "an Object Audio Metadata payload has no object element, or, before the programme is known, has an element that does not fit its declared size and another number of elements than the major sync declares, or describes other beds or another number of objects than the first payload that says what the programme is since the major sync that declared it: an object output can make nothing of it and says so",
         provenance: [measured(MATRIX)],
     },
     /// An Object Audio Metadata payload of another syntax version.
@@ -571,7 +571,7 @@ pub fn markdown() -> String {
          `error`). The source decides how heavy a rule may be: a rule a public\n\
          specification states, or one measured on real streams, may fail a stream;\n\
          a rule only another implementation or tool states (`secondary`) warns at\n\
-         most, and fails a stream only when asked to with `--fail-on warning`.\n\
+         most, and fails a stream only when asked to with `--fail-on warning` or `info`.\n\
          \n\
          | Rule | Default | What a failure means | Source | Counter |\n\
          |---|---|---|---|---|\n",

@@ -101,7 +101,7 @@ Anything that makes the delivered output untrustworthy:
   substreams can follow there (from round 20). Between two groups of one part
   it is one, whatever the substream carried.
 
-Three things are deliberately **not** faults. A second programme in the bit
+Several things are deliberately **not** faults. A second programme in the bit
 stream is legal (clause E.2.8.3) and skipping it is what a decoder should do,
 so it is printed and not counted. A frame that ends inside its own tail is out
 of spec but decodes to audio that FFmpeg, Dolby and oadec all agree on, so it

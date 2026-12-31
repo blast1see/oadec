@@ -89,10 +89,12 @@ a burst that is found is muted, and the run says where (`--on-burst keep` writes
 [damaged access units](docs/truehd.md#damaged-access-units).
 
 A damaged E-AC-3 stream decodes too. A damaged frame fades to silence and keeps
-its place, so the sound after it stays in time. Where the stream does not prove
-that a frame was there, its bytes are skipped and the output is shorter. See
-[frames with a failed CRC](docs/eac3.md#a-frame-with-a-failed-crc) and [frames
-whose header does not read](docs/eac3.md#a-syncframe-whose-header-does-not-read).
+its place, so the sound after it stays in time. The exception is a long run of
+very short damaged frames: the silence for them has a limit, and past it what
+follows comes earlier. Where the stream does not prove that a frame was there,
+its bytes are skipped and the output is shorter. See [frames with a failed
+CRC](docs/eac3.md#a-frame-with-a-failed-crc) and [frames whose header does not
+read](docs/eac3.md#a-syncframe-whose-header-does-not-read).
 
 The report names the places where frames or access units are missing. With
 `--fill-missing`, `decode` writes silence there, where the stream proves how
@@ -144,8 +146,8 @@ oadec decode film.thd --format adm -o out/film
 oadec decode film.ec3 --format damf -o out/film-joc
 ```
 
-To write only the header and the metadata of a DAMF set, without decoding
-audio, add `--metadata-only`. Use a new output name: an existing
+To write only the header and the metadata of a DAMF set, without its audio
+file, add `--metadata-only`. Use a new output name: an existing
 `.atmos.audio` file is not replaced. See [metadata
 only](docs/output.md#damf-metadata-only).
 
