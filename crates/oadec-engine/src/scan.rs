@@ -161,7 +161,7 @@ pub(crate) fn note_read_on(diag: &mut Diagnostics, at: Location, oamd: &oadec_em
     }
 }
 
-/// What a `*.oamd_reserved_value` finding says of its payload: the two
+/// What an `evo.oamd_reserved_value` or `oamd.reserved_value` finding says of its payload: the two
 /// counts of round 6 always, as they were, and each count round 7 adds
 /// when it is not 0.
 pub(crate) fn reserved_text(r: oadec_emdf::oamd::ReservedValues) -> String {
@@ -193,9 +193,9 @@ pub(crate) fn reserved_text(r: oadec_emdf::oamd::ReservedValues) -> String {
 }
 
 /// What the three round 7 findings of a payload say, each when it has
-/// something to say: its elements of a reserved id (`*.oamd_unknown_element`),
-/// the elements no output reads (`*.oamd_unread_element`), and padding or
-/// trim reserved bits that are not zero (`*.oamd_padding`). One finding of
+/// something to say, under `evo.oamd_` or `oamd.`: its elements of a reserved
+/// id (`unknown_element`), the elements no output reads (`unread_element`),
+/// and padding or trim reserved bits that are not zero (`padding`). One finding of
 /// each per payload, whatever it carries.
 pub(crate) struct UnreadTexts {
     pub unknown: Option<String>,
@@ -2153,7 +2153,7 @@ mod tests {
             assert_eq!(rule.info().legacy_counter, None);
         }
         // a warning damages nothing, bumps no counter of the verdict, and
-        // fails a stream only at --fail-on warning
+        // fails a stream only at --fail-on warning or info
         let mut diag = Diagnostics::new(8);
         let oamd = oadec_emdf::oamd::Oamd::parse(&oamd_payload(1, 3, Some(3))).unwrap();
         note_read_on(&mut diag, Location::unit(3, 0), &oamd);

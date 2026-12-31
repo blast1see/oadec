@@ -1,16 +1,16 @@
 # Outputs of a decode to samples
 
-`oadec decode` writes the samples of a stream, or of a render of its
-objects, in one of four containers, in the sample format the decode makes or
-in the one asked for, as one file of every channel or as a mono file of each.
-The object outputs (`--format damf`, `--format adm`) are of another kind and
-are described in the [README](../README.md) and
-[`dolby-tools.md`](dolby-tools.md); none of what follows applies to them, and
-`--sample-format` and `--split-mono` with either are refused (exit 2). They
-take `--on-layout-change split`, which writes a set for each configuration of
-a TrueHD stream and for each part of an E-AC-3 programme that has objects
-(`OUT.atmos`, `OUT.002.atmos`, ...; `OUT.wav`, `OUT.002.wav`, ... for ADM),
-named as the parts of a sample output are
+`oadec decode` writes the samples of a stream, or of a render of its objects,
+in one of four containers, in the sample format the decode makes or in the one
+asked for, as one file of every channel or as a mono file of each. The object
+outputs (`--format damf`, `--format adm`) are of another kind and are described
+in the [README](../README.md) and [`dolby-tools.md`](dolby-tools.md); the
+sample containers, sample formats, mono files and `bext` chunk below do not
+apply to them, and `--sample-format` and `--split-mono` with either are refused
+(exit 2). They take `--on-layout-change split`, which writes a set for each
+configuration of a TrueHD stream and for each part of an E-AC-3 programme that
+has objects (`OUT.atmos`, `OUT.002.atmos`, ...; `OUT.wav`, `OUT.002.wav`, ...
+for ADM), named as the parts of a sample output are
 ([`streaming.md`](streaming.md#an-object-output-that-splits)).
 
 `--render-timing stream|player` requires `--render`. TrueHD renders use the
@@ -95,10 +95,12 @@ Use [`oadec verify`](exit-codes.md)
 for more thorough stream checks.
 
 On E-AC-3, the set ends where a complete one does, at a change of the sampling
-frequency or, without `--on-layout-change split`, of the objects, and is partial then too. A concealed carrier uses the duration of its position in the
-trustworthy access unit on the metadata clock without adding events.
-`--on-crc-error decode` selects the checksum
-handling of 0.19.0 for this output too. See [E-AC-3 CRC handling](eac3.md#a-frame-with-a-failed-crc).
+frequency or, without `--on-layout-change split`, of the objects, and is
+partial then too. A concealed carrier uses the duration of its position in the
+trustworthy access unit on the metadata clock without adding events, up to the
+[silence limit](eac3.md#a-frame-with-a-failed-crc). `--on-crc-error decode`
+selects the checksum handling of 0.19.0 for this output too. See [E-AC-3 CRC
+handling](eac3.md#a-frame-with-a-failed-crc).
 
 | Input, output or option | Behaviour with `--metadata-only` |
 |---|---|

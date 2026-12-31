@@ -844,7 +844,7 @@ impl Timeline {
             }
             self.last_warp = Some(t.warp_mode);
             if let Some(signalled) = &self.signalled_trim {
-                // An output that writes a set (opt-in): what the stream
+                // An output that writes a set: what the stream
                 // declares, of any mode, is lost where the header does not
                 // say it, once per change.
                 let declared = declared_set(t);

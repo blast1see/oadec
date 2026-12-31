@@ -23,18 +23,27 @@ Semantic Versioning.
   metadata and the renderer know a column by, and `ObjectConfig::timeline`, a
   `Timeline` set up for the clock and the columns of the programme. `Timeline`
   is exported from the module.
+- `object_stream`: `ObjectStreamOptions::leading_channels` delivers the channels
+  an E-AC-3 stream has before its first JOC objects, each in an
+  `ObjectColumn::Channel` behind the columns of the programme. The finding
+  `ObjectsBegin` tells where the objects come in, and
+  `ObjectError::ObjectsTooFar` that none came in the first 64 MiB. Off by
+  default: such a stream is refused with `NoObjects` as before.
+- `object_stream`: `ObjectFinding::Gap` has `at_sample`, the place of the gap in
+  the stream. `first_sample` stays the number of samples delivered when it was
+  told.
 - `oadec_spatial`: `program::names_programme`, `Timeline::set_columns` and
   `PayloadCheck::set_columns`.
 - **`oadec compare A --metadata B`** says where, and by how much, the object
-  metadata of two files differs: streams, Matroska tracks or DAMF sets. It holds
-  the position, gain, size and activity in force at every sample against each
-  other, ramps included, and gives each element's largest difference, its place,
-  the mean and the share of time. It names a constant shift, where that at least
-  halves the mean difference, or a better mapping of the objects, and applies
-  neither; `--offset` and `--map` do. `--json` has a schema. A set with a number
-  no programme has, or with two values of an element at one sample, is refused;
-  a set without audio that goes on past the end of the other side differs in
-  length. See `docs/compare-metadata.md`.
+  metadata of two files differs: streams, Matroska or MP4 tracks, or DAMF sets.
+  It holds the position, gain, size and activity in force at every sample
+  against each other, ramps included, and gives each element's largest
+  difference, its place, the mean and the share of time. It names a constant
+  shift, where that at least halves the mean difference, or a better mapping of
+  the objects, and applies neither; `--offset` and `--map` do. `--json` has a
+  schema. A set with a number no programme has, or with two values of an
+  element at one sample, is refused; a set without audio that goes on past the
+  end of the other side differs in length. See `docs/compare-metadata.md`.
 - **An MP4 file as input.** `decode`, `info`, `verify`, `emdf`, `oamd`,
   `compare` and the other commands that take a TrueHD, AC-3 or E-AC-3 track of a
   Matroska file take one of an MP4 file too, plain or fragmented, from a file or
@@ -79,8 +88,8 @@ Semantic Versioning.
   gave 32. Only streams with many damaged and very short frames are affected,
   and what follows such a stretch comes earlier in the output. What is left out
   is said (`program.silence_left_out`, and `silence_left_out_samples` in the
-  JSON report), and the exit code is 7 as before. `info`, `verify` and `compare`
-  count every frame. See `docs/eac3.md`.
+  JSON report), and the exit code is 7 as before. `info`, `verify` and
+  a `compare` of the audio count every frame. See `docs/eac3.md`.
 - `--metadata-only` leaves out the same groups. On a damaged file that uses up
   the limit it takes several times the processor time it took.
 - **The `player` render of TrueHD at 48 kHz to 7.1.2, 5.1.4 and 5.1.2** pans and
@@ -105,6 +114,8 @@ Semantic Versioning.
 
 ### Fixed
 
+- A decode of JOC objects to files names the source when it cannot open it to
+  guard it against being written over.
 - A TrueHD Atmos stream whose first Object Audio Metadata payload is broken (it
   has no object element, or it does not fit its declared size and describes
   another number of elements than the major sync) was held to that payload:

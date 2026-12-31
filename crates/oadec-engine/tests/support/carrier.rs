@@ -95,21 +95,34 @@ pub enum SpliceError {
 /// protection lengths 0, that is no protection word.
 #[must_use]
 pub fn emdf_container(payloads: &[(u32, &[u8])]) -> Vec<u8> {
+    emdf_container_at(0, payloads)
+}
+
+/// [`emdf_container`], every payload `offset` samples into the frame; 0 is not
+/// written.
+#[must_use]
+pub fn emdf_container_at(offset: u16, payloads: &[(u32, &[u8])]) -> Vec<u8> {
     let mut w = BitSink::new();
     w.put(0, 2); // emdf_version
     w.put(0, 3); // key_id
     for &(id, data) in payloads {
         assert!((1..31).contains(&id), "payload id {id}");
         w.put(u64::from(id), 5);
-        w.bit(false); // smploffste
+        w.bit(offset > 0); // smploffste
+        if offset > 0 {
+            w.put(u64::from(offset), 11);
+            w.bit(false); // reserved
+        }
         w.bit(false); // duratione
         w.bit(true); // groupide
         variable_bits(&mut w, 0, 2); // groupid 0
         w.bit(false); // codecdatae
         w.bit(false); // discard_unknown_payload
-        w.bit(true); // payload_frame_aligned
-        w.bit(false); // create_duplicate
-        w.bit(false); // remove_duplicate
+        if offset == 0 {
+            w.bit(true); // payload_frame_aligned
+            w.bit(false); // create_duplicate
+            w.bit(false); // remove_duplicate
+        }
         w.put(0, 5); // priority
         w.put(0, 2); // proc_allowed
         variable_bits(&mut w, data.len() as u64, 8); // emdf_payload_size
