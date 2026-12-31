@@ -10,6 +10,8 @@ Semantic Versioning.
 
 - `oadec_spatial::ProgramError` has a variant more, `BrokenFirst`: a `match`
   that names them all needs an arm for it.
+- `oadec_engine::spool::Spool::push` returns `io::Result<u64>`, the place of the
+  record, where it returned `io::Result<()>`.
 
 ### Added
 
@@ -46,9 +48,17 @@ Semantic Versioning.
   found.
 - `oadec_truehd::extract::Framer` finds the access units of a stream in bytes
   that are somebody else's, as an `Extractor` does in its own.
+- `AdmWriter::events_error` gives the first error of the event store before
+  `finish` does, and `Spool::record` reads a record back from the place
+  `Spool::push` gave.
 
 ### Changed
 
+- `--format adm` keeps 4 MiB of object events in memory and the rest in a
+  temporary file beside the output, which is gone however the run ends. A stream
+  of 1.9 million events took 40 MiB where it took 136. The files written are the
+  same. A temporary file that cannot be made, written or read ends the run with
+  exit code 2 and leaves no output.
 - `oadec_engine::api::Pcm::findings` and `Objects::findings` have what is wrong
   with the Matroska file the stream was read from, as the exit code of `decode`
   has. A program that adds it by itself with `MkvTrack::note` counts it twice:

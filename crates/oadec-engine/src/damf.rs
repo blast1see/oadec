@@ -32,6 +32,7 @@ use crate::input;
 use crate::integrity::{Reason, Verdict, WrittenOutput};
 use crate::render::{Level, RenderTiming};
 use crate::source::Source;
+use crate::spool::EventSpool;
 use crate::threads::Sections;
 use crate::vouch::{Ear, Lookout};
 
@@ -1223,7 +1224,7 @@ pub(crate) struct Sink {
 
 enum Writer {
     Damf(DamfWriter),
-    Adm(AdmWriter),
+    Adm(AdmWriter<EventSpool>),
     Render(Box<crate::render::RenderWriter>),
 }
 
@@ -1316,7 +1317,8 @@ impl Sink {
                 options.creator = "Created using Dolby equipment".to_string();
             }
             let path = dir.join(format!("{name}.wav"));
-            match AdmWriter::create(&path, program, rate, &options) {
+            let events = EventSpool::beside(&path);
+            match AdmWriter::create_with(&path, program, rate, &options, events) {
                 Ok(w) => Ok(Self::new(Writer::Adm(w), program, rate)),
                 Err(AdmError::IsfNotRepresentable { count, isf_type }) => {
                     bail!("{}", isf_hint(count, &isf_type))
@@ -1425,7 +1427,11 @@ impl Sink {
             Writer::Damf(w) => w.push_event(event),
             Writer::Adm(w) => {
                 w.push_event(event);
-                Ok(())
+                // an event that is not kept fails the run here, not at its end
+                w.events_error().map_or(Ok(()), |e| {
+                    let said = format!("writing {}: {e}", w.path().display());
+                    Err(io::Error::new(e.kind(), said))
+                })
             }
             Writer::Render(w) => w.push_event(event, truehd),
         }
@@ -4786,6 +4792,128 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The object state and place of the `k`th event of the sink tests.
+    fn spooled_event(k: u64, x: f32) -> Event {
+        Event {
+            id: 10,
+            sample_pos: k * 100,
+            state: oadec_spatial::ElementState::Object(oadec_spatial::program::ObjectState {
+                active: true,
+                pos: [x, k as f32 / 100.0, 0.0],
+                snap: false,
+                elevation: true,
+                zones: 0,
+                size: [0.0; 3],
+                importance: 1.0,
+                gain: oadec_emdf::oamd::Gain::Db(0),
+                ramp: 250,
+                trim_bypass: false,
+                screen_factor: 0.0,
+                depth_factor: 0.25,
+            }),
+            previous: None,
+        }
+    }
+
+    /// An ADM file whose events the system will not keep fails as a file that
+    /// cannot be written does, names the file and leaves nothing: at the event
+    /// where the spool cannot be made or written, and as the file is closed
+    /// where it cannot be read.
+    #[test]
+    fn r21_p2_an_adm_file_whose_events_are_not_kept_leaves_no_file() {
+        let dir = temp_dir("sink-spool-refused");
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        for (name, doing, at_once) in [
+            ("spool-not-made", "making a spool file in ", true),
+            ("spool-not-written", "writing the spool file ", true),
+            ("spool-not-read", "reading the spool file ", false),
+        ] {
+            for end in ["finish", "drop"] {
+                let opts = sink_options(true);
+                let mut sink =
+                    Sink::create(&dir, name, &program, 48_000, &opts, None, None).unwrap();
+                sink.write_frames([[1i32, 2]; 500].iter().map(|r| &r[..]), 2)
+                    .unwrap();
+                let pushed = (0..4000).try_for_each(|k| sink.push_event(&spooled_event(k, 0.5)));
+                assert_eq!(pushed.is_err(), at_once, "{name}");
+                let said = match (pushed, end) {
+                    (_, "drop") => {
+                        // not whole, and not kept as partial either
+                        drop(sink);
+                        None
+                    }
+                    (Err(e), _) => {
+                        assert_eq!(sink.discard(), Vec::<String>::new());
+                        let e = anyhow::Error::from(e);
+                        assert!(is_failed_write(&e), "{e:#}");
+                        Some(e)
+                    }
+                    (Ok(()), _) => Some(sink.finish(4000).unwrap_err()),
+                };
+                if let Some(e) = said {
+                    let said = format!("{e:#}");
+                    let file = dir.join(format!("{name}.wav"));
+                    assert!(
+                        said.contains(&format!("writing {}: {doing}", file.display())),
+                        "{said}"
+                    );
+                }
+                assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{name} {end}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The parts of a split output are written side by side with the same
+    /// element ids, and each has its own events and no others.
+    #[test]
+    fn r21_p2_the_parts_of_an_adm_output_have_events_of_their_own() {
+        let dir = temp_dir("sink-spool-parts");
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let write = |names: &[&str]| {
+            let mut sinks: Vec<(f32, Sink)> = names
+                .iter()
+                .map(|name| {
+                    let opts = sink_options(true);
+                    let sink =
+                        Sink::create(&dir, name, &program, 48_000, &opts, None, None).unwrap();
+                    (if name.starts_with('a') { -0.25 } else { 0.75 }, sink)
+                })
+                .collect();
+            for k in 0..40 {
+                for (x, sink) in &mut sinks {
+                    sink.push_event(&spooled_event(k, *x)).unwrap();
+                    sink.write_frames([[1i32, 2]; 100].iter().map(|r| &r[..]), 2)
+                        .unwrap();
+                }
+            }
+            let written = sinks.into_iter().map(|(_, sink)| {
+                let path = sink.finish(40).unwrap().shown;
+                let bytes = std::fs::read(&path).unwrap();
+                std::fs::remove_file(path).unwrap();
+                bytes
+            });
+            written.collect::<Vec<_>>()
+        };
+        let parts = write(&["a.spool-at-once", "b.spool-at-once"]);
+        assert!(parts[0] != parts[1]);
+        // the same as each alone, its events in memory
+        assert!(parts[0] == write(&["a"])[0]);
+        assert!(parts[1] == write(&["b"])[0]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// An object output of a stream that cannot be read further is partial,

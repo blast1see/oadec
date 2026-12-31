@@ -674,12 +674,13 @@ from the wording and **not verified against the profile's text**.
 
 What these parts of round 5 do not do, said so that no one reads more into them:
 
-- **An event store that fails is heard of at the end.** `AdmWriter::push_event`
-  has no result to give (its callers write an event a line at a time and the
-  memory store cannot fail), so a store given to `AdmWriter::create_with` that
-  fails keeps its first error and `finish` returns it (`adm.rs:565`): a
-  decode runs to the end before it says that its events were not kept. The
-  default store is memory and does not fail.
+- **An event store that fails is heard of when it is asked.**
+  `AdmWriter::push_event` has no result to give, so the writer keeps the first
+  error of its store: `finish` returns it, and `events_error` gives it before.
+  The command asks after every event. It keeps 4 MiB of events in memory and
+  the rest in a temporary file beside the output, which is gone however the
+  run ends (a killed run leaves it on a file system that can neither delete a
+  file with its last handle nor take the name of an open one away).
 - **The profile guard reads the chunk seven times**, once per kind of element
   it counts and once for the `Objects` channel formats (`adm.rs:112-156`). It
   runs once per file, after the chunk is written, on a string the writer

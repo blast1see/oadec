@@ -576,7 +576,9 @@ fn a_spool_gives_back_what_it_was_given_in_order_wherever_its_limit_fell() {
         }
         assert_eq!(spool.records(), given.len() as u64);
         assert_eq!(spool.spilled(), total > limit, "limit {limit}");
-        assert_eq!(spool_files(&dir).len(), usize::from(spool.spilled()));
+        // on Unix the file has no name while it is open
+        let named = usize::from(spool.spilled() && cfg!(windows));
+        assert_eq!(spool_files(&dir).len(), named);
         let mut back = spool.finish().expect("finished");
         let mut record = Vec::new();
         let mut read = Vec::new();
