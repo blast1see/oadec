@@ -1002,4 +1002,20 @@ mod tests {
             assert_eq!(stats.skipped_bytes, odd.len() as u64);
         }
     }
+
+    /// The parity of a header is that of its whole directory: what a unit too
+    /// short for it has of it is not judged, even where it adds up.
+    #[test]
+    fn a_directory_that_is_cut_has_no_parity() {
+        let whole = [0x0F, 0, 0, 0, 0x10, 0x10, 0x20, 0x20];
+        assert!(header_parity_ok(&whole[..6], 0, 1));
+        assert!(!header_parity_ok(&whole[..6], 0, 2));
+        assert!(!header_parity_ok(&whole[..7], 0, 2));
+        assert!(header_parity_ok(&whole, 0, 2));
+        // the first entry says that it has a second word
+        let extra = [0x0F, 0, 0, 0, 0x90, 0x90, 0x20, 0x20];
+        assert!(!header_parity_ok(&extra[..6], 0, 1));
+        assert!(header_parity_ok(&extra, 0, 1));
+        assert!(!header_parity_ok(&extra, 0, 2));
+    }
 }
