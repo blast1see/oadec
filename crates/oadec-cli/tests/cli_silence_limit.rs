@@ -241,6 +241,118 @@ fn r21_p1_a_change_of_rate_gives_no_second_allowance() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The output begins with the first group, at its rate, though it is silence
+/// that has no room: the sound after it is written at its own rate, and no
+/// output is empty.
+#[test]
+fn r21_p1_the_output_opens_with_the_first_group() {
+    let dir = temp("opens");
+    let fixture = |rate| frames(&format!("../oadec-eac3/tests/fixtures/eac3-20-{rate}.ec3"));
+    let rate_of = |wave: &Value| {
+        let bytes = std::fs::read(wave.as_str().unwrap()).unwrap();
+        let format = bytes.windows(4).position(|name| name == b"fmt ").unwrap();
+        u32::from_le_bytes(bytes[format + 12..][..4].try_into().unwrap())
+    };
+    let (slow, fast) = (fixture("32000"), fixture("48000"));
+    let holds = |frame: &[u8]| {
+        let mut short = eight_bytes_of(frame);
+        oadec_eac3::repair::fix_crcs(&mut short).unwrap();
+        short
+    };
+    let input = dir.join("in.ec3");
+    let output = dir.join("out.wav");
+    let (from, to) = (input.to_str().unwrap(), output.to_str().unwrap());
+    let opened = |bytes: &[&[u8]], policy: &str| {
+        std::fs::write(&input, bytes.concat()).unwrap();
+        let args = ["decode", from, "-o", to, "--format", "wav", "--json"];
+        let args = [&args[..], &["--on-layout-change", policy]].concat();
+        let report = decoded(&run(&args, None, 7));
+        let parts = report["parts"].as_array().unwrap().iter();
+        let rates: Vec<u32> = parts.map(rate_of).collect();
+        (rates, report)
+    };
+    let sound = [&slow[0][..], &slow[1]].concat();
+    // damaged frames of one rate, then one that opens the output
+    let start = |of: &[u8], n| [eight_bytes_of(of).repeat(n), holds(of)].concat();
+
+    // the damaged frames that say another rate are no change of it
+    let others = holds(&fast[0]).repeat(11);
+    for policy in ["stop", "split"] {
+        let (rates, report) = opened(&[&start(&slow[0], 125), &others, &sound], policy);
+        let silent = 128_064 + 125 * 128 + FRAME;
+        assert_eq!(rates, [32_000], "{policy}");
+        assert_eq!(report["samples"], silent + 2 * FRAME, "{policy}");
+    }
+
+    // a sound frame of another rate is one, and what was before it is there
+    let start = start(&fast[0], 300);
+    let silent = 192_096 + 300 * 128 + FRAME;
+    let (rates, report) = opened(&[&start, &sound], "stop");
+    assert_eq!(rates, [48_000]);
+    assert_eq!(report["samples"], silent);
+    let (rates, report) = opened(&[&start, &sound], "split");
+    assert_eq!(rates, [48_000, 32_000]);
+    assert_eq!(report["samples"], silent + 2 * FRAME);
+
+    // also where the frame that says so is left out, and a damaged one that
+    // says yet another is the first that has room
+    let mut change = slow[0][..40].to_vec();
+    (change[2], change[3]) = (change[2] & !7, 19);
+    change[6..].fill(0xFF);
+    oadec_eac3::repair::fix_crcs(&mut change).unwrap();
+    let others = holds(&fixture("44100")[0]).repeat(12);
+    let (rates, report) = opened(&[&start, &change, &others, &sound], "split");
+    assert_eq!(rates, [48_000, 32_000]);
+    let second = 1 + 2;
+    assert_eq!(report["samples"], silent + second * FRAME);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The frames of the groups left out are damaged as those of the others are:
+/// a decode finds in them what `verify` does, each in its own substream.
+#[test]
+fn r21_p1_the_groups_left_out_are_counted_as_verify_counts_them() {
+    let dir = temp("counted");
+    let sound = frames("../oadec-eac3/tests/fixtures/eac3-71-tones.ec3");
+    let short: Vec<Vec<u8>> = sound[..2].iter().map(|f| eight_bytes_of(f)).collect();
+    let bytes = [
+        sound[..8].concat(),
+        short.concat().repeat(200),
+        sound[8..16].concat(),
+    ];
+    let input = dir.join("in.ec3");
+    let output = dir.join("out.pcm");
+    let (from, to) = (input.to_str().unwrap(), output.to_str().unwrap());
+    std::fs::write(&input, bytes.concat()).unwrap();
+    let told = |report: &Value| -> Vec<String> {
+        let findings = report["findings"].as_array().unwrap().iter();
+        let texts = findings.map(|f| f.as_str().unwrap().to_string());
+        texts.filter(|f| f.contains("CRC failures")).collect()
+    };
+    let verify = json(&run(&["verify", from, "--json"], None, 7));
+    let want = [
+        "200 CRC failures",
+        "200 CRC failures in dependent substream 0",
+    ];
+    let failures = &verify["failures"];
+    assert_eq!(failures["crc_failures"], 200);
+    assert_eq!(failures["substream_crc_failures"], 200);
+    let args = ["decode", from, "-o", to, "--format", "pcm", "--json"];
+    let report = decoded(&run(&args, None, 7));
+    assert!(report["silence_left_out_samples"].is_u64(), "{report:#}");
+    assert_eq!(told(&report)[..2], want);
+    // the objects are not told apart
+    let input = dir.join("objects.ec3");
+    let from = input.to_str().unwrap();
+    let base = dir.join("out");
+    std::fs::write(&input, stream(&frames(SCENE), 2, 300)).unwrap();
+    let args = ["decode", from, "--json", "--format", "damf", "-o"];
+    let args = [&args[..], &[base.to_str().unwrap()]].concat();
+    let report = decoded(&run(&args, None, 7));
+    assert_eq!(told(&report), ["300 CRC failures"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Each programme has an allowance of its own, the one it has where it is
 /// decoded alone.
 #[test]

@@ -1739,7 +1739,8 @@ impl Groups {
             && (acmod, lfeon) == (first.0, first.1)
             && substreams != first.2;
         let (chans, pcm) = eac3::output_channels(frame, self.core_only);
-        let rate = frame.core().header.sample_rate;
+        let rate_stop = RateStop::at(frame);
+        let rate = rate_stop.map_or(frame.core().header.sample_rate, |stop| stop.to);
         let (old, old_rate) = if let Some(opened) = self.opened {
             opened
         } else {
@@ -1775,7 +1776,6 @@ impl Groups {
         } else {
             frame.layout_changed
         };
-        let rate_stop = RateStop::at(frame);
         if self.policy == LayoutChange::Split {
             // each group has its own channels: a group whose channels differ
             // from the group before it begins the output anew, and so does

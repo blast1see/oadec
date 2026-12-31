@@ -1122,15 +1122,19 @@ independent syncframes it conceals. A syncframe of six blocks and 96 bytes,
 24 kbit/s at 48 kHz, pays for itself, so the limit is met by frames below any
 bit rate a programme has. A frame group past it is left out:
 
+- The first frame group of a programme is always written, once in a stream: the
+  output begins with it, and at its sampling frequency. Past the limit it adds
+  1 536 samples at most.
 - Only a group that is silence can be. A group stays where a sound dependent
   substream gives the output a channel; with `--core-only` the core alone
   counts.
-- The first concealed syncframe of a substream after a sound one has the end
-  of the sound in it. Its group stays where the limit is used up too, as long
-  as the run of sound independent syncframes before it had 16 samples for each
-  of its own bytes. 96 bytes are enough for one substream. Where a dependent
-  substream has sound too and ends after the core, the run pays twice, and a
-  core of 96 bytes behind a used up limit loses the end of the second.
+- A concealed syncframe after a sound one can have the end of the sound in it.
+  A group with a sample in its channels that is not zero stays where the limit
+  is used up too, as long as the bytes of the run of sound independent
+  syncframes before it gave 16 samples each for it. 96 bytes are enough for one
+  group of six blocks. Where a dependent substream has sound too and ends after
+  the core, the run pays twice, and a core of 96 bytes behind a used up limit
+  loses the end of the second.
 - The groups after it are what they were without the limit, to the bit. The
   silence before the first layout is cut to the sample.
 - Where a stream of several programmes begins damaged, a syncframe past the

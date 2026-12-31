@@ -3111,8 +3111,9 @@ impl Rate {
 #[derive(Debug)]
 pub(crate) struct Group<'a> {
     frame: &'a ProgramFrame,
-    /// The sampling frequency before this group, where it begins another.
-    pub(crate) rate_before: Option<u32>,
+    /// The sampling frequency before this group and the one that begins with
+    /// it, which a damaged frame may not say.
+    rate_change: Option<(u32, u32)>,
     ended: Cell<bool>,
 }
 
@@ -3158,11 +3159,11 @@ pub(crate) struct RateStop {
 impl RateStop {
     /// Where `group` begins another sampling frequency.
     pub(crate) fn at(group: &Group<'_>) -> Option<Self> {
-        group.rate_before.map(|from| Self {
+        group.rate_change.map(|(from, to)| Self {
             group: group.index,
             offset: group.offset,
             from,
-            to: group.core().header.sample_rate,
+            to,
         })
     }
 
@@ -3649,7 +3650,12 @@ impl Walk {
             first_withheld,
             ..
         } = self;
-        let undelivered = p.crc_concealed.saturating_sub(p.crc_concealed_delivered);
+        // where frames are concealed for their checksums, these are of the
+        // groups left out, and are counted below
+        let undecoded: u64 = p.program.undecoded_crc_failures.values().sum();
+        let undelivered = p
+            .crc_concealed
+            .saturating_sub(p.crc_concealed_delivered + undecoded);
         if undelivered > 0 {
             p.crc_failures += undelivered;
             diag.add(
@@ -4045,7 +4051,7 @@ fn account(
     let d = frame.core();
     let group = Group {
         frame,
-        rate_before: p.rates.left.take(),
+        rate_change: p.rates.left.take().zip(p.rates.now),
         ended: Cell::new(false),
     };
     if let Some(stop) = RateStop::at(&group).filter(|_| !p.follows) {

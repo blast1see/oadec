@@ -1225,6 +1225,18 @@ fn r21_p1_a_substream_that_ends_in_silence_left_out_is_no_fault() {
             !said.contains("stopped supplying frames"),
             "{damaged}: {said}"
         );
+        // and where the output ends there
+        for set in [
+            damf("ends-in-silence", &bytes),
+            metadata_only("ends-in-silence", &bytes),
+            written("ends-in-silence", &bytes, &rendered()),
+        ] {
+            let said = &set.said;
+            assert!(
+                !said.contains("stopped supplying frames"),
+                "{damaged}: {said}"
+            );
+        }
     }
 }
 

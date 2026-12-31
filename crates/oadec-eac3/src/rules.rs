@@ -194,7 +194,7 @@ oadec_diag::catalog! {
         id: "program.silence_left_out",
         severity: Error,
         legacy: None,
-        summary: "samples of silence for damaged frames that a decode left out, more than 4.002 seconds and 16 samples for each byte of them; `verify` counts every frame and never fires it",
+        summary: "samples of silence for damaged frames that a decode left out, more than 4.002 seconds and 16 samples for each byte of them, and once a frame group; `verify` counts every frame and never fires it",
         provenance: [measured("docs/eac3.md")],
     },
     /// A frame without its EMDF container.

@@ -87,7 +87,7 @@ Anything that makes the delivered output untrustworthy:
   output, an unreadable custom channel map, a dependent substream misaligned
   with its independent one, or a channel layout that changed mid-stream;
 - silence for damaged E-AC-3 frames that a decode left out, being more than
-  4.002 seconds and 16 samples for each of their bytes
+  4.002 seconds and 16 samples for each of their bytes, and once a frame group
   ([`eac3.md`](eac3.md#a-frame-with-a-failed-crc)); `verify` counts every frame,
   and has the damage itself to say;
 - a substream frame repeated inside one frame group, or a substream that

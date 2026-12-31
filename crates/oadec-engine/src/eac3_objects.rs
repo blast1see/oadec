@@ -1758,6 +1758,15 @@ impl Tally {
         self.departed += if ends { left } else { 0 };
     }
 
+    /// [`Self::parts_at`] of `frame`, and of the groups left out before it.
+    fn group_at(&mut self, ends: bool, frame: &ProgramFrame) {
+        if frame.groups_left_out > 0 {
+            // the group before this one is one that was left out
+            self.parts_at(false, frame.departed_left_out);
+        }
+        self.parts_at(ends, frame.departed_substreams);
+    }
+
     /// The verdict of the object decode, from what it counted, what the
     /// programme assembly found and what the writers could not carry.
     fn findings(&self, stats: &oadec_eac3::ProgramStats, losses: &LossLedger) -> Findings {
@@ -2070,9 +2079,10 @@ impl JocStream {
         out.damaged(frame.index, samples, crate::eac3::SILENCE_LEFT_OUT)
     }
 
-    /// Tells the silence the decoder, which has ended, left out after its
-    /// last group.
+    /// Hands out the samples still held of the decoder, which has ended, and
+    /// tells the silence it left out after its last group.
     fn tell_silence(&mut self, out: &mut Delivery<'_>) -> Result<()> {
+        self.flush(out)?;
         let told = std::mem::take(&mut self.silence_told);
         let untold = self.decoder.stats().silence_left_out - told;
         let unit = self.last_group.map_or(0, |unit| unit + 1);
@@ -2308,7 +2318,6 @@ impl JocStream {
     pub(crate) fn finish(&mut self, out: &mut Delivery<'_>) -> Result<()> {
         self.decoder.finish()?;
         self.groups(out)?;
-        self.flush(out)?;
         self.tell_silence(out)?;
         let unit = self.last_group.map_or(0, |unit| unit + 1);
         self.tell_gaps(unit, u64::MAX, None, out)?;
@@ -3077,14 +3086,7 @@ pub fn write_as(
             first = opening(begins)?;
         }
         let (group, change, stop) = watch.take(frame, &payloads);
-        if frame.groups_left_out > 0 {
-            // the group before this one is one that was left out
-            tally.parts_at(false, frame.departed_left_out);
-        }
-        tally.parts_at(
-            change.is_some() || stop.is_some(),
-            frame.departed_substreams,
-        );
+        tally.group_at(change.is_some() || stop.is_some(), frame);
         let seen = JocSeen::with(frame, &payloads);
         // channels alone before the first objects, or between two sets
         let alone = may_begin_alone && group == JocGroup::Before && seen.is_channels()
@@ -3583,9 +3585,9 @@ pub fn write_as(
         pass.map_err(|e| crate::output::carrying(e, lines.clone()))?;
     match ended {
         Some(Ended::Rate(stop)) => tally.rate_stop = Some(stop),
-        Some(Ended::Layout(group, stop)) => {
-            tally.parts_at(true, 0);
-            tally.layout_stop = Some((group, stop));
+        Some(Ended::Layout(frame, stop)) => {
+            tally.group_at(true, &frame);
+            tally.layout_stop = Some((frame.index, stop));
         }
         None => {}
     }
@@ -3594,12 +3596,13 @@ pub fn write_as(
     tally.sync_errors = sync_errors;
     tally.skipped = skipped;
     let (concealed, _) = decoder.crc_concealment();
-    tally.crc_failures += concealed.saturating_sub(tally.crc_concealed);
+    // the count over the parts missed the checksums of the frames that are in
+    // no group: those concealed, or, where none is, those not decoded
+    let undelivered = concealed.saturating_sub(tally.crc_concealed);
+    let undecoded = stats.undecoded_crc_failures.values().sum::<u64>();
+    tally.crc_failures += undelivered.max(undecoded);
     tally.crc_concealed = concealed;
     tally.headers_lost = decoder.headers_lost();
-    // a dependent frame that would not decode is in no group, so the count
-    // over the parts missed its checksum; a concealed one is not among these
-    tally.crc_failures += stats.undecoded_crc_failures.values().sum::<u64>();
 
     if sink.is_none() && sets.done.is_empty() {
         let e = match &tally.layout_stop {
@@ -3846,8 +3849,8 @@ type StopAt<'a> = dyn FnMut(&ProgramFrame) -> Option<Stop> + Send + 'a;
 #[derive(Debug)]
 enum Ended {
     Rate(RateStop),
-    /// Before the group of this number.
-    Layout(u64, Stop),
+    /// Before this group.
+    Layout(Box<ProgramFrame>, Stop),
 }
 
 /// Decodes the core of `source`, cut under `policy` ([`for_each_cut`]), and
@@ -3932,7 +3935,7 @@ fn decode_core(
         while let Some(frame) = decoder.pop() {
             groups = frame.index + 1;
             if let Some(why) = stop(&frame) {
-                stopped = Some(Ended::Layout(frame.index, why));
+                stopped = Some(Ended::Layout(Box::new(frame), why));
                 return Ok(());
             }
             group(frame)?;
@@ -3951,7 +3954,7 @@ fn decode_core(
         decoder.finish()?;
         while let Some(frame) = decoder.pop() {
             if let Some(why) = stop(&frame) {
-                stopped = Some(Ended::Layout(frame.index, why));
+                stopped = Some(Ended::Layout(Box::new(frame), why));
                 break;
             }
             group(frame)?;

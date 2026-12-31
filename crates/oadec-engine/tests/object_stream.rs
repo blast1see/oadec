@@ -900,6 +900,15 @@ fn r21_p1_silence_left_out_is_told_in_its_place() {
         assert_eq!(out.errors, stats.errors);
         assert!(out.errors > (306 - kept) * 1536, "{}", out.errors);
     }
+    // the last one is left out where another sampling frequency begins
+    let other = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-20-32000.ec3");
+    let (end, out) = read(&[&start[..], &other].concat(), &[4096]);
+    let ObjectEnd::Stopped { stats, change, .. } = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(change.reason, ObjectStopReason::SampleRate);
+    assert_eq!(stats.samples, (2 + kept) * 1536 - 256);
+    assert!(out.errors > (306 - kept) * 1536, "{}", out.errors);
 }
 
 /// A frame carries one JOC payload (TS 103 420, table 55). Where it carries

@@ -1448,29 +1448,120 @@ fn r21_p1_the_limit_is_a_duration_of_the_output() {
     }
 }
 
-/// Before the first group is delivered the output has no rate yet. The
-/// silence that waits for it is counted at the rate that group gives it, and
-/// not at that of a group left out before.
+/// What is wrong with the frames of a group left out is counted as in one that
+/// is delivered.
 #[test]
-fn r21_p1_the_first_group_delivered_says_how_long_the_silence_is() {
+fn r21_p1_a_group_left_out_counts_its_faults() {
+    let sound = tones();
+    let short = eight_bytes_of(&sound[0][0]);
+    let mut all = sound[..2].to_vec();
+    all.extend(std::iter::repeat_n(vec![short.clone()], 300));
+    // four channels, and a map of one
+    let unlike = |n: usize| vec![short.clone(), mapped(&sound[n][1], 0x0080)];
+    all.extend((2..7).map(unlike));
+    all.push(sound[8].clone());
+    let frames = flatten(&all);
+    let whole = run(&frames, choose(None)).stats;
+    let limited = limited(&frames, choose(None).unwrap(), false).stats;
+    assert!(limited.silence_left_out > 0);
+    assert_eq!(whole.location_errors, 5);
+    assert_eq!(limited.location_errors, 5);
+    assert_eq!(limited.dependent_dropped, whole.dependent_dropped);
+    assert_eq!(limited.first_error, whole.first_error);
+}
+
+/// The first group of a programme is delivered though the silence before it
+/// has used the allowance: the output begins with it, and has its rate. A
+/// decoder that goes on with the allowance has no such group.
+#[test]
+fn r21_p1_the_first_group_is_delivered_and_gives_the_rate() {
     let sound = frames(&fixture("eac3-20-48000.ec3"));
     for output in RATES {
-        let own = sound_at(output);
         for says in RATES {
             let mut frames = vec![eight_bytes_at(&sound[0], says, false); 300];
             // has no audio, and is where the programme begins
-            frames.push(eight_bytes_at(&sound[0], says, true));
-            frames.extend([own.clone(), own.clone()]);
+            frames.push(eight_bytes_at(&sound[0], output, true));
+            frames.extend([eight_bytes_at(&sound[0], says, true), sound_at(output)]);
             let r = limited_at(&frames, OnCrcError::Conceal);
             let what = format!("{says} Hz at {output} Hz");
-            let first = &r.groups[0];
-            let silent = r.groups.iter().filter(|g| g.core().concealed).count();
-            let samples = first.leading_silence + silent as u64 * 1536;
+            let [first, last] = &r.groups[..] else {
+                panic!("{what}: {} groups", r.groups.len())
+            };
+            assert!(first.core().concealed && !last.core().concealed, "{what}");
             assert_eq!(first.core().header.sample_rate, output, "{what}");
-            assert_eq!(samples, seconds(output) + 300 * 128, "{what}");
-            let all = 301 * 1536;
-            assert_eq!(samples + first.silence_left_out, all, "{what}");
-            assert_eq!(r.stats.silence_left_out, first.silence_left_out, "{what}");
+            let room = seconds(output) + 300 * 128;
+            assert_eq!(first.leading_silence, room, "{what}");
+            assert_eq!(first.silence_left_out, 300 * 1536 - room, "{what}");
+            assert_eq!(last.groups_left_out, 1, "{what}");
+        }
+    }
+    let short = eight_bytes_at(&sound[0], 48_000, true);
+    let mut left = Some(oadec_eac3::SilenceAllowance::new(false));
+    // 4.002 seconds and what the bytes give, and then what the bytes give
+    for want in [142, 17] {
+        let mut dec = ProgramDecoder::new(Options::default()).with_silence_allowance(left);
+        for _ in 0..205 {
+            dec.push(&short, &header(&short)).expect("a push");
+        }
+        dec.finish().expect("an end");
+        assert_eq!(std::iter::from_fn(|| dec.pop()).count(), want);
+        left = dec.silence_allowance();
+    }
+}
+
+/// Silence before a group that is left out has been taken from the allowance:
+/// it is delivered before the next group, whole, and is not taken again.
+#[test]
+fn r21_p1_silence_is_taken_from_the_allowance_once() {
+    let sound = frames(&fixture("eac3-20-48000.ec3"));
+    let short = eight_bytes_of(&sound[0]);
+    // a damaged frame of another programme: which one the next damaged frames
+    // are of is not known, and they are silence before the next group
+    let other = eight_bytes_of(&renumbered(&sound[0], 1));
+    // another layout, whose checksum holds: a group without audio
+    let mut mono = short.clone();
+    mono[4] = mono[4] & !0x0f | 1 << 1;
+    repair::fix_crcs(&mut mono).expect("a whole syncframe");
+    for damaged in [136, 300] {
+        let mut frames = vec![sound[0].clone(), other.clone()];
+        frames.extend([sound[1].clone(), other.clone()]);
+        frames.extend(std::iter::repeat_n(short.clone(), damaged));
+        frames.extend([mono.clone(), sound[2].clone(), sound[3].clone()]);
+        let r = limited(&frames, choose(None).unwrap(), false);
+        let damaged = damaged as u64;
+        let room = (192_096 + damaged * 128).min(damaged * 1536);
+        assert_eq!(r.groups.len(), 4);
+        assert_eq!(r.groups[2].leading_silence, room, "{damaged} frames");
+        assert_eq!(r.groups[2].groups_left_out, 1);
+        let all = (damaged + 1) * 1536;
+        assert_eq!(r.stats.silence_left_out, all - room, "{damaged} frames");
+    }
+}
+
+/// What comes after a group left out is what it is without the limit, to its
+/// channels: those the programme keeps are of the first group whose channels
+/// are known, also where that one is left out.
+#[test]
+fn r21_p1_a_group_left_out_says_the_channels_it_would() {
+    let sound = frames(&fixture("eac3-20-48000.ec3"));
+    let short = eight_bytes_of(&sound[0]);
+    let mut mono = short.clone();
+    mono[4] = mono[4] & !0x0f | 1 << 1;
+    repair::fix_crcs(&mut mono).expect("a whole syncframe");
+    // damaged, and of a substream that is not known: the channels of the first
+    // group are not either
+    let dependent = eight_bytes_of(&tones()[0][1]);
+    let mut frames = vec![sound[0].clone(), dependent];
+    frames.extend(std::iter::repeat_n(short, 300));
+    frames.extend([mono, sound[1].clone(), sound[2].clone()]);
+    let limited = limited(&frames, choose(None).unwrap(), false);
+    let whole = run(&frames, choose(None));
+    assert_eq!((limited.groups.len(), whole.groups.len()), (3, 4));
+    assert_eq!(limited.groups[1].groups_left_out, 1);
+    for (kept, all) in limited.groups[1..].iter().zip(&whole.groups[2..]) {
+        assert_eq!(kept.layout.channels, all.layout.channels);
+        for ch in 0..all.channels() {
+            assert_eq!(kept.channel(ch), all.channel(ch), "channel {ch}");
         }
     }
 }
