@@ -20,6 +20,7 @@ use std::thread::{Builder, JoinHandle};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use oadec_eac3::program::layout_change_message;
 use oadec_eac3::{ChannelLoc, OnCrcError, ProgramDecoder, ProgramFrame, SilenceAllowance};
 use oadec_emdf::container::{self, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_emdf::joc::{Joc, JocError, JocHeader, SparseReading};
@@ -1727,6 +1728,9 @@ struct Tally {
     /// those known to be heard whole ([`Self::channels_of`]), or that no
     /// output is of.
     followed: u64,
+    /// The first of those groups that is not heard whole, as the decoder says
+    /// it.
+    first_change: Option<String>,
     /// Groups it does not count so and that are not known to be heard whole.
     cut: u64,
     /// Of the substreams the decoder counts as stalled, those whose last frame
@@ -1745,6 +1749,10 @@ impl Tally {
     fn channels_of(&mut self, frame: &ProgramFrame, heard_whole: bool) {
         if frame.layout_changed {
             self.followed += u64::from(heard_whole);
+            if !heard_whole && self.first_change.is_none() {
+                let (all, own) = (&frame.layout.channels, own_channels(frame));
+                self.first_change = Some(layout_change_message(frame.index, all, &own));
+            }
         } else {
             self.cut += u64::from(!heard_whole);
         }
@@ -1766,6 +1774,18 @@ impl Tally {
             self.parts_at(false, frame.departed_left_out);
         }
         self.parts_at(ends, frame.departed_substreams);
+    }
+
+    /// The first problem of the programme assembly that the verdict rests on:
+    /// a change of channels is one only where not all of them are heard.
+    /// Where some changes are heard whole, a problem of another kind is named
+    /// before a change that is not.
+    fn first_of<'a>(&'a self, stats: &'a oadec_eac3::ProgramStats) -> Option<&'a str> {
+        if self.followed == 0 {
+            return stats.first_error.as_deref();
+        }
+        let other = stats.first_error_beside_layout.as_deref();
+        other.or(self.first_change.as_deref())
     }
 
     /// The verdict of the object decode, from what it counted, what the
@@ -1863,7 +1883,7 @@ impl Tally {
         f.note(self.joc_missing, crate::eac3::JOC_MISSING);
         f.note(self.broken_containers, crate::eac3::BROKEN_CONTAINERS);
         f.note(self.missing.filled(), "gaps filled with silence");
-        f.first_problem(self.first_error.as_deref().or(stats.first_error.as_deref()));
+        f.first_problem(self.first_error.as_deref().or_else(|| self.first_of(stats)));
         self.missing.tell(&mut f);
         f
     }

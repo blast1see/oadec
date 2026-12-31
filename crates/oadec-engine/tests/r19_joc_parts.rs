@@ -3291,3 +3291,36 @@ fn r21_p8b_what_is_held_of_a_stream_is_told_as_it_came() {
         assert!(gap.contains(&format!("at_sample: {at} ")), "{gap}");
     }
 }
+
+/// The first problem that is named is one the verdict rests on: a change of
+/// channels that are all heard is none, and what comes behind it is named, of
+/// the programme too. One that is not heard whole is named as it was, behind
+/// one that is as well.
+#[test]
+fn r21_p10_the_first_problem_is_no_change_of_channels_that_are_heard() {
+    const FIRST: &str = "first problem: ";
+    let (objects, five) = (carrier::fixture(DEPENDENT), carrier::fixture(FIVE));
+    let bytes = [&five[..], &objects, &[0; 7]].concat();
+    let set = render("first-problem", &bytes);
+    set.says("7 bytes skipped");
+    set.is_silent_about("mid-stream channel layout changes");
+    set.is_silent_about("the programme changed");
+    // a dependent frame that is there twice, behind the change
+    let (head, tail) = objects.split_at(8 * 4608);
+    let twice = [&five[..], head, &tail[2304..4608], tail].concat();
+    let set = render("first-problem-twice", &twice);
+    set.says("1 substream frames repeated within one group");
+    set.is_silent_about("the programme changed");
+    set.says(&format!("{FIRST}group 19, dependent substream 0:"));
+    // two channels among the six are a change, whatever is heard whole
+    let two = plain("2.0", 2);
+    let cut = [&five[..], &two, &objects].concat();
+    let set = render("first-problem-cut", &cut);
+    assert!(others_told(&set) > 0, "{}", set.said);
+    set.says(&format!("{FIRST}group 12: the programme changed from"));
+    let behind = [plain("5.1", 2), two].concat();
+    let both = [&five[..], &objects[..4 * 4608], &behind, &objects].concat();
+    let set = render("first-problem-both", &both);
+    assert!(others_told(&set) > 0, "{}", set.said);
+    set.says(&format!("{FIRST}group 18: the programme changed from"));
+}

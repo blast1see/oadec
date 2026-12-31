@@ -172,6 +172,10 @@ first problem: frame 22: CRC failure
 the output contains concealed syncframes; `oadec verify` inspects the original frame bodies
 ```
 
+The first problem is one of those the line above it counts. Where a render or
+an object output has the whole sound of a part in other channels than those
+the stream began with, that change is no problem and is not named as one.
+
 A clean decode prints none of this. There is no flag to turn the verdict off:
 if a permissive mode is ever wanted it should be asked for explicitly, and
 until then a script that wants the audio regardless can ignore the status.
