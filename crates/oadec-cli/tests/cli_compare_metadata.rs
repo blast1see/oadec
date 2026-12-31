@@ -505,7 +505,7 @@ fn r21_p6_a_shift_that_cannot_be_known_is_not_told() {
     assert_eq!(report["shift"]["reason"], "few_changes");
     let said = dir.text(&a, &b, &[], 7);
     assert!(
-        said.contains("Shift:    not determined: the metadata changes too seldom"),
+        said.contains("Shift:    not determined: the metadata comes to rest too seldom"),
         "{said}"
     );
 
@@ -1040,4 +1040,370 @@ fn r21_p6_too_many_objects_to_look_for_a_mapping() {
     assert!(said.contains("Mapping:  not looked at: "), "{said}");
     let (a, b) = (set("a", 40, 0.0), set("b", 40, 0.5));
     assert_eq!(dir.compare(&a, &b, &[])["map_sought"], true);
+}
+
+/// Without audio the time compared goes to the end of the last ramp, also
+/// where the last event leaves its `rampLength` to one before it.
+#[test]
+fn r21_p6_the_last_ramp_is_compared_to_its_end() {
+    let dir = Dir::new();
+    let place = "pos: [0, 0, 0]; active: true; gain: 0; size: 0; rampLength: 10000";
+    let still = dir.set("still", &alone().with(10, 0, place));
+    let last = |name: &str, fields: &str| {
+        dir.set(name, &alone().with(10, 0, place).with(10, 20_000, fields))
+    };
+    let far = last("far", "pos: [1, 1, 1]; size: 1");
+    let other = last("other", "pos: [-1, -1, -1]; gain: -inf; size: 0");
+    for (a, b, kinds, most) in [
+        (&far, &other, &["position", "gain", "size"][..], 2.0),
+        (&far, &still, &["position", "size"], 1.0),
+        (&still, &far, &["position", "size"], 1.0),
+    ] {
+        let report = dir.compare(a, b, &[]);
+        assert_eq!(differences(&report), kinds);
+        assert_eq!(report["compared"]["samples"], 30_001);
+        let position = &object(&report, 10)["position"];
+        assert_eq!(
+            (&position["largest"], &position["sample"]),
+            (&json!(most), &json!(30_000))
+        );
+        let report = dir.compare(a, b, &["--offset", "-500"]);
+        assert_eq!(report["verdict"], "different");
+    }
+    // a ramp that another event cuts short does not go on
+    let cut = last("cut", "gain: 0; rampLength: 5");
+    let report = dir.compare(&cut, &cut, &[]);
+    assert_eq!(report["compared"]["samples"], 20_006);
+
+    let bed = |name: &str, scene: Scene| {
+        let scene = scene.with(3, 0, "gain: 0; rampLength: 48000");
+        dir.set(name, &scene.with(10, 0, place))
+    };
+    let a = bed("a", alone().with(3, 100_000, "gain: -60"));
+    let report = dir.compare(&a, &bed("b", alone()), &[]);
+    assert_eq!(differences(&report), ["gain"]);
+}
+
+/// A set without its audio that goes on where the other side has ended is
+/// longer: that much is known, and what it does there is not compared.
+#[test]
+fn r21_p6_events_past_the_end_of_the_other_side_are_a_length() {
+    let dir = Dir::new();
+    let place = format!("pos: [0, 0, 0]; {START}");
+    let a = dir.set("a", &alone().with(10, 0, &place));
+    silence(&a, 2, 5000);
+    for (at, options, kinds) in [
+        (4999, &[][..], &[][..]),
+        (5000, &[], &["length"]),
+        (5000, &["1"], &[]),
+        (5001, &["1"], &["length"]),
+    ] {
+        let last = alone()
+            .with(10, 0, &place)
+            .with(10, at, "pos: [1, 0, 0]; rampLength: 9");
+        let b = dir.set("b", &last);
+        for (one, other, sign) in [(&a, &b, ""), (&b, &a, "-")] {
+            let offset: Vec<_> = options
+                .iter()
+                .map(|by| format!("--offset={sign}{by}"))
+                .collect();
+            let offset: Vec<_> = offset.iter().map(String::as_str).collect();
+            let report = dir.compare(one, other, &offset);
+            assert_eq!(differences(&report), kinds, "{at} {offset:?}");
+            if !kinds.is_empty() {
+                let said = dir.text(one, other, &offset, 7);
+                assert!(
+                    said.contains(&format!("events up to sample {at}")),
+                    "{said}"
+                );
+            }
+        }
+    }
+}
+
+/// An element has arrived once it has stayed where its ramp ended: one that
+/// goes on at once was never there, and no share is over the whole.
+#[test]
+fn r21_p6_an_arrival_stays_from_the_end_of_its_ramp() {
+    let dir = Dir::new();
+    let passing = |name: &str, late: u64, on: u64, places: [&str; 2]| {
+        let mut scene = alone().with(10, 0, &format!("pos: [-1, -1, 0]; {START}"));
+        let mut at = 10_000 + late;
+        for k in 0..10 {
+            for (after, place, ramp) in [
+                (0, places[0], 5000),
+                (5000 + on, places[1], 0),
+                (8000 + on, "[-1, -1, 0]", 0),
+            ] {
+                scene = scene.with(10, at + after, &format!("pos: {place}; rampLength: {ramp}"));
+            }
+            at += 19_000 + (k * k * 1777) % 9001;
+        }
+        dir.set(name, &scene.with(10, at + 30_000, "gain: 0"))
+    };
+    let near = [
+        ["[0, 0, 0]", "[0.06, 0, 0]"],
+        ["[0.03, 0.03, 0]", "[0.03, -0.03, 0]"],
+    ];
+    let (a, b) = (passing("a", 0, 0, near[0]), passing("b", 1536, 0, near[1]));
+    let shift = &dir.compare(&a, &b, &[])["shift"];
+    assert!(shift["matched_share"].as_f64().unwrap() <= 1.0, "{shift}");
+    assert!(shift["matched"].as_u64().unwrap() <= 30, "{shift}");
+    // three places in every round, two where the first is left too soon
+    let far = ["[0, 0, 0]", "[1, 0, 0]"];
+    for (on, arrivals) in [(2047, 20), (2048, 30)] {
+        let (a, b) = (passing("a", 0, on, far), passing("b", 1536, on, far));
+        let shift = &dir.compare(&a, &b, &[])["shift"];
+        assert_eq!(
+            (&shift["samples"], &shift["matched"]),
+            (&json!(1536), &json!(arrivals)),
+            "{shift}"
+        );
+    }
+}
+
+/// The path of an encoder that smooths motion, on time, and the same moved by
+/// a real shift.
+const SENT: [(u64, f64); 4] = [(0, 0.726), (1536, 0.919), (3072, 0.984), (4608, 1.0)];
+const SMOOTHED: [(u64, f64); 5] = [
+    (0, 0.516),
+    (1536, 0.806),
+    (3072, 0.935),
+    (4608, 0.984),
+    (6144, 1.0),
+];
+
+/// A shift leaves out the start of one side and the end of the other. What
+/// differs there alone is no reason to believe it.
+#[test]
+fn r21_p6_a_shift_is_not_known_by_what_it_leaves_out() {
+    let dir = Dir::new();
+    const BED: [&str; 10] = [
+        "L", "R", "C", "LFE", "Lss", "Rss", "Lrs", "Rrs", "Lts", "Rts",
+    ];
+    // each half of the bed is silent for so long at the start and at the end
+    let set = |name: &str, path: &[(u64, f64)], start: [u64; 2], end: [u64; 2]| {
+        let mut scene = to_and_fro(path, 1536, 0.0);
+        let last = scene.events.iter().map(|e| e.1).max().unwrap();
+        scene.bed = (0..).zip(BED).collect();
+        for id in 0..10 {
+            let half = usize::from(id >= 5);
+            let mut gain = |at: u64, db: &str| {
+                let fields = format!("gain: {db}; rampLength: 0");
+                scene.events.push((id, at, fields));
+            };
+            if start[half] > 0 {
+                gain(0, "-inf");
+            }
+            gain(start[half], "0");
+            if end[half] > 0 {
+                gain(last - end[half], "-inf");
+            }
+        }
+        let atmos = dir.set(name, &scene);
+        silence(&atmos, 11, last as usize);
+        atmos
+    };
+    let (none, all, slow) = ([0; 2], [1536; 2], [1536, 3072]);
+    for (end, start) in [
+        (none, all),
+        (all, none),
+        (all, all),
+        (none, slow),
+        (slow, none),
+    ] {
+        let a = set("a", &SENT, none, end);
+        let b = set("b", &SMOOTHED, start, none);
+        for (one, other, by) in [(&a, &b, 1536), (&b, &a, -1536)] {
+            let shift = &dir.compare(one, other, &[])["shift"];
+            assert_eq!(
+                (&shift["reason"], &shift["samples"]),
+                (&json!("none_fits"), &json!(by)),
+                "{end:?} {start:?}: {shift}"
+            );
+        }
+    }
+}
+
+/// Whether there is a shift does not hang on the `--offset` of the run.
+#[test]
+fn r21_p6_a_shift_is_the_same_at_every_offset() {
+    let dir = Dir::new();
+    let of = |by: u64, gain: f64| {
+        let name = format!("s{by}{gain}");
+        dir.set(&name, &to_and_fro(&[(by, 1.0)], 0, gain))
+    };
+    let a = of(0, 0.0);
+    for (b, found, samples) in [
+        (of(0, -0.4), true, 0),
+        (of(100, 0.0), true, 100),
+        (of(100, -0.4), false, 100),
+    ] {
+        for offset in ["0", "100", "-100", "37"] {
+            let report = dir.compare(&a, &b, &["--offset", offset]);
+            let shift = &report["shift"];
+            assert_eq!(
+                (&shift["found"], &shift["samples"], &shift["matched"]),
+                (&json!(found), &json!(samples), &json!(15)),
+                "{offset}: {shift}"
+            );
+            let code = report["exit_code"].as_i64().unwrap() as i32;
+            let said = dir.text(&a, &b, &["--offset", offset], code);
+            assert!(!said.contains("+0 samples"), "{said}");
+        }
+    }
+    // where nothing fits, and none is best
+    let mut torn = Scene::new();
+    let a = dir.set("a", &torn);
+    for event in torn.events.iter_mut().filter(|e| e.1 > 0 && e.0 != 10) {
+        event.1 += 700 * u64::from(event.0 - 10);
+    }
+    let b = dir.set("b", &torn);
+    for offset in ["0", "100", "700", "1400"] {
+        let report = dir.compare(&a, &b, &["--offset", offset]);
+        assert_eq!(report["shift"]["reason"], "none_fits", "{report}");
+        assert_eq!(report["shift"]["samples"], 0, "of three alike the least");
+        let said = dir.text(&a, &b, &["--offset", offset], 7);
+        assert!(said.contains("no shift at all brings"), "{said}");
+        assert!(!said.contains("+0 samples"), "{said}");
+    }
+}
+
+/// Several shifts that fit are said to be several: the text names none.
+#[test]
+fn r21_p6_one_of_several_shifts_is_not_named() {
+    let dir = Dir::new();
+    let to_and_fro = |name: &str, late: u64| {
+        let mut scene = alone().with(10, 0, &format!("pos: [-1, 0, 0]; {START}"));
+        for k in 1..60 {
+            let x = if k % 2 == 0 { -1 } else { 1 };
+            scene = scene.with(10, 8000 * k + late, &format!("pos: [{x}, 0, 0]"));
+        }
+        dir.set(name, &scene)
+    };
+    let (a, b) = (to_and_fro("a", 0), to_and_fro("b", 1000));
+    assert_eq!(dir.compare(&a, &b, &[])["shift"]["samples"], 1000);
+    let said = dir.text(&a, &b, &[], 7);
+    let line = said
+        .lines()
+        .find(|line| line.starts_with("Shift:"))
+        .unwrap();
+    assert!(line.contains("several shifts fit"), "{line}");
+    assert!(!line.contains(|c: char| c.is_ascii_digit()), "{line}");
+}
+
+/// What `master-check` takes for a rate is one here, and it is not named for
+/// a limit that it does not know.
+#[test]
+fn r21_p6_a_refusal_names_master_check_where_it_has_the_fault() {
+    let dir = Dir::new();
+    let set = |from: &str, to: &str| {
+        let scene = alone().with(10, 0, &format!("pos: [0, 0, 0]; {START}"));
+        let atmos = dir.set("m", &scene.with(10, 7, "gain: -3"));
+        change(&atmos, from, to);
+        atmos
+    };
+    for rate in ["48000.0", "4.8e4", "\"48000\""] {
+        let atmos = set("sampleRate: 48000", &format!("sampleRate: {rate}"));
+        assert_eq!(dir.oadec(&["master-check", &atmos]).status.code(), Some(0));
+        let report = dir.compare(&atmos, &atmos, &[]);
+        assert_eq!(report["sample_rate"], 48_000);
+    }
+    let last = "samplePos: 281474976710655";
+    for (from, to, named) in [
+        ("sampleRate: 48000", "sampleRate: 192001", false),
+        ("sampleRate: 48000", "sampleRate: 4294967296", true),
+        ("sampleRate: 48000", "sampleRate: 48000.5", true),
+        ("sampleRate: 48000", "sampleRate: 0", true),
+        ("samplePos: 7", "samplePos: 281474976710656", false),
+        ("gain: -3", "gain: 101", false),
+        ("gain: -3", "pos: [0, 17, 0]", false),
+        ("gain: -3", "size: -17", false),
+        ("gain: -3", "rampLength: 4294967296", false),
+        ("gain: -3", "gain: loud", true),
+        ("gain: -3", "rampLength: 0.5", true),
+        // the ramp in force, which an event before it gave
+        (
+            "rampLength: 0\n  - ID: 10\n    samplePos: 7",
+            &format!("rampLength: 1\n  - ID: 10\n    {last}"),
+            false,
+        ),
+    ] {
+        let atmos = set(from, to);
+        let checked = dir.oadec(&["master-check", &atmos]).status.code();
+        assert_eq!(checked, Some(if named { 7 } else { 0 }), "{to}");
+        let said = dir.text(&atmos, &atmos, &[], 2);
+        assert_eq!(said.contains("master-check"), named, "{to}: {said}");
+    }
+    let whole = set("samplePos: 7", last);
+    assert_eq!(dir.compare(&whole, &whole, &[])["verdict"], "equal");
+}
+
+/// Two values of one field at one sample are no value: the set is refused, by
+/// the name `master-check` has for it, wherever in the file the two stand.
+#[test]
+fn r21_p6_two_values_at_one_sample_are_refused() {
+    let dir = Dir::new();
+    let first = "pos: [0, 0, 0]; active: true; gain: 0; size: 0; rampLength: 4";
+    let scene = || alone().with(10, 0, first).with(10, 500, "pos: [1, 0, 0]");
+    let clean = dir.set("clean", &scene());
+    let checked = |atmos: &str| dir.oadec(&["master-check", atmos, "--json"]).stdout;
+    for (at, fields, field) in [
+        (0, "pos: [0, 0, 1]", "pos"),
+        (0, "active: false", "active"),
+        (0, "gain: -inf", "gain"),
+        (0, "size: 0.5", "size"),
+        (0, "rampLength: 5", "rampLength"),
+        (500, "pos: [1, 0, 0.5]", "pos"),
+    ] {
+        // behind the last event, and between the two
+        for late in [false, true] {
+            let mut twice = scene().with(10, at, fields);
+            if late {
+                twice.events.sort_by_key(|e| e.1);
+            }
+            let twice = dir.set("twice", &twice);
+            assert!(
+                String::from_utf8(checked(&twice))
+                    .unwrap()
+                    .contains("event.conflict")
+            );
+            for (a, b) in [(&clean, &twice), (&twice, &clean), (&twice, &twice)] {
+                let said = dir.text(a, b, &[], 2);
+                let named = format!("event.conflict: {field} of element 10 is both ");
+                assert!(said.contains(&named), "{fields}: {said}");
+                assert!(said.contains(&format!("at sample {at}")), "{said}");
+                assert!(said.contains("master-check"), "{said}");
+            }
+        }
+    }
+    // the same value however it is written, another field, another element
+    for (id, fields) in [
+        (10, "pos: [0.0, -0, 0e0]; rampLength: 4.0"),
+        (10, "snap: true"),
+        (3, "gain: 0; rampLength: 9"),
+    ] {
+        let atmos = dir.set("same", &scene().with(id, 0, fields));
+        assert_eq!(
+            dir.compare(&clean, &atmos, &[])["verdict"],
+            "equal",
+            "{fields}"
+        );
+    }
+}
+
+/// What `master-check` has against a set and a value does not hang on is
+/// compared all the same.
+#[test]
+fn r21_p6_a_set_with_a_fault_that_leaves_its_values_is_compared() {
+    let dir = Dir::new();
+    let mut scene = alone().with(10, 9000, "gain: -3");
+    scene = scene.with(10, 0, &format!("pos: [0, 0, 0]; {START}"));
+    scene.bed = vec![(3, "R"), (4, "L"), (5, "Foo")];
+    scene.objects.push(11);
+    let atmos = dir.set("m", &scene);
+    silence(&atmos, 5, 5000);
+    let done = dir.oadec(&["master-check", &atmos, "--json"]);
+    assert_eq!(done.status.code(), Some(7));
+    assert_eq!(dir.compare(&atmos, &atmos, &[])["verdict"], "equal");
 }

@@ -1,7 +1,7 @@
 //! The events of a DAMF set as typed updates, for a reader that wants what
 //! they say and not whether they are right. What does not read is refused:
 //! what a set with a fault means is a guess, and [`super::check`] names the
-//! fault.
+//! fault. It has nothing against the numbers past the limits here.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -76,6 +76,12 @@ fn fault(finding: &Finding) -> CheckError {
         "{}{line}: {}; `oadec master-check` lists what is wrong with a set",
         finding.part, finding.message
     ))
+}
+
+/// The refusal of a number past a limit here, which the check of a set does
+/// not have.
+fn past(line: u64, message: &str) -> CheckError {
+    unsupported(format!("metadata line {line}: {message}"))
 }
 
 fn at(part: &'static str, line: u64, message: String) -> CheckError {
@@ -160,16 +166,14 @@ fn updates_of(
     if let Some(bad) = bad.borrow().as_ref() {
         return Err(fault(bad));
     }
-    let said = rate.as_ref().and_then(|(_, rate)| rate.parse::<u32>().ok());
-    let taken = said.filter(|rate| (1..=MAX_RATE).contains(rate));
-    let sample_rate = taken.ok_or_else(|| {
-        let (line, text) = rate.map_or((1, "missing".into()), |(line, rate)| (line, quoted(&rate)));
-        at(
-            "metadata",
-            line,
-            format!("sampleRate is {text}, and a rate is from 1 to {MAX_RATE} Hz"),
-        )
-    })?;
+    let said = rate.as_ref().and_then(|(_, rate)| damf::rate_of(rate));
+    let (line, text) = rate.map_or((1, "missing".into()), |(line, rate)| (line, quoted(&rate)));
+    let message = format!("sampleRate is {text}, and a rate is from 1 to {MAX_RATE} Hz");
+    let sample_rate = match said {
+        Some(rate) if rate <= MAX_RATE => rate,
+        Some(_) => return Err(past(line, &message)),
+        None => return Err(at("metadata", line, message)),
+    };
     if let Some(audio) = report.sample_rate.filter(|audio| *audio != sample_rate) {
         return Err(unsupported(format!(
             "the events count at {sample_rate} Hz and the audio is at {audio} Hz"
@@ -229,6 +233,7 @@ fn within(key: &str, value: &Value) -> bool {
         ("gain", Value::Number(db)) => *db <= MAX_GAIN_DB,
         ("pos", Value::List(p)) => p.iter().all(near),
         ("size", Value::Number(size)) => near(size),
+        ("rampLength", Value::Number(n)) => *n <= f64::from(u32::MAX),
         _ => true,
     }
 }
@@ -255,10 +260,11 @@ impl damf::Event {
             }
             if !within(key, value) {
                 let message = format!(
-                    "{key} is past what a set has, a gain of +{MAX_GAIN_DB} dB, and {MAX_PLACE} \
-                     of a position or a size"
+                    "{key} is past what a set has, a gain of +{MAX_GAIN_DB} dB, {MAX_PLACE} of a \
+                     position or a size, and {} samples of a ramp",
+                    u32::MAX
                 );
-                return Err(at("metadata", self.line, message));
+                return Err(past(self.line, &message));
             }
             match (&**key, value) {
                 ("active", Value::Word(word)) => update.active = Some(word == "true"),
@@ -266,11 +272,8 @@ impl damf::Event {
                 ("gain", Value::Number(db)) => update.gain = Some(*db),
                 ("gain", _) => update.gain = Some(f64::NEG_INFINITY),
                 ("size", Value::Number(size)) => update.size = Some(*size),
-                ("rampLength", Value::Number(n)) => {
-                    // whole and not negative
-                    let ramp = (*n <= f64::from(u32::MAX)).then_some(*n as u32);
-                    update.ramp = Some(ramp.ok_or_else(|| bad(key, value))?);
-                }
+                // whole, not negative and within
+                ("rampLength", Value::Number(n)) => update.ramp = Some(*n as u32),
                 _ => {}
             }
         }
@@ -280,7 +283,7 @@ impl damf::Event {
                 "samplePos {} and its ramp end at 2^48 samples or later",
                 update.sample
             );
-            return Err(at("metadata", self.line, message));
+            return Err(past(self.line, &message));
         }
         if let Some((key, old, new)) = &self.twice {
             let key: &Cow<str> = key;

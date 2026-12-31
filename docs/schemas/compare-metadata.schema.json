@@ -44,7 +44,7 @@
       "additionalProperties": false
     },
     "differences": {
-      "description": "What differs anywhere; empty for the verdict equal",
+      "description": "What differs anywhere; empty for the verdict equal. length also where a side without its audio has events past the end of the other",
       "type": "array",
       "items": {"enum": ["position", "gain", "size", "activity", "metadata", "objects", "bed", "length"]}
     },
@@ -80,7 +80,7 @@
       "properties": {
         "found": {"type": "boolean"},
         "reason": {"description": "Why none was found; none_fits also where the one that brings the arrivals together leaves more than half of the difference", "enum": [null, "few_changes", "repeats", "none_fits"]},
-        "samples": {"description": "The --offset it asks for; where none was found, that of the most arrivals or the best share", "type": ["integer", "null"]},
+        "samples": {"description": "The --offset it asks for; where none was found, a candidate: that of the most arrivals or the best share", "type": ["integer", "null"]},
         "matched": {"description": "Arrivals it brings together", "type": ["integer", "null"], "minimum": 0},
         "matched_share": {"description": "Their share of the arrivals of both", "type": ["number", "null"], "minimum": 0},
         "time_share_with_it": {"description": "time_share under that --offset; null where it was not tried", "type": ["number", "null"], "minimum": 0}

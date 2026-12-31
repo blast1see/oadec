@@ -1129,14 +1129,17 @@ pub(super) fn check_bed(channels: &[Option<BedChannel>], report: &mut Report, pa
     }
 }
 
+/// A `sampleRate`, which is a whole number however it is written.
+pub(super) fn rate_of(text: &str) -> Option<u32> {
+    number(text)
+        .filter(|r| r.fract() == 0.0 && *r >= 1.0 && *r <= f64::from(u32::MAX))
+        .map(|r| r as u32)
+}
+
 /// Holds the rate of the metadata to that of the audio, and adds the events
 /// past the end, which are so only on one clock.
 fn check_rate(rate: Option<(u64, String)>, report: &mut Report, beyond: Held) {
-    let said = rate
-        .as_ref()
-        .and_then(|(_, r)| number(r))
-        .filter(|r| r.fract() == 0.0 && *r >= 1.0 && *r <= f64::from(u32::MAX))
-        .map(|r| r as u32);
+    let said = rate.as_ref().and_then(|(_, r)| rate_of(r));
     let (Some((line, text)), Some(said)) = (&rate, said) else {
         let finding = Finding::new(
             Rule::Value,

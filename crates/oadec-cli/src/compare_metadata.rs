@@ -69,8 +69,8 @@ const SORTED: usize = 1 << 19;
 const LISTED: usize = 10;
 
 /// What an event says that is not compared.
-const NOT_COMPARED: &str = "snap, elevation, zones, importance, trim bypass, screen and depth \
-     factor, warp mode and trims, and the sound";
+const NOT_COMPARED: &str = "snap, elevation, zones, decorrelation, importance, dialog and music, \
+     trim bypass, screen and depth factor, head tracking, warp mode and trims, and the sound";
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -164,6 +164,8 @@ struct Side {
     length: Option<u64>,
     elements: Elements,
     events: u64,
+    /// The sample of the last event.
+    latest: u64,
     /// The end of the last ramp.
     last: u64,
     /// The events in the order of time.
@@ -260,21 +262,18 @@ impl Side {
         let made =
             File::create_new(&sorted).with_context(|| format!("creating {}", sorted.display()))?;
         let mut sort = Sort::new(BufWriter::new(made), SORTED);
-        let written = |source| CheckError::Io {
-            what: "writing the sorted events".into(),
-            source,
-        };
-        let set = inspect::updates(atmos, |_, update| sort.take(update).map_err(written)?)
-            .with_context(|| format!("reading {name}"))?;
-        let (events, last) = sort.finish()?;
+        let read = inspect::updates(atmos, |_, update| sort.take(update));
+        let read = read.and_then(|set| Ok((set, sort.finish()?)));
+        let (set, sorted_as) = read.with_context(|| format!("reading {name}"))?;
         Ok(Self {
             name,
             kind,
             rate: set.sample_rate,
             length: set.samples,
             elements: set.elements,
-            events,
-            last,
+            events: sorted_as.events,
+            latest: sorted_as.latest,
+            last: sorted_as.last,
             sorted,
             faults: Vec::new(),
             of_stream: 0,
@@ -318,6 +317,66 @@ impl PartialEq for Queued {
 
 impl Eq for Queued {}
 
+/// What the events of an element have come to in the order of time.
+#[derive(Default)]
+struct Latest {
+    /// What those of its latest sample give together.
+    given: Update,
+    /// The `rampLength` in force: an event that has none leaves it.
+    ramp: u32,
+}
+
+impl Latest {
+    fn take(&mut self, update: &Update) -> Result<(), CheckError> {
+        if self.given.sample != update.sample {
+            self.given = Update {
+                sample: update.sample,
+                ..Update::default()
+            };
+        }
+        self.ramp = update.ramp.unwrap_or(self.ramp);
+        let given = &mut self.given;
+        let twice = [
+            two_of("pos", &mut given.pos, update.pos),
+            two_of("active", &mut given.active, update.active),
+            two_of("gain", &mut given.gain, update.gain),
+            two_of("size", &mut given.size, update.size),
+            two_of("rampLength", &mut given.ramp, update.ramp),
+        ];
+        if let Some((field, values)) = twice.into_iter().flatten().next() {
+            return Err(CheckError::Unsupported(format!(
+                "event.conflict: {field} of element {} is both {values} at sample {}; `oadec \
+                 master-check` lists what is wrong with a set",
+                update.id, update.sample
+            )));
+        }
+        if self.end() >= inspect::MAX_SAMPLE {
+            return Err(CheckError::Unsupported(format!(
+                "the ramp of element {} from sample {} ends at 2^48 samples or later",
+                update.id, update.sample
+            )));
+        }
+        Ok(())
+    }
+
+    /// Where the latest ramp ends.
+    fn end(&self) -> u64 {
+        self.given.sample.saturating_add(self.ramp.into())
+    }
+}
+
+/// Puts what an event gives `field` to what those of the same sample gave it;
+/// the two where they are not one.
+fn two_of<T: Copy + PartialEq + std::fmt::Debug>(
+    field: &'static str,
+    held: &mut Option<T>,
+    new: Option<T>,
+) -> Option<(&'static str, String)> {
+    let new = new?;
+    let old = held.replace(new).filter(|old| *old != new)?;
+    Some((field, format!("{old:?} and {new:?}")))
+}
+
 /// Puts events in the order of time, `room` of them held at once.
 struct Sort<W: Write> {
     to: W,
@@ -325,6 +384,15 @@ struct Sort<W: Write> {
     held: BinaryHeap<Reverse<Queued>>,
     taken: u64,
     written: u64,
+    elements: BTreeMap<u32, Latest>,
+}
+
+/// What [`Sort`] has seen of the events once they are all written.
+#[derive(Debug, PartialEq)]
+struct Sorted {
+    events: u64,
+    /// The sample of the last, and the end of the last ramp.
+    latest: u64,
     last: u64,
 }
 
@@ -339,17 +407,17 @@ impl<W: Write> Sort<W> {
             held: BinaryHeap::with_capacity(room + 1),
             taken: 0,
             written: 0,
-            last: 0,
+            elements: BTreeMap::new(),
         }
     }
 
-    fn take(&mut self, update: Update) -> io::Result<Result<(), CheckError>> {
+    fn take(&mut self, update: Update) -> Result<(), CheckError> {
         if update.sample < self.written {
-            return Ok(Err(CheckError::Unsupported(format!(
+            return Err(CheckError::Unsupported(format!(
                 "an event of sample {} stands more than {} events after a later one: the set is \
                  too far out of the order of time",
                 update.sample, self.room
-            ))));
+            )));
         }
         self.held
             .push(Reverse(Queued(update.sample, self.taken, update)));
@@ -357,24 +425,34 @@ impl<W: Write> Sort<W> {
         if self.held.len() > self.room {
             self.put()?;
         }
-        Ok(Ok(()))
+        Ok(())
     }
 
-    fn put(&mut self) -> io::Result<bool> {
+    fn put(&mut self) -> Result<bool, CheckError> {
         let Some(Reverse(Queued(sample, _, update))) = self.held.pop() else {
             return Ok(false);
         };
         self.written = sample;
-        let ramp = u64::from(update.ramp.unwrap_or_default());
-        self.last = self.last.max(sample.saturating_add(ramp));
-        self.to.write_all(&packed(&update)).map(|()| true)
+        self.elements.entry(update.id).or_default().take(&update)?;
+        self.to.write_all(&packed(&update)).map_err(unwritten)?;
+        Ok(true)
     }
 
-    /// How many events there were, and the end of the last ramp.
-    fn finish(mut self) -> io::Result<(u64, u64)> {
+    fn finish(mut self) -> Result<Sorted, CheckError> {
         while self.put()? {}
-        self.to.flush()?;
-        Ok((self.taken, self.last))
+        self.to.flush().map_err(unwritten)?;
+        Ok(Sorted {
+            events: self.taken,
+            latest: self.written,
+            last: (self.elements.values().map(Latest::end).max()).unwrap_or_default(),
+        })
+    }
+}
+
+fn unwritten(source: io::Error) -> CheckError {
+    CheckError::Io {
+        what: "writing the sorted events".into(),
+        source,
     }
 }
 
@@ -813,7 +891,7 @@ struct Shifts {
 enum Shift {
     /// B is later by so many samples: arrivals that match, and their share.
     Found(i64, u32, f64),
-    /// Too few changes for one.
+    /// Too few arrivals for one.
     Still,
     /// Other shifts fit as well: the one that brings the most together.
     Repeats(i64, u32, f64),
@@ -890,7 +968,8 @@ impl Shifts {
         let Some(place) = &mut self.sides[side].places[element] else {
             return;
         };
-        if place.counted || place.since > t || t - place.sent < STAYS {
+        // on the way there still, or not there for long
+        if place.counted || t - place.since < STAYS {
             return;
         }
         place.counted = true;
@@ -972,7 +1051,9 @@ impl Shifts {
         };
         let shifts = self.matched.iter().enumerate().filter(|(_, n)| **n > 0);
         let mut best: Vec<_> = shifts.map(|(k, &n)| (k as i64 - self.reach, n)).collect();
-        best.sort_unstable_by_key(|&(shift, n)| (Reverse(n), shift.abs()));
+        // of those that bring as many together the least, whatever --offset is
+        let offset = self.spans[0].0 - self.spans[1].0;
+        best.sort_unstable_by_key(|&(shift, n)| (Reverse(n), (offset + shift).abs(), shift));
         best.truncate(SHIFT_CANDIDATES);
         let mut best: Vec<_> = best.iter().map(|&(s, n)| (s, n, share(s, n))).collect();
         let most = best.first().copied();
@@ -1184,18 +1265,69 @@ impl Walk {
     }
 }
 
-/// Reads both sides once, sample T of A beside T + `offset` of B; `look` for a
-/// shift and a better mapping as well.
-fn walk(sides: [&Side; 2], pairing: &Pairing, offset: i64, look: bool) -> Result<Walk> {
+/// Samples from the first to the one that is out, on the clock of A.
+type Span = (i64, i64);
+
+/// The time the sides have in common with sample T of A beside T + `offset` of
+/// B; that of a set without its audio is as long as the other side, or goes to
+/// the end of the last ramp of both.
+fn common(sides: [&Side; 2], offset: i64) -> Span {
+    let ends = match sides.map(|side| side.length.map(|n| n as i64)) {
+        [None, None] => {
+            let last = sides.map(|side| side.last as i64);
+            return ((-offset).max(0), last[0].max(last[1] - offset) + 1);
+        }
+        known => known.map(|n| n.unwrap_or(i64::MAX)),
+    };
+    let to = ends[0].min(ends[1].saturating_sub(offset));
+    ((-offset).max(0), to)
+}
+
+/// The mean difference without a shift of B and with it, over the same samples
+/// of A, over the same of B, and over the same of both: a shift leaves out the
+/// start of one side and the end of the other, and what differs there alone
+/// is no reason to believe it. `whole` is the walk with the shift.
+fn with_and_without(
+    sides: [&Side; 2],
+    pairing: &Pairing,
+    shift: i64,
+    whole: &Walk,
+) -> Result<Vec<[f64; 2]>> {
+    let both = |a: Span, b: Span| (a.0.max(b.0), a.1.min(b.1));
+    let by = |span: Span, by: i64| (span.0 + by, span.1 + by);
+    let unmoved = common(sides, 0);
+    let of_a = both(unmoved, (whole.from, whole.to));
+    let of_b = both(unmoved, by((whole.from, whole.to), shift));
+    let of_both = both(of_a, of_b);
+    let apart = |offset: i64, span: Span| -> Result<f64> {
+        if offset == shift && span == (whole.from, whole.to) {
+            return Ok(whole.apart());
+        }
+        Ok(walk(sides, pairing, offset, Some(span), false)?.apart())
+    };
+    [
+        (of_a, of_a),
+        (of_b, by(of_b, -shift)),
+        (of_both, both(of_both, by(of_both, -shift))),
+    ]
+    .into_iter()
+    .filter(|(now, then)| now.0 < now.1 && then.0 < then.1)
+    .map(|(now, then)| Ok([apart(0, now)?, apart(shift, then)?]))
+    .collect()
+}
+
+/// Reads both sides once, sample T of A beside T + `offset` of B, and compares
+/// them over `span`, or over all they have in common; `look` for a shift and a
+/// better mapping as well.
+fn walk(
+    sides: [&Side; 2],
+    pairing: &Pairing,
+    offset: i64,
+    span: Option<Span>,
+    look: bool,
+) -> Result<Walk> {
     let moved = [0, offset];
-    // a set without its audio is as long as the other side, or as its events
-    let known = sides.map(|side| side.length.map(|n| n as i64));
-    let ends = known.map(|n| n.unwrap_or(i64::MAX));
-    let mut to = ends[0].min(ends[1].saturating_sub(offset));
-    if known == [None; 2] {
-        to = (sides[0].last as i64).max(sides[1].last as i64 - offset) + 1;
-    }
-    let from = (-offset).max(0);
+    let (from, to) = span.unwrap_or_else(|| common(sides, offset));
     ensure!(
         from < to,
         "with --offset {offset} the two have no time in common"
@@ -1223,9 +1355,11 @@ fn walk(sides: [&Side; 2], pairing: &Pairing, offset: i64, look: bool) -> Result
         pair_of[0][pair.a] = Some(k);
         pair_of[1][pair.b] = Some(k);
     }
+    // each on its own clock, so that a shift is the same at every --offset
+    let unmoved = common(sides, 0).1;
     let spans = [0, 1].map(|side: usize| {
-        let end = known[side].map_or(to, |n| n - moved[side]);
-        (-moved[side], end)
+        let end = sides[side].length.map_or(unmoved, |n| n as i64);
+        (-moved[side], end - moved[side])
     });
     let reach = SHIFT_SECONDS * i64::from(sides[0].rate);
     let mut shifts = look.then(|| {
@@ -1343,7 +1477,7 @@ struct Report<'a> {
     /// is an object.
     unpaired: Vec<(usize, String, bool)>,
     better: Option<String>,
-    /// The share that differs at the shift that was found.
+    /// The share that differs at the shift that was tried.
     at_shift: Option<f64>,
 }
 
@@ -1368,6 +1502,18 @@ impl Report<'_> {
         Some((self.sides[0].length?, self.sides[1].length?)).filter(|(a, b)| a != b)
     }
 
+    /// The side without its audio that has events past the end of the other,
+    /// so that it is longer, though not known by how much.
+    fn goes_on(&self) -> Option<usize> {
+        let ends = self.sides.map(|side| side.length.map(|n| n as i64));
+        let latest = self.sides.map(|side| side.latest as i64);
+        match ends {
+            [None, Some(end)] if latest[0] >= end - self.offset => Some(0),
+            [Some(end), None] if latest[1] - self.offset >= end => Some(1),
+            _ => None,
+        }
+    }
+
     /// The pairs that differ, the one that does so for longest first.
     fn different(&self) -> Vec<&Pair> {
         let mut pairs: Vec<_> = self.walk.pairs.iter().filter(|pair| pair.any > 0).collect();
@@ -1376,7 +1522,7 @@ impl Report<'_> {
     }
 
     fn equal(&self) -> bool {
-        self.different().is_empty() && self.unpaired.is_empty() && self.lengths().is_none()
+        self.different().is_empty() && self.kinds().is_empty()
     }
 
     fn clean(&self) -> bool {
@@ -1395,7 +1541,10 @@ impl Report<'_> {
             ("metadata", any(|p| p.alone.0)),
             ("objects", one(true)),
             ("bed", one(false)),
-            ("length", self.lengths().is_some()),
+            (
+                "length",
+                self.lengths().is_some() || self.goes_on().is_some(),
+            ),
         ]
         .into_iter()
         .filter_map(|(kind, there)| there.then_some(kind))
@@ -1539,6 +1688,15 @@ impl Report<'_> {
             let way = if b < a { "shorter" } else { "longer" };
             writeln!(out, "Length:   B is {} samples {way} than A", a.abs_diff(b))?;
         }
+        if let Some(side) = self.goes_on() {
+            writeln!(
+                out,
+                "Length:   {} has events up to sample {}, past the end of {}, which are not compared",
+                ["A", "B"][side],
+                self.sides[side].latest,
+                ["A", "B"][1 - side]
+            )?;
+        }
         for (side, letter) in ["A", "B"].into_iter().enumerate() {
             let only: Vec<_> = (self.unpaired.iter())
                 .filter(|(of, ..)| *of == side)
@@ -1650,15 +1808,17 @@ impl Report<'_> {
                     self.beside()
                 )?;
             }
-            Some(Shift::Repeats(shift, matched, _)) => writeln!(
+            Some(Shift::Repeats(..)) => writeln!(
                 out,
-                "Shift:    not determined: the metadata repeats, and several shifts fit; {:+} samples brings the most arrivals together ({matched})",
-                total(shift)
+                "Shift:    not determined: the metadata repeats, and several shifts fit alike"
             )?,
             Some(Shift::NoOne(shift, matched, share)) => writeln!(
                 out,
-                "Shift:    not determined: no one shift fits; {:+} samples brings {matched} arrivals together ({:.0} %){}",
-                total(shift),
+                "Shift:    not determined: no one shift fits; {} brings {matched} arrivals together ({:.0} %){}",
+                match total(shift) {
+                    0 => "no shift at all".into(),
+                    by => format!("{by:+} samples"),
+                },
                 100.0 * share,
                 match self.at_shift {
                     Some(_) => ", and leaves more than half of the difference",
@@ -1667,7 +1827,7 @@ impl Report<'_> {
             )?,
             Some(Shift::Still) | None => writeln!(
                 out,
-                "Shift:    not determined: the metadata changes too seldom to show one"
+                "Shift:    not determined: the metadata comes to rest too seldom to show one"
             )?,
         }
         self.mapping(out)
@@ -1755,19 +1915,26 @@ pub(crate) fn run(
     let sides = [&a, &b];
     let offset = args.offset.unwrap_or_default();
     let pairing = Pairing::new(&a, &b, &args.map)?;
-    let mut walked = walk(sides, &pairing, offset, true)?;
+    let mut walked = walk(sides, &pairing, offset, None, true)?;
     let mut at_shift = None;
     if let Some(Shift::Found(shift, matched, share)) = walked.shift
-        && shift != 0
+        && (shift, offset) != (0, 0)
     {
+        let by = offset + shift;
         // where the two have no time in common under it, it is none
-        let then = walk(sides, &pairing, offset + shift, false).ok();
-        at_shift = then.as_ref().map(Walk::share);
-        let (now, left) = (
-            walked.apart(),
-            then.map_or(f64::INFINITY, |then| then.apart()),
-        );
-        if left >= now || left > SHIFT_LEAVES * now {
+        let span = common(sides, by);
+        let mut helps = by == 0;
+        if span.0 < span.1 {
+            let then = walk(sides, &pairing, by, None, false)?;
+            at_shift = Some(then.share());
+            // held to no shift and not to --offset, at which it is as true
+            if by != 0 {
+                let means = with_and_without(sides, &pairing, by, &then)?;
+                helps = means.iter().any(|[now, left]| left < now)
+                    && means.iter().all(|[now, left]| *left <= SHIFT_LEAVES * now);
+            }
+        }
+        if !helps {
             walked.shift = Some(Shift::NoOne(shift, matched, share));
         }
     }
@@ -1945,6 +2112,220 @@ mod tests {
         }
     }
 
+    /// What an element is at every sample before `end`, by the words of
+    /// docs/compare-metadata.md alone; `None` before its first event.
+    fn plainly(events: &[Update], id: u32, bed: bool, end: i64) -> Vec<Option<(Values, bool)>> {
+        let (mut from, mut goal) = ([0.0, 0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 0.0, 1.0]);
+        let (mut at, mut ramp, mut active, mut begun) = (0, 0, true, false);
+        let mut out = Vec::new();
+        for t in 0..end {
+            let gone = (t - at) as f64 / f64::from(ramp.max(1));
+            let mut now: Values = std::array::from_fn(|k| from[k] + (goal[k] - from[k]) * gone);
+            if t >= at + i64::from(ramp) {
+                now = goal;
+            }
+            let here = |e: &&Update| e.id == id && e.sample as i64 == t;
+            for event in events.iter().filter(here) {
+                let [x, y, z] = event.pos.unwrap_or([goal[0], goal[1], goal[2]]);
+                let gain = event.gain.map_or(goal[4], |db| 10f64.powf(db / 20.0));
+                goal = [x, y, z, event.size.unwrap_or(goal[3]), gain];
+                active = event.active.unwrap_or(active);
+                // one that is not given stays that of the event before
+                ramp = event.ramp.unwrap_or(ramp);
+                (at, from) = (t, now);
+            }
+            if at == t && !begun && events.iter().any(|e| here(&e)) {
+                begun = t == 0 || !bed;
+                from = if begun { goal } else { from };
+                begun = true;
+            }
+            if t >= at + i64::from(ramp) {
+                now = goal;
+            } else if at == t {
+                now = from;
+            }
+            out.push((begun || bed).then_some((now, active)));
+        }
+        out
+    }
+
+    /// A set of an LFE and two objects, of `frames` silent samples or without
+    /// audio.
+    fn made(folder: &Folder, name: &str, events: &[Update], frames: Option<i64>) -> PathBuf {
+        let atmos = folder.0.join(format!("{name}.atmos"));
+        let header = format!(
+            "\
+version: 0.5.1
+presentations:
+  - type: home
+    metadata: {name}.atmos.metadata
+    audio: {name}.atmos.audio
+    bedInstances:
+      - channels:
+          - channel: LFE
+            ID: 3
+    objects:
+      - ID: 10
+      - ID: 11
+"
+        );
+        let mut text = "\
+sampleRate: 48000
+events:
+"
+        .to_owned();
+        for e in events {
+            text += &format!("  - ID: {}\n    samplePos: {}\n", e.id, e.sample);
+            let fields = [
+                e.pos.map(|pos| format!("pos: {pos:?}")),
+                e.gain.map(|gain| format!("gain: {gain:?}")),
+                e.size.map(|size| format!("size: {size:?}")),
+                e.active.map(|active| format!("active: {active}")),
+                e.ramp.map(|ramp| format!("rampLength: {ramp}")),
+            ];
+            for field in fields.into_iter().flatten() {
+                text += &format!("    {field}\n");
+            }
+        }
+        std::fs::write(&atmos, header).unwrap();
+        std::fs::write(folder.0.join(format!("{name}.atmos.metadata")), text).unwrap();
+        let audio = folder.0.join(format!("{name}.atmos.audio"));
+        let _ = std::fs::remove_file(&audio);
+        if let Some(frames) = frames {
+            let mut caf = b"caff\0\x01\0\0desc\0\0\0\0\0\0\0\x20".to_vec();
+            caf.extend(48_000f64.to_be_bytes());
+            caf.extend(b"lpcm");
+            for word in [0u32, 9, 1, 3, 24] {
+                caf.extend(word.to_be_bytes());
+            }
+            caf.extend(b"data");
+            caf.extend((4 + 9 * frames).to_be_bytes());
+            caf.resize(caf.len() + 4 + 9 * frames as usize, 0);
+            std::fs::write(audio, caf).unwrap();
+        }
+        atmos
+    }
+
+    /// The whole command against a plain count: small sets that are the same,
+    /// differ in a field of one event, are late or have nothing in common.
+    #[test]
+    fn r21_p6_the_verdict_is_that_of_a_plain_count() {
+        let folder = Folder::new().unwrap();
+        let mut told = [0; 2];
+        for seed in 0..120 {
+            let mut dice = Dice(1000 + seed);
+            let mut set = || -> Vec<Update> {
+                let mut all = Vec::new();
+                for id in [3, 10, 11] {
+                    let mut own = events(&mut dice, 250);
+                    own.dedup_by_key(|e| e.0);
+                    all.extend(own.into_iter().map(|(t, update)| Update {
+                        id,
+                        sample: t as u64,
+                        ..update
+                    }));
+                }
+                all
+            };
+            let (a, other) = (set(), set());
+            let (mut b, mut offset) = (a.clone(), 0);
+            match dice.below(6) {
+                0 => b = other,
+                1 => {
+                    offset = 1 + dice.below(40) as i64;
+                    for event in b.iter_mut().filter(|e| e.sample > 0) {
+                        event.sample += offset as u64;
+                    }
+                }
+                2 => {}
+                how => {
+                    // the last event of all, or of one element
+                    let id = [3, 10, 11][dice.below(3) as usize];
+                    let of = |e: &&mut Update| how < 5 || e.id == id;
+                    let last = b.iter_mut().filter(of).max_by_key(|e| e.sample).unwrap();
+                    match dice.below(5) {
+                        0 => last.pos = Some([0.55, -0.35, 1.0]),
+                        1 => last.gain = Some(-13.0),
+                        2 => last.size = Some(0.6),
+                        3 => last.active = Some(!last.active.unwrap_or(true)),
+                        _ => last.ramp = Some(33),
+                    }
+                }
+            }
+            let latest = |of: &[Update]| of.iter().map(|e| e.sample as i64).max().unwrap();
+            let end = |of: &[Update]| {
+                let one = |id: u32| {
+                    let own = || of.iter().filter(move |e| e.id == id);
+                    let ramp = own().filter_map(|e| e.ramp).next_back().unwrap_or(0);
+                    own().map(|e| e.sample as i64).max().unwrap() + i64::from(ramp)
+                };
+                [3, 10, 11].map(one).into_iter().max().unwrap()
+            };
+            let long = latest(&a).max(latest(&b)) - 20 + dice.below(60) as i64;
+            let frames = [
+                [None; 2],
+                [Some(long), None],
+                [None, Some(long)],
+                [Some(long); 2],
+            ][dice.below(4) as usize];
+            let to = match frames {
+                [None, None] => end(&a).max(end(&b) - offset) + 1,
+                [frames_a, frames_b] => {
+                    let of_b = frames_b.map_or(i64::MAX, |n| n - offset);
+                    frames_a.unwrap_or(i64::MAX).min(of_b)
+                }
+            };
+            let longer = match frames {
+                [Some(n), None] => latest(&b) - offset >= n,
+                [None, Some(n)] => latest(&a) >= n - offset,
+                _ => false,
+            };
+            let args = Args {
+                metadata: Some(made(&folder, "b", &b, frames[1])),
+                metadata_track: None,
+                map: Vec::new(),
+                offset: Some(offset),
+                json: true,
+            };
+            let file = made(&folder, "a", &a, frames[0]);
+            let mut said = Vec::new();
+            let equal = run(&file, &args, &mut said, &mut io::sink()).unwrap();
+            let said: Value = serde_json::from_slice(&said).unwrap();
+            assert_eq!(said["compared"]["samples"], to, "seed {seed}");
+            let mut differs = longer;
+            for (k, id) in [3, 10, 11].into_iter().enumerate() {
+                let one = plainly(&a, id, id == 3, to);
+                let other = plainly(&b, id, id == 3, to + offset);
+                let gain = |v: &Values| 20.0 * v[4].max(1e-5).log10();
+                // a difference that is the least that counts can fall to
+                // either side of it by its last bit
+                let [least, most] = [1e-9, -1e-9].map(|bit| {
+                    let pairs = one.iter().zip(&other[offset as usize..]);
+                    let apart = pairs.filter(|pair| match pair {
+                        (Some((u, on)), Some((v, there))) => {
+                            on != there
+                                || (0..4).any(|k| (u[k] - v[k]).abs() > 0.001 + bit)
+                                || (gain(u) - gain(v)).abs() > 0.05 + bit
+                        }
+                        (one, other) => one.is_some() != other.is_some(),
+                    });
+                    apart.count()
+                });
+                let share = said["elements"][k]["time_share"].as_f64().unwrap();
+                let count = (share * to as f64).round() as usize;
+                assert!(
+                    (least..=most).contains(&count),
+                    "seed {seed}, {id}: {count} and not {least} to {most}"
+                );
+                assert_eq!(least > 0, most > 0, "seed {seed}, {id}");
+                differs |= least > 0;
+            }
+            assert_eq!(equal, !differs, "seed {seed}: {said}");
+            told[usize::from(equal)] += 1;
+        }
+        assert!(told.iter().all(|n| *n > 20), "{told:?}");
+    }
+
     #[test]
     fn r21_p6_means_are_those_of_the_lines() {
         let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
@@ -2031,7 +2412,7 @@ mod tests {
         let mut all: Vec<Place> = Vec::new();
         let mut held: Option<Place> = None;
         let mut close = |place: Option<Place>, t: i64| {
-            let there = |p: &Place| !p.counted && p.since <= t && t - p.sent >= STAYS;
+            let there = |p: &Place| !p.counted && t - p.since >= STAYS;
             all.extend(place.filter(there).filter(|p| p.since < end));
         };
         for (t, update) in events {
@@ -2153,19 +2534,29 @@ mod tests {
         let mut out = Vec::new();
         let mut sort = Sort::new(&mut out, 2);
         for (sample, id) in [(5, 0), (3, 1), (5, 2), (4, 3), (9, 4)] {
-            sort.take(event(sample, id)).unwrap().unwrap();
+            sort.take(event(sample, id)).unwrap();
         }
         // 3 and 4 are out: nothing before 4 is taken any more
-        assert!(sort.take(event(3, 5)).unwrap().is_err());
+        assert!(sort.take(event(3, 5)).is_err());
         let last = Update {
             ramp: Some(7),
             ..event(10, 6)
         };
-        sort.take(last).unwrap().unwrap();
-        assert_eq!(sort.finish().unwrap(), (6, 17));
+        sort.take(last).unwrap();
+        // an event without a rampLength has that of its element
+        sort.take(event(11, 6)).unwrap();
+        let sorted = Sorted {
+            events: 7,
+            latest: 11,
+            last: 18,
+        };
+        assert_eq!(sort.finish().unwrap(), sorted);
         let read = out.as_chunks::<EVENT>().0.iter().map(unpacked);
         let read: Vec<_> = read.map(|e| (e.sample, e.id)).collect();
-        assert_eq!(read, [(3, 1), (4, 3), (5, 0), (5, 2), (9, 4), (10, 6)]);
+        assert_eq!(
+            read,
+            [(3, 1), (4, 3), (5, 0), (5, 2), (9, 4), (10, 6), (11, 6)]
+        );
     }
 
     #[test]
