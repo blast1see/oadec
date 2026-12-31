@@ -145,6 +145,10 @@ fn placed(x: u8, y: u8, offset: u8) -> Vec<u8> {
 
 /// [`placed`], with what `part` has of its own.
 fn programme(x: u8, y: u8, offset: u8, part: Part) -> Vec<u8> {
+    described(x, y, offset, part).write().unwrap()
+}
+
+fn described(x: u8, y: u8, offset: u8, part: Part) -> Payload {
     let mut payload = Payload::dynamic(16);
     payload.program = Program::Mixed(MixedProgram {
         content_description: 0b1010,
@@ -210,7 +214,7 @@ fn programme(x: u8, y: u8, offset: u8, part: Part) -> Vec<u8> {
                 disable_per_object: None,
             })));
     }
-    payload.write().unwrap()
+    payload
 }
 
 /// `frame` with the flag of the JOC extension cleared in its `addbsi`: the
@@ -2820,6 +2824,14 @@ impl ObjectSink for Player {
             }
             ObjectEvent::Metadata(update) => {
                 self.matched.push(update.matched_columns);
+                // of other columns than the programme has, the channels before
+                // the objects not counted among them
+                let columns = self.config.as_ref().unwrap().columns.iter();
+                let ahead = |c: &&ObjectColumn| matches!(c, ObjectColumn::Channel { .. });
+                let columns = columns.len() - columns.clone().filter(ahead).count();
+                if update.matched_columns < columns || update.payload.object_count != columns {
+                    return Ok(());
+                }
                 let renderer = self.renderer.as_mut().unwrap();
                 let (oamd, from) = (update.payload, update.first_sample);
                 let offset = u64::from(update.container_offset);
@@ -2897,14 +2909,28 @@ fn render_as_streamed(tag: &str, bytes: &[u8]) -> Set {
 /// renders. An error is counted where the render has a fault, and nowhere else
 /// but for what a counter shows to be missing.
 fn plays_as_rendered(tag: &str, bytes: &[u8]) -> Player {
+    plays_as(tag, bytes, bytes, 0..0)
+}
+
+/// [`plays_as_rendered`], the sound that of a render of `clean`, whose frames
+/// are others at the rows `other`: the dither of a frame goes by its last
+/// bytes.
+fn plays_as(tag: &str, bytes: &[u8], clean: &[u8], other: std::ops::Range<usize>) -> Player {
     let (end, player) = heard(bytes, &leading());
     let Ok(ObjectEnd::Complete(stats)) = end else {
         panic!("{tag}: {end:?}")
     };
     let set = render_as_streamed(tag, bytes);
-    assert_eq!(player.rows.len(), set.rows.len(), "{tag}");
-    let far = apart(&player.rows, &set.rows, 0..set.rows.len());
-    assert!(far <= 1.0 / f64::from(1 << 20), "{tag}: {far}");
+    let clean = render_as_streamed(tag, clean).rows;
+    assert_eq!(player.rows.len(), clean.len(), "{tag}");
+    for (rows, most) in [
+        (0..other.start, 1 << 20),
+        (other.clone(), 1 << 15),
+        (other.end..clean.len(), 1 << 20),
+    ] {
+        let far = apart(&player.rows, &clean, rows);
+        assert!(far <= 1.0 / f64::from(most), "{tag}: {far}");
+    }
     let missing = |e: &&String| e.starts_with("Finding(Gap") && e.contains(" bytes: 0,");
     let missing = player.events.iter().filter(missing).count();
     assert_eq!(
@@ -2942,11 +2968,6 @@ fn r21_p8b_a_receiver_plays_the_channels_a_stream_begins_with() {
         ),
         // with a fault, which is told
         ("lost", runs(&[(Flat, 4), (Damaged, 1), (Back, 9)]), (5, 0)),
-        (
-            "missing",
-            runs(&[(Flat, 4), (Missing, 1), (Back, 9)]),
-            (5, 0),
-        ),
         ("hurt", runs(&[(Damaged, 1), (Flat, 5), (Back, 8)]), (6, 0)),
         (
             "size",
@@ -3000,11 +3021,9 @@ fn r21_p8b_a_receiver_plays_the_channels_a_stream_begins_with() {
 #[test]
 fn r21_p8b_damaged_payloads_among_the_channels_end_nothing() {
     let at = |unit: u64| (unit, unit * FRAME as u64);
-    for (objects, begins) in [(Back, vec![at(7)]), (Whole, vec![at(3), at(7)])] {
-        let parts = runs(&[(Flat, 3), (WrongSize, 1), (Flat, 3), (objects, 6)]);
-        let player = plays_as_rendered("p8b-among", &stream(&parts));
-        assert_eq!(player.begins, begins);
-    }
+    let parts = runs(&[(Flat, 3), (WrongSize, 1), (Flat, 3), (Whole, 6)]);
+    let player = plays_as_rendered("p8b-among", &stream(&parts));
+    assert_eq!(player.begins, [at(3), at(7)]);
 }
 
 /// The channels before the objects can be others than those the objects are
@@ -3028,13 +3047,128 @@ fn r21_p8b_the_channels_ahead_can_be_others_than_those_of_the_objects() {
     assert_eq!(channels(&player), 8);
     let player = plays_as_rendered("p8b-two", &[&two[..], &scene].concat());
     assert_eq!(channels(&player), 6);
+    let told = |e: &&String| e.contains("did not carry the active channel layout");
     let player = plays_as_rendered("p8b-more", &[&seven[..], &scene].concat());
     assert_eq!(channels(&player), 6);
+    // the channels of its dependent frames are not heard, which is told
+    let ahead = independent(&seven).len();
+    assert_eq!(player.events.iter().filter(told).count(), ahead);
     // channels that become fewer can have lost a substream
     let flat = stream(&[Flat; 6]);
     let player = plays_as_rendered("p8b-fewer-later", &[&flat[..], &two, &scene].concat());
-    let told = |e: &&String| e.contains("did not carry the active channel layout");
     assert_eq!(player.events.iter().filter(told).count(), 1);
+}
+
+/// A channel ahead has a column where the objects are made of it, and not for
+/// being a loudspeaker of the beds: the LFE of 5.1 has none before objects made
+/// of five channels.
+#[test]
+fn r21_p8b_a_channel_ahead_is_one_the_objects_are_made_of() {
+    let mut oamd = described(0, 62, 0, Back);
+    oamd.object_count = 15;
+    let ElementBody::Object(object) = &mut oamd.elements[0].body else {
+        panic!("{oamd:?}")
+    };
+    object.objects.remove(3);
+    let Program::Mixed(program) = &mut oamd.program else {
+        panic!("{oamd:?}")
+    };
+    program.beds = vec![Bed::Standard(0b11_0100_0000)];
+    let oamd = oamd.write().unwrap();
+    let gains = vec![vec![0.5; 5]; 15];
+    let five = plain("5.0", 8);
+    let objects = carrier::with_containers(&five, |g| {
+        let spec = PayloadSpec::dense_static(3, &gains, Quant::Coarse, 2, g as u16 + 8);
+        let joc = write_joc(&spec);
+        Some(carrier::emdf_container(&[
+            (PAYLOAD_ID_OAMD, &oamd),
+            (PAYLOAD_ID_JOC, &joc),
+        ]))
+    })
+    .unwrap();
+    plays_as_rendered("p8b-five", &[&five[..], &objects].concat());
+    let (two, ahead) = (plain("2.0", 8), plain("5.1", 8));
+    let (end, _) = heard(&[&two[..], &ahead, &objects].concat(), &leading());
+    let Ok(ObjectEnd::Stopped { change, .. }) = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!((change.unit, change.reason), (8, ObjectStopReason::Columns));
+    let (end, _) = heard(&[&ahead[..], &objects].concat(), &leading());
+    assert!(matches!(end, Err(ObjectError::Decode(_))), "{end:?}");
+}
+
+/// Metadata of another programme before the first objects says nothing of
+/// theirs: they are heard as without it, though a render of the stream has
+/// them silent, and of all the payloads it alone is told as damage.
+#[test]
+fn r21_p8b_metadata_of_others_before_the_objects_shuts_none_out() {
+    for (before, other, behind) in [(4, Missing, 0), (3, WrongSize, 3)] {
+        let parts = [(Flat, before), (other, 1), (Flat, behind), (Back, 9)];
+        let bytes = stream(&runs(&parts));
+        let ahead = before + 1 + behind;
+        let clean = stream(&runs(&[(Flat, ahead), (Back, 9)]));
+        // the rows the frame overlaps
+        let own = before * FRAME - DECODER_DELAY..(before + 1) * FRAME;
+        let player = plays_as("p8b-others", &bytes, &clean, own);
+        assert_eq!(player.begins, [(ahead as u64, (ahead * FRAME) as u64)]);
+        assert_eq!(player.matched[..2], [0, 16]);
+        let told = |e: &&String| e.contains("OAMD does not match");
+        assert_eq!(player.events.iter().filter(told).count(), 1, "{other:?}");
+        // beside the payload of JOC that is missing or wrong
+        let told = |e: &&String| e.contains("invalid EMDF, OAMD or JOC payload");
+        assert_eq!(player.events.iter().filter(told).count(), 1, "{other:?}");
+        let loud = |rows: &[Vec<f64>]| {
+            let rows = rows[(ahead + 3) * FRAME..].iter().flatten();
+            rows.fold(0.0, |loud: f64, v| loud.max(v.abs()))
+        };
+        assert!(loud(&player.rows) > 0.1);
+        assert!(loud(&render_as_streamed("p8b-shut-out", &bytes).rows) < 1e-6);
+    }
+}
+
+/// A payload of JOC without metadata begins no objects, and none end behind
+/// it.
+#[test]
+fn r21_p8b_matrices_without_metadata_begin_no_objects() {
+    let parts = runs(&[(Flat, 4), (Placeless, 2), (Flat, 4), (Back, 6)]);
+    let player = plays_as_rendered("p8b-matrices", &stream(&parts));
+    assert_eq!(player.begins, [(10, 10 * FRAME as u64)]);
+}
+
+/// The objects begin where their container has their metadata in the frame.
+#[test]
+fn r21_p8b_the_objects_begin_at_the_place_of_their_container() {
+    let gains = vec![vec![0.5; 5]; 15];
+    let oamd = placed(0, 62, 10);
+    let bytes = carrier::with_containers(&stream(&[Back; 6]), |g| {
+        let spec = PayloadSpec::dense_static(3, &gains, Quant::Coarse, 2, g as u16 + 8);
+        let joc = write_joc(&spec);
+        let payloads = [(PAYLOAD_ID_OAMD, &oamd[..]), (PAYLOAD_ID_JOC, &joc)];
+        Some(carrier::emdf_container_at(500, &payloads))
+    });
+    let bytes = [stream(&[Flat; 4]), bytes.unwrap()].concat();
+    let player = plays_as_rendered("p8b-offset", &bytes);
+    assert_eq!(player.begins, [(4, 4 * FRAME as u64 + 500 + 320)]);
+}
+
+/// What is read ahead goes by the same rule for checksums as the delivery:
+/// where damaged frames are decoded, the stream begins with their objects.
+#[test]
+fn r21_p8b_damaged_frames_that_are_decoded_are_read_ahead_so() {
+    let bytes = stream(&runs(&[(Damaged, 2), (Flat, 4), (Back, 6)]));
+    let of = |on: bool| {
+        let mut options = ObjectStreamOptions::default();
+        options.leading_channels = on;
+        options.on_crc_error = Some(OnCrcError::Decode);
+        heard(&bytes, &options)
+    };
+    let ((end, with), (_, without)) = (of(true), of(false));
+    let Ok(ObjectEnd::Stopped { change, .. }) = end else {
+        panic!("{end:?}")
+    };
+    // the scene's own payloads, and those of another programme behind them
+    assert_eq!((change.unit, change.reason), (6, ObjectStopReason::Columns));
+    assert!(with.events == without.events);
 }
 
 /// A delivery is of one part with objects: it ends where they do, as it does

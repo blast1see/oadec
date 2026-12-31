@@ -858,7 +858,9 @@ options.leading_channels = true;
 
 The columns of `Opened` are then those of the programme and, behind them, an
 `ObjectColumn::Channel` for each channel the objects are made of. A part with
-fewer channels leaves the others silent. The PCM has the sound of the channels
+fewer channels leaves the others silent. Of one that has more in dependent
+substreams the independent substream is heard, which carries the whole sound,
+and each of its groups is told as `Damaged`. The PCM has the sound of the channels
 in those columns from the first sample on, with zeros in the columns of the
 programme, and crosses over to the objects by itself, in the 256 samples from
 the place where their metadata has them first. A receiver has three things to
@@ -866,7 +868,12 @@ do:
 
 - play an `ObjectColumn::Channel` at its loudspeaker as it is. It has no id, no
   metadata, no trim and no bed distribution. The columns a payload describes,
-  and its `matched_columns`, do not count it;
+  and its `matched_columns`, do not count it: a payload is of this programme
+  where its `matched_columns` and its `object_count` are both the number of the
+  columns that are no `Channel`. Any other stays off the timeline, which would
+  take the programme of a first one that came before the objects and refuse
+  theirs. The reader tells such a payload as `Damaged`, and those of the
+  objects not;
 - at the finding `ObjectsBegin`, which comes before the metadata that places the
   objects, forget what was said of the elements: `timeline.current.clear()`, no
   trims, no bed distribution;
@@ -875,16 +882,21 @@ do:
   channels go out in the meantime. In `oadec-render` this and the point before
   are `Renderer::begin_anew`, and the columns are `Renderer::add_channels`.
 
-What is played so is the render of the stream. As without the option, a call
-delivers one part with objects: where they end it stops with `JocEnded`. Where
-the channels before them come to one that has no loudspeaker among those of the
-beds it stops with `Columns`, and a stream that begins with such a channel is
-refused with an error of decoding.
+What is played so is the render of the stream, but behind a payload of another
+programme before the first objects: `--render` takes that for the programme and
+has the objects silent. As without the option, a call delivers one part with
+objects: where they end it stops with `JocEnded`. Every channel of the
+independent substream before them has to be one the objects are made of: 5.1
+before objects made of 5.0 is not, for its LFE. Where the channels come to
+another it stops with `Columns`, and a stream that begins with one is refused
+with an error of decoding. So it is where a channel the objects are made of has
+no loudspeaker among those of the beds.
 
 The columns are known when the first objects are. Until then the syncframes of
 such a stream are held and nothing is delivered, a finding neither: 64 MiB with
 what is kept beside them, which is more than half an hour at 256 kb/s. Past that
-the call returns `ObjectsTooFar`. A stream of channels alone is `NoObjects` once
+the call returns `ObjectsTooFar`. Where all of that is damage and no channels
+alone have come yet, it goes on as without the option. A stream of channels alone is `NoObjects` once
 it has ended or is known to be one. A stream that begins with objects is
 delivered as without the option and no later, and TrueHD does not know it.
 

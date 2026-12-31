@@ -430,8 +430,19 @@ impl Leading {
         Ok(self.frames.take(&frame.input())? || self.is_full())
     }
 
+    /// Bytes that are no syncframe, held as [`JocStream::gap`] takes them:
+    /// what is skipped up to the next syncframe is one gap, in however many
+    /// pieces it is told. So there are no more gaps than frames, whose count
+    /// [`HELD`] bounds, and one.
     pub(crate) fn gap(&mut self, gap: Ac3Gap) {
-        self.hold(Held::Gap(gap));
+        if gap.bytes == 0 {
+            return;
+        }
+        if let Some(Held::Gap(before)) = self.held.back_mut() {
+            before.bytes += gap.bytes;
+        } else {
+            self.hold(Held::Gap(gap));
+        }
     }
 
     /// The stream has ended.
@@ -740,6 +751,72 @@ mod tests {
                 assert_eq!(events.0, 0);
             }
             assert!(come.load(Ordering::Relaxed) <= most, "{come:?} for {most}");
+        }
+        // and frames whose headers do not read by the same count
+        let one = &five[..five.len() / 12];
+        let mut leading = Leading::new(OnCrcError::Conceal);
+        let lost = |n: usize| LostFrame {
+            offset: (n * one.len()) as u64,
+            bytes: one,
+            header: FrameHeader::parse(one).unwrap(),
+            chanmap: None,
+        };
+        let full = (0..HELD / one.len()).find(|&n| leading.lost(&lost(n)).unwrap());
+        assert_eq!(full, Some((HELD - 1) / (one.len() + size_of::<Held>())));
+    }
+
+    /// Skipped bytes take no more room for being skipped in pieces, whatever a
+    /// stream of them has before it.
+    #[test]
+    fn r21_p8b_bytes_that_are_skipped_are_held_as_one_gap() {
+        struct Holds(Leading, usize);
+        impl crate::pipeline::Stage for Holds {
+            fn unit(&mut self, unit: &crate::pipeline::UnitRef<'_>) -> Result<()> {
+                let crate::pipeline::Head::Ac3(header) = unit.head else {
+                    panic!("no syncframe")
+                };
+                let input = FrameInput::new(unit.bytes, header).at(unit.offset);
+                self.0.frame(&input, unit.crc)?;
+                Ok(())
+            }
+
+            fn gap(&mut self, gap: &Ac3Gap) {
+                self.0.gap(*gap);
+                self.1 += 1;
+            }
+
+            fn finish(&mut self, _: &crate::pipeline::PassEnd) -> Result<()> {
+                self.0.finish()
+            }
+        }
+        let five = fixture("eac3-51-hybrid-coupled.ec3");
+        let one = &five[..five.len() / 12];
+        // each a sync word whose header does not read
+        let none = [0x0B, 0x77, 0xFF, 0xFF, 0xFF, 0xFF].repeat(5000);
+        for (bytes, most, gaps) in [
+            (none.clone(), 1, 1),
+            ([one, &none].concat(), 2, 1),
+            ([one, &none, one, one, &none, one].concat(), 6, 2),
+        ] {
+            let once = crate::pipeline::Once::new(Cursor::new(bytes)).unwrap();
+            let mut holds = Holds(Leading::new(OnCrcError::Conceal), 0);
+            crate::pipeline::Pass::run(once, "gaps", None, &mut [&mut holds]).unwrap();
+            assert!(holds.1 > 5000, "{} gaps are told", holds.1);
+            // as a pass can close with
+            holds.0.gap(Ac3Gap {
+                offset: 0,
+                sync_error: true,
+                bytes: 0,
+            });
+            assert_eq!(holds.0.held.len(), most);
+            let gap = |held: &Held| match held {
+                Held::Gap(gap) => Some(gap.bytes as usize),
+                _ => None,
+            };
+            let skipped: Vec<_> = holds.0.held.iter().filter_map(gap).collect();
+            assert_eq!(skipped, vec![none.len(); gaps]);
+            let frames = (most - gaps) * one.len();
+            assert_eq!(holds.0.size, frames + most * size_of::<Held>());
         }
     }
 

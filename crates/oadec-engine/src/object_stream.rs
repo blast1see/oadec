@@ -787,10 +787,17 @@ impl<'a> Delivery<'a> {
                 .timeline
                 .payload_start(base, u64::from(p.offset), &p.oamd);
             let size_ok = damf::is_whole(&p.oamd);
+            // before the first objects behind channels one of another
+            // programme says nothing of theirs, and is not the first
+            let own = self.programme.as_ref().expect("configuration opened");
+            let others = pcm.programme_columns() < pcm.columns.len() && !own.is_of(&p.oamd.program);
             // every payload an object decode counts as an error, once
-            let pushed = self
-                .timeline
-                .push(&p.oamd, base, u64::from(p.offset), |_| {});
+            let pushed = if others {
+                Err(ProgramError::ProgramChanged(String::new()))
+            } else {
+                self.timeline
+                    .push(&p.oamd, base, u64::from(p.offset), |_| {})
+            };
             if let Err(e) = pushed {
                 let reason = match e {
                     ProgramError::NoObjectElement => "incomplete OAMD payload",
@@ -1171,5 +1178,28 @@ mod tests {
         let mut rows = Vec::new();
         prepare_truehd_rows(&mut rows, &pcm, 3, false);
         assert_eq!(rows, [0x7f_ffff, -0x80_0000, 9]);
+    }
+
+    /// The channels ahead of the objects are no programme: without an element
+    /// there is nothing to open.
+    #[test]
+    fn r21_p8b_channels_ahead_are_no_programme() {
+        struct Unopened;
+        impl ObjectSink for Unopened {
+            fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+                panic!("{event:?}")
+            }
+        }
+        let none = Program {
+            beds: Vec::new(),
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let mut sink = Unopened;
+        let mut delivery = Delivery::new(&mut sink);
+        let end = delivery.open(ObjectCodec::Eac3Joc, 48_000, none, &[BedChannel::L]);
+        let end = end.unwrap_err().downcast::<ObjectError>();
+        assert!(matches!(end, Ok(ObjectError::NoObjects)), "{end:?}");
     }
 }
