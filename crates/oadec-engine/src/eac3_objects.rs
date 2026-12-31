@@ -2128,10 +2128,12 @@ impl JocStream {
 
     /// Tells the bytes skipped before the group that begins at `start`, and
     /// those of its own frames. `lack` is what the sequence counter shows is
-    /// missing before the group, in samples ([`JocCounter::frame`]).
+    /// missing before the group, in samples ([`JocCounter::frame`]), and `at`
+    /// the sample the group begins at.
     fn tell_gaps(
         &mut self,
         unit: u64,
+        at: u64,
         start: u64,
         mut lack: Option<Option<u32>>,
         out: &mut Delivery<'_>,
@@ -2142,10 +2144,10 @@ impl JocStream {
         for Skipped { gap, group } in told {
             // a syncframe whose header does not read has its place
             let samples = if group.is_none() { lack.take() } else { None };
-            out.gap(unit, gap.offset, gap.bytes, samples.flatten())?;
+            out.gap_at(at, unit, gap.offset, gap.bytes, samples.flatten())?;
         }
         if let Some(samples) = lack {
-            out.gap(unit, start, 0, samples)?;
+            out.gap_at(at, unit, start, 0, samples)?;
         }
         Ok(())
     }
@@ -2193,7 +2195,7 @@ impl JocStream {
             if let Some(reason) = change {
                 self.flush(out)?;
                 self.tell_left_out(frame, out)?;
-                self.tell_gaps(unit, frame.offset, lack, out)?;
+                self.tell_gaps(unit, base, frame.offset, lack, out)?;
                 out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
                 self.report_decoder(out);
                 return out.stop(unit, frame.offset, reason);
@@ -2201,7 +2203,7 @@ impl JocStream {
         }
         self.core_samples = base;
         self.tell_left_out(frame, out)?;
-        self.tell_gaps(unit, frame.offset, lack, out)?;
+        self.tell_gaps(unit, base, frame.offset, lack, out)?;
         out.damaged(
             unit,
             frame.leading_crc_frames,
@@ -2320,7 +2322,8 @@ impl JocStream {
         self.groups(out)?;
         self.tell_silence(out)?;
         let unit = self.last_group.map_or(0, |unit| unit + 1);
-        self.tell_gaps(unit, u64::MAX, None, out)?;
+        // the samples held are out: nothing is ahead of the delivery
+        self.tell_gaps(unit, out.samples(), u64::MAX, None, out)?;
         self.report_decoder(out);
         Ok(())
     }
@@ -4169,7 +4172,7 @@ mod tests {
             stream.gaps.push_back(skipped(400, group));
             let mut gaps = Gaps::default();
             stream
-                .tell_gaps(3, 500, Some(Some(1536)), &mut Delivery::new(&mut gaps))
+                .tell_gaps(3, 0, 500, Some(Some(1536)), &mut Delivery::new(&mut gaps))
                 .unwrap();
             assert_eq!(gaps.0, told);
         }

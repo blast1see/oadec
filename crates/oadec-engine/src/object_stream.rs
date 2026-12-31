@@ -16,7 +16,8 @@
 //!   a column since the start of the call. A gap adds none. The container
 //!   offset of a payload is already in [`OamdRef::first_sample`]. That of a
 //!   finding is how much was delivered when it was told, which for JOC is
-//!   behind the place it is about ([`ObjectFinding::Gap`]).
+//!   behind the place it is about; a gap has its place beside it, as
+//!   `at_sample` ([`ObjectFinding::Gap`]).
 //! - **Damage.** It is told as an [`ObjectFinding`] and not muted: a burst
 //!   after missing access units of a TrueHD stream is delivered, where a
 //!   decode to files mutes it ([`crate::burst`]). What is done about it is the
@@ -360,10 +361,9 @@ pub enum ObjectFinding<'a> {
         unit: u64,
         /// The samples delivered when this is told; the axis goes on without
         /// the gap. For TrueHD that is the place of the gap. For JOC it is
-        /// behind the place, as the synthesis still holds samples of the
-        /// groups before it and the silence a stream begins with may not be
-        /// delivered yet: the place is the [`OamdRef::base_sample`] of the
-        /// metadata of `unit`, where that unit brings any.
+        /// behind the place, which is `at_sample`, as the synthesis still
+        /// holds samples of the groups before it and the silence a stream
+        /// begins with may not be delivered yet.
         first_sample: u64,
         /// The first byte skipped, or of the unit after the gap where no
         /// bytes were.
@@ -373,6 +373,12 @@ pub enum ObjectFinding<'a> {
         /// Samples of each column that are missing, at the rate of the
         /// stream; `None` where that is not known.
         samples: Option<u32>,
+        /// The place of the gap on the delivered PCM axis: the first sample of
+        /// `unit`, which is the [`OamdRef::base_sample`] of its metadata where
+        /// it brings any. Behind the last unit it is the samples delivered. At
+        /// the unit a JOC delivery stops before, the axis ends 256 samples
+        /// short of it, the delay of the decoder.
+        at_sample: u64,
     },
     /// The carrier of an E-AC-3 frame group, told for every group, the sound
     /// ones too.
@@ -614,8 +620,20 @@ impl<'a> Delivery<'a> {
         Ok(())
     }
 
+    /// Tells a gap whose place is where the delivery is.
     pub(crate) fn gap(
         &mut self,
+        unit: u64,
+        offset: u64,
+        bytes: u64,
+        samples: Option<u32>,
+    ) -> anyhow::Result<()> {
+        self.gap_at(self.samples(), unit, offset, bytes, samples)
+    }
+
+    pub(crate) fn gap_at(
+        &mut self,
+        at_sample: u64,
         unit: u64,
         offset: u64,
         bytes: u64,
@@ -627,6 +645,7 @@ impl<'a> Delivery<'a> {
             offset,
             bytes,
             samples,
+            at_sample,
         })
     }
 

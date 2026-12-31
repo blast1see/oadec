@@ -800,11 +800,15 @@ or after the final PCM if no group follows. JOC rows can arrive after the
 group that describes them.
 
 The `first_sample` of a finding is how many samples were delivered when it was
-told. For a TrueHD `Gap` that is its place. For a JOC `Gap` it is behind the
+told. The place of a `Gap` is its `at_sample`: the first sample of the unit it
+names, which is the `base_sample` of the metadata of that unit where it brings
+any. For TrueHD the two are one number. For JOC `first_sample` is behind the
 place, because the synthesis still holds samples of the groups before it, and
-before `Opened` the silence the stream begins with is not delivered yet. The
-place of a gap is the `base_sample` of the metadata of the unit it names, where
-that unit brings any.
+before `Opened` the silence the stream begins with is not delivered yet. Behind
+the last unit both are the samples delivered. Before the unit at which a JOC
+delivery stops, `at_sample` is where that unit would have begun, 256 samples
+past the last one delivered: the delay of the decoder, which a stop takes off
+the end as a file decode does.
 
 Damage is told and not muted. `oadec decode` mutes a burst after missing access
 units of a TrueHD stream ([After a loss](truehd.md#after-a-loss)) unless it is given
