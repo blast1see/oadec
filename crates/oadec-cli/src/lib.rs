@@ -48,7 +48,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
 use crate::args::TrimModeArg;
 use crate::args::{
@@ -91,6 +91,33 @@ struct Cli {
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     track: Option<u64>,
+}
+
+/// The commands that read no track ([`reads_no_track`]) and so refuse
+/// `--track`: their help leaves it out.
+const WITHOUT_TRACK: [&str; 9] = [
+    "thd-demux",
+    "eac3-fields",
+    "repair",
+    "eac3-ecpl-inject",
+    "eac3-joc-config",
+    "eac3-joc-offset",
+    "master-check",
+    "rules",
+    "atmos-author",
+];
+
+/// The command line of [`Cli`], with `--track` hidden where it is refused. It
+/// is still taken there, for the refusal to say why.
+fn command_line() -> clap::Command {
+    let cli = Cli::command();
+    let hidden = cli
+        .get_arguments()
+        .find(|arg| arg.get_id() == "track")
+        .map(|arg| arg.clone().hide(true));
+    WITHOUT_TRACK.into_iter().fold(cli, |cli, name| {
+        cli.mut_subcommand(name, |command| command.args(&hidden))
+    })
 }
 
 /// The longest length `--expected-seconds` takes, some 31 years.
@@ -1404,7 +1431,8 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    let cli = Cli::parse_from(args);
+    let cli = Cli::from_arg_matches(&command_line().get_matches_from(args))
+        .unwrap_or_else(|e| e.format(&mut command_line()).exit());
     TRACK.set(OfTrack {
         wanted: cli.track,
         ..OfTrack::default()
@@ -2576,6 +2604,50 @@ mod mkv;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--track` is in the help of every command that reads a track, and of
+    /// no other.
+    #[test]
+    fn r21_p10_the_help_has_the_track_where_it_is_read() {
+        let lines = [
+            "info f",
+            "verify f",
+            "au f --index 0",
+            "emdf f",
+            "oamd f",
+            "decode f -o o",
+            "compare f --reference g",
+            "eac3-blocks f --frame 0",
+            "eac3-fields f --json",
+            "atmos-author f -o o",
+            "thd-demux f -o o",
+            "eac3-ecpl-inject f -o o",
+            "eac3-joc-config f -o o --dmx-config 0",
+            "eac3-joc-offset f -o o --offset-ts-bits 0",
+            "repair f -o o",
+            "master-check f",
+            "rules",
+        ];
+        let mut told = Vec::new();
+        for line in lines {
+            let line: Vec<&str> = std::iter::once("oadec").chain(line.split(' ')).collect();
+            let reads = reads_no_track(&Cli::try_parse_from(&line).unwrap().command).is_none();
+            for long in ["-h", "--help"] {
+                let help = command_line().try_get_matches_from(["oadec", line[1], long]);
+                let help = help.unwrap_err().to_string();
+                assert!(help.contains("Usage: oadec"), "{help}");
+                assert_eq!(help.contains("--track <N>"), reads, "{help}");
+            }
+            told.push(line[1].to_owned());
+        }
+        let commands = Cli::command();
+        let mut all: Vec<_> = commands.get_subcommands().map(|c| c.get_name()).collect();
+        all.sort_unstable();
+        told.sort_unstable();
+        assert_eq!(told, all, "a command without a line here");
+        let own = command_line().render_help().to_string();
+        assert!(own.contains("--track <N>"), "{own}");
+    }
 
     /// A track is out of reach of a command that is not on the list of those
     /// that read one, whichever way it goes for it.

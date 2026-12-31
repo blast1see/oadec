@@ -16984,6 +16984,18 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-cli/tests/cli_burst.rs',
      '#[path = "support/schema.rs"]\nmod schema;\n',
      '#[path = "support/schema.rs"]\nmod schema;\n#[cfg(any())]\nmod held {\n    #[path = "../support/schema.rs"]\n    mod schema;\n}\n'),
+    ('r21-p10-the-help-has-a-track-that-is-refused',
+     'crates/oadec-cli/src/lib.rs',
+     '        .map(|arg| arg.clone().hide(true));\n',
+     '        .map(|arg| arg.clone().hide(false));\n'),
+    ('r21-p10-the-help-of-a-command-has-lost-its-track',
+     'crates/oadec-cli/src/lib.rs',
+     'const WITHOUT_TRACK: [&str; 9] = [\n    "thd-demux",\n',
+     'const WITHOUT_TRACK: [&str; 10] = [\n    "decode",\n    "thd-demux",\n'),
+    ('r21-p10-the-command-line-is-read-without-the-hidden-track',
+     'crates/oadec-cli/src/lib.rs',
+     'Cli::from_arg_matches(&command_line().get_matches_from(args))',
+     'Cli::from_arg_matches(&Cli::command().get_matches_from(args))'),
 ]
 
 
