@@ -1240,6 +1240,31 @@ fn r21_p1_a_substream_that_ends_in_silence_left_out_is_no_fault() {
     }
 }
 
+/// The metadata alone is that of the decode of the samples where silence is
+/// left out: behind channels alone, and with objects that move after it.
+#[test]
+fn r21_p1_the_metadata_alone_is_that_of_the_samples() {
+    let mut parts = with(Bare, 0..4);
+    parts[20..].fill(Back);
+    let bytes = stream(&parts);
+    let frames = independent(&bytes);
+    let short = eight_bytes_of(frames[0]);
+    let mut bytes = [frames[..8].concat(), short.repeat(300)].concat();
+    for pair in frames[8..].chunks(2) {
+        // the first of the damaged frames is the end of the sound before
+        bytes.extend([pair.concat(), short.repeat(4)].concat());
+    }
+    let samples = damf("samples-of-silence", &bytes);
+    samples.says("left out");
+    let alone = metadata_only("metadata-of-silence", &bytes);
+    alone.says("left out");
+    assert!(alone.metadata == samples.metadata);
+    assert_eq!(
+        (alone.partial, alone.missing),
+        (samples.partial, samples.missing)
+    );
+}
+
 /// One that is lost out of a programme that goes on is a fault for as long as
 /// it is away: its payloads are missing, or its channels.
 #[test]

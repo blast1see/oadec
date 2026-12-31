@@ -1551,17 +1551,22 @@ fn r21_p1_a_group_left_out_says_the_channels_it_would() {
     // damaged, and of a substream that is not known: the channels of the first
     // group are not either
     let dependent = eight_bytes_of(&tones()[0][1]);
-    let mut frames = vec![sound[0].clone(), dependent];
-    frames.extend(std::iter::repeat_n(short, 300));
-    frames.extend([mono, sound[1].clone(), sound[2].clone()]);
-    let limited = limited(&frames, choose(None).unwrap(), false);
-    let whole = run(&frames, choose(None));
-    assert_eq!((limited.groups.len(), whole.groups.len()), (3, 4));
-    assert_eq!(limited.groups[1].groups_left_out, 1);
-    for (kept, all) in limited.groups[1..].iter().zip(&whole.groups[2..]) {
-        assert_eq!(kept.layout.channels, all.layout.channels);
-        for ch in 0..all.channels() {
-            assert_eq!(kept.channel(ch), all.channel(ch), "channel {ch}");
+    for unknown in [false, true] {
+        let mut frames = vec![sound[0].clone(), dependent.clone()];
+        frames.extend(std::iter::repeat_n(short.clone(), 300));
+        frames.push(mono.clone());
+        // nor are those of the one left out, with such a frame of its own
+        frames.extend(unknown.then(|| dependent.clone()));
+        frames.extend([sound[1].clone(), sound[2].clone()]);
+        let limited = limited(&frames, choose(None).unwrap(), false);
+        let whole = run(&frames, choose(None));
+        assert_eq!((limited.groups.len(), whole.groups.len()), (3, 4));
+        assert_eq!(limited.groups[1].groups_left_out, 1);
+        for (kept, all) in limited.groups[1..].iter().zip(&whole.groups[2..]) {
+            assert_eq!(kept.layout.channels, all.layout.channels, "{unknown}");
+            for ch in 0..all.channels() {
+                assert_eq!(kept.channel(ch), all.channel(ch), "channel {ch}");
+            }
         }
     }
 }

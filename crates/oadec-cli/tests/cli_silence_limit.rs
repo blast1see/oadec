@@ -459,6 +459,9 @@ fn r21_p1_the_metadata_alone_leaves_out_what_the_samples_do() {
         bytes.extend(short.repeat(4));
         bytes.extend(sound[2..4].concat());
     }
+    // more than is held of a pipe, which can be read once behind that
+    bytes.extend(sound.concat());
+    assert!(bytes.len() > 64 << 10);
     let named = dir.join("in.ec3");
     std::fs::write(&named, &bytes).unwrap();
     for input in [named.to_str().unwrap(), "-"] {
