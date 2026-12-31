@@ -322,7 +322,15 @@ So `oadec` names the ISF channels and gives their samples, and puts them nowhere
   reads it ahead ends there: it does not look on for the first whole
   payload, which would name nothing for a stream refused. Where it comes
   later, the refusal comes where the decode meets it, and the files already
-  begun are removed: nothing is left written. The first payload, whole or
+  begun are removed: nothing is left written. A first payload that cannot say
+  what the programme is moves nothing: one without an object element, and one
+  with an element that does not fit its declared size and another number of
+  elements than the major sync declares. It is counted as an error and passed
+  over, with its warp mode and its trims, and the next is the first; `verify`,
+  `oamd`, `emdf`, `compare` and every decode judge so. One that does not fit
+  its declared size and has as many elements is the first, as encoders write
+  one at the start of a segment: damage that keeps the number and changes the
+  elements is not told from it. The first payload, whole or
   not, is read ahead as the decode reads it: the pass decodes the units, so
   it stops where the decode stops (a change of the configuration, of the
   channel count or of the channel assignment) and never judges a payload

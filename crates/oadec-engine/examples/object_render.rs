@@ -18,21 +18,18 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use oadec_engine::object_stream::{
-    CarrierCrc, OamdRef, ObjectBlock, ObjectCodec, ObjectColumn, ObjectConfig, ObjectEnd,
-    ObjectEvent, ObjectFinding, ObjectSink, ObjectStreamOptions, SinkResult, decode_object_reader,
+    CarrierCrc, OamdRef, ObjectBlock, ObjectColumn, ObjectConfig, ObjectEnd, ObjectEvent,
+    ObjectFinding, ObjectSink, ObjectStreamOptions, SinkResult, Timeline, decode_object_reader,
 };
 use oadec_render::{Element, ElementSpec, RenderError, Renderer, Trims, layout};
-use oadec_spatial::{
-    Program, Timeline,
-    program::{FIRST_OBJECT_ID, bed_channel_id},
-};
 
 /// Where the events go: the state of the programme, the panner and the output.
 #[derive(Debug)]
 pub struct Speakers<W> {
     out: W,
     /// Turns payloads into events: which element has which state from which
-    /// sample on. A payload that repeats a state is no event.
+    /// sample on. A payload that repeats a state is no event. That of the
+    /// programme is made at [`ObjectEvent::Opened`].
     timeline: Timeline,
     /// There from [`ObjectEvent::Opened`] on, which is the first event but
     /// for findings.
@@ -45,7 +42,7 @@ impl<W: Write> Speakers<W> {
     pub fn new(out: W) -> Self {
         Self {
             out,
-            timeline: Timeline::new(false),
+            timeline: Timeline::default(),
             renderer: None,
             input: Vec::new(),
             output: Vec::new(),
@@ -58,26 +55,18 @@ impl<W: Write> Speakers<W> {
         let elements: Vec<ElementSpec> = config
             .columns
             .iter()
-            .map(|column| match *column {
-                ObjectColumn::Bed { channel, .. } => ElementSpec {
-                    id: Some(bed_channel_id(channel)),
-                    kind: Element::Bed(channel),
-                },
-                ObjectColumn::Dynamic { index } => ElementSpec {
-                    id: Some(FIRST_OBJECT_ID + index as u32),
-                    kind: Element::Object,
-                },
-                // an object of an intermediate spatial format has no position
-                _ => ElementSpec {
-                    id: None,
-                    kind: Element::Silent,
+            .map(|column| ElementSpec {
+                id: column.element_id(),
+                kind: match *column {
+                    ObjectColumn::Bed { channel, .. } => Element::Bed(channel),
+                    ObjectColumn::Dynamic { .. } => Element::Object,
+                    // an object of an intermediate spatial format has no position
+                    _ => Element::Silent,
                 },
             })
             .collect();
-        // block offsets and ramps of a stream at 88.2 or 96 kHz count samples of half its rate
-        if config.codec == ObjectCodec::TrueHd {
-            self.timeline.set_truehd_rate(config.sample_rate);
-        }
+        // on the clock of the PCM, whose double rates the metadata counts in halves
+        self.timeline = config.timeline();
         let speakers = layout("7.1.4").expect("a layout of the renderer");
         // an element comes in from silence over the ramp of its first state
         self.renderer = Some(Renderer::new(speakers, &elements)?.with_initial_ramp());
@@ -96,12 +85,13 @@ impl<W: Write> Speakers<W> {
         let renderer = self.renderer.as_mut().expect("opened");
         // the first payload the timeline takes says what the programme is: one of
         // other columns than the PCM has would shut out all that are right
-        let described = Program::from_oamd(update.payload).elements();
+        let described = update.payload.object_count;
         if update.matched_columns < described.min(renderer.elements()) {
             eprintln!("unit {}: metadata of other columns, left out", update.unit);
             return Ok(());
         }
         let mut pushed = Ok(());
+        // not `first_sample`, which has the offsets in it that are added here
         let taken = self.timeline.push(
             update.payload,
             update.base_sample,
@@ -113,7 +103,8 @@ impl<W: Write> Speakers<W> {
             },
         );
         if let Err(error) = taken {
-            // no updates in it, or those of another programme: nothing of it holds
+            // no updates in it, those of another programme, or the first and too
+            // broken to say what the programme is: nothing of it holds
             eprintln!("unit {}: {error}", update.unit);
             return Ok(());
         }

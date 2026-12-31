@@ -6,8 +6,19 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+- `oadec_spatial::ProgramError` has a variant more, `BrokenFirst`: a `match`
+  that names them all needs an arm for it.
+
 ### Added
 
+- `object_stream` (experimental): `ObjectColumn::element_id`, the id the
+  metadata and the renderer know a column by, and `ObjectConfig::timeline`, a
+  `Timeline` set up for the clock and the columns of the programme. `Timeline`
+  is exported from the module.
+- `oadec_spatial`: `program::names_programme`, `Timeline::set_columns` and
+  `PayloadCheck::set_columns`.
 - **`oadec compare A --metadata B`** says where, and by how much, the object
   metadata of two files differs: streams, Matroska tracks or DAMF sets. It holds
   the position, gain, size and activity in force at every sample against each
@@ -43,6 +54,23 @@ Semantic Versioning.
   has. A program that adds it by itself with `MkvTrack::note` counts it twice:
   leave that call out for these two.
 - `oadec_engine::source::MkvTrack` is another name of `ContainerTrack`.
+
+### Fixed
+
+- A TrueHD Atmos stream whose first Object Audio Metadata payload is broken (it
+  has no object element, or it does not fit its declared size and describes
+  another number of elements than the major sync) was held to that payload:
+  every sound payload after it was refused, so a render, a DAMF and an ADM left
+  the objects where the broken one had put them, or silent, and one that moved a
+  column had the stream refused. The broken payload is now one error, nothing of
+  it is used, and the metadata begins with the next.
+- `verify`, `oamd`, `emdf`, `compare` and every decode count the same payloads
+  of such a stream and come to the same exit code. A stream whose payloads all
+  describe another number of elements than the major sync, the first of them
+  broken, was clean and is not (exit 7).
+- `object_stream` counts every payload an object decode counts as an error as
+  damage, and refuses a first payload that moves a column as the decode does
+  (`ColumnMismatch`).
 
 ## [0.23.0] - 2026-12-30
 
