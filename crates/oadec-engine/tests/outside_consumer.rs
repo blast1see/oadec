@@ -36,7 +36,7 @@ fn finding(finding: ObjectFinding<'_>) {
         ObjectFinding::Branch { unit: _, first_sample: _, branch: _ } => {}
         ObjectFinding::Duplicate { unit: _, first_sample: _ } => {}
         ObjectFinding::MissedOutput { first_sample: _, shortfall: _ } => {}
-        ObjectFinding::Gap { unit: _, first_sample: _, offset: _, bytes: _, samples: _ } => {}
+        ObjectFinding::Gap { unit: _, first_sample: _, offset: _, bytes: _, samples: _, at_sample: _ } => {}
         ObjectFinding::CarrierCrc { unit: _, status: _ } => {}
         ObjectFinding::Damaged { unit: _, count: _, reason: _ } => {}
         _ => {}
