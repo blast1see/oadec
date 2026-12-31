@@ -23,6 +23,15 @@ Semantic Versioning.
   metadata and the renderer know a column by, and `ObjectConfig::timeline`, a
   `Timeline` set up for the clock and the columns of the programme. `Timeline`
   is exported from the module.
+- `object_stream`: `ObjectStreamOptions::leading_channels` delivers the channels
+  an E-AC-3 stream has before its first JOC objects, each in an
+  `ObjectColumn::Channel` behind the columns of the programme. The finding
+  `ObjectsBegin` tells where the objects come in, and
+  `ObjectError::ObjectsTooFar` that none came in the first 64 MiB. Off by
+  default: such a stream is refused with `NoObjects` as before.
+- `object_stream`: `ObjectFinding::Gap` has `at_sample`, the place of the gap in
+  the stream. `first_sample` stays the number of samples delivered when it was
+  told.
 - `oadec_spatial`: `program::names_programme`, `Timeline::set_columns` and
   `PayloadCheck::set_columns`.
 - **`oadec compare A --metadata B`** says where, and by how much, the object
@@ -105,6 +114,8 @@ Semantic Versioning.
 
 ### Fixed
 
+- A decode of JOC objects to files names the source when it cannot open it to
+  guard it against being written over.
 - A TrueHD Atmos stream whose first Object Audio Metadata payload is broken (it
   has no object element, or it does not fit its declared size and describes
   another number of elements than the major sync) was held to that payload:

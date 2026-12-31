@@ -1132,8 +1132,19 @@ pub fn pipeline_push(data: &[u8]) {
     object_reader(&damaged, most);
 }
 
-/// Borrowed object events and their PCM must be independent of read boundaries.
+/// Borrowed object events and their PCM must be independent of read boundaries,
+/// with the channels before the first objects and without them. No seed has
+/// channels before its objects, so a frame of 5.1 is put before the stream too.
 fn object_reader(stream: &[u8], small: usize) {
+    const FIVE: &[u8] =
+        include_bytes!("../../oadec-eac3/tests/fixtures/eac3-51-hybrid-coupled.ec3");
+    let behind_channels = [&FIVE[..FIVE.len() / 12], stream].concat();
+    for (stream, leading) in [(stream, false), (stream, true), (&behind_channels, true)] {
+        object_events(stream, small, leading);
+    }
+}
+
+fn object_events(stream: &[u8], small: usize, leading: bool) {
     use std::hash::{DefaultHasher, Hash, Hasher};
 
     use oadec_engine::object_stream::{
@@ -1166,8 +1177,10 @@ fn object_reader(stream: &[u8], small: usize) {
             at: 0,
             next: || size,
         };
+        let mut options = ObjectStreamOptions::default();
+        options.leading_channels = leading;
         let mut out = Digest::default();
-        let end = decode_object_reader(reader, &ObjectStreamOptions::default(), &mut out);
+        let end = decode_object_reader(reader, &options, &mut out);
         (out.hash.finish(), format!("{end:?}"))
     };
     assert_eq!(run(4 << 20), run(small));

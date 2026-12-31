@@ -800,11 +800,15 @@ or after the final PCM if no group follows. JOC rows can arrive after the
 group that describes them.
 
 The `first_sample` of a finding is how many samples were delivered when it was
-told. For a TrueHD `Gap` that is its place. For a JOC `Gap` it is behind the
+told. The place of a `Gap` is its `at_sample`: the first sample of the unit it
+names, which is the `base_sample` of the metadata of that unit where it brings
+any. For TrueHD the two are one number. For JOC `first_sample` is behind the
 place, because the synthesis still holds samples of the groups before it, and
-before `Opened` the silence the stream begins with is not delivered yet. The
-place of a gap is the `base_sample` of the metadata of the unit it names, where
-that unit brings any.
+before `Opened` the silence the stream begins with is not delivered yet. Behind
+the last unit both are the samples delivered. Before the unit at which a JOC
+delivery stops, `at_sample` is where that unit would have begun, 256 samples
+past the last one delivered: the delay of the decoder, which a stop takes off
+the end as a file decode does.
 
 Damage is told and not muted. `oadec decode` mutes a burst after missing access
 units of a TrueHD stream ([After a loss](truehd.md#after-a-loss)) unless it is given
@@ -840,6 +844,61 @@ them, and every frame said to be damaged, a dependent E-AC-3 frame that would
 not decode among them: a stream with frames cut out of it cleanly can pass
 `oadec verify` and still end with `errors` above 0. Decoder counters are
 reported separately in `ObjectStats`.
+
+##### Channels before the first objects
+
+An E-AC-3 stream can begin with channels alone and have JOC objects later.
+`--render` plays the channels up to there; this reader refuses such a stream
+with `NoObjects`, unless it is asked for them:
+
+```rust
+let mut options = oadec_engine::object_stream::ObjectStreamOptions::default();
+options.leading_channels = true;
+```
+
+The columns of `Opened` are then those of the programme and, behind them, an
+`ObjectColumn::Channel` for each channel the objects are made of. A part with
+fewer channels leaves the others silent. Of one that has more in dependent
+substreams the independent substream is heard, which carries the whole sound,
+and each of its groups is told as `Damaged`. The PCM has the sound of the channels
+in those columns from the first sample on, with zeros in the columns of the
+programme, and crosses over to the objects by itself, in the 256 samples from
+the place where their metadata has them first. A receiver has three things to
+do:
+
+- play an `ObjectColumn::Channel` at its loudspeaker as it is. It has no id, no
+  metadata, no trim and no bed distribution. The columns a payload describes,
+  and its `matched_columns`, do not count it: a payload is of this programme
+  where its `matched_columns` and its `object_count` are both the number of the
+  columns that are no `Channel`. Any other stays off the timeline, which would
+  take the programme of a first one that came before the objects and refuse
+  theirs. The reader tells such a payload as `Damaged`, and those of the
+  objects not;
+- at the finding `ObjectsBegin`, which comes before the metadata that places the
+  objects, forget what was said of the elements: `timeline.current.clear()`, no
+  trims, no bed distribution;
+- let the first state of each element from its `at_sample` on hold at once. The
+  ramp from silence a renderer begins with would be a hole in the sound, as the
+  channels go out in the meantime. In `oadec-render` this and the point before
+  are `Renderer::begin_anew`, and the columns are `Renderer::add_channels`.
+
+What is played so is the render of the stream, but behind a payload of another
+programme before the first objects: `--render` takes that for the programme and
+has the objects silent. As without the option, a call delivers one part with
+objects: where they end it stops with `JocEnded`. Every channel of the
+independent substream before them has to be one the objects are made of: 5.1
+before objects made of 5.0 is not, for its LFE. Where the channels come to
+another it stops with `Columns`, and a stream that begins with one is refused
+with an error of decoding. So it is where a channel the objects are made of has
+no loudspeaker among those of the beds.
+
+The columns are known when the first objects are. Until then the syncframes of
+such a stream are held and nothing is delivered, a finding neither: 64 MiB with
+what is kept beside them, which is more than half an hour at 256 kb/s. Past that
+the call returns `ObjectsTooFar`. Where all of that is damage and no channels
+alone have come yet, it goes on as without the option. A stream of channels alone is `NoObjects` once
+it has ended or is known to be one. A stream that begins with objects is
+delivered as without the option and no later, and TrueHD does not know it.
 
 The reader sniffs up to 64 KiB before choosing the codec and bounds each
 subsequent read to 64 KiB. It can deliver data before EOF once the framer and
@@ -910,9 +969,10 @@ It does what any renderer has to do with the three events:
 
 The id of `element_id` is the one the events of the timeline have, and leads
 from a column to them. It is no key of the column: the same channel of two beds
-has one id, an object of an intermediate spatial format has none, and from the
-121st dynamic object on an id can be that of a bed channel outside 7.1.2. What
-names a column is the `ObjectColumn`.
+has one id, an object of an intermediate spatial format has none and neither has
+a channel before the first objects, and from the 121st dynamic object on an id
+can be that of a bed channel outside 7.1.2. What names a column is the
+`ObjectColumn`.
 
 The panner is `oadec-render`; another one takes its place behind the same
 events. For an undamaged stream the output is held to that of
@@ -923,7 +983,9 @@ TrueHD stream needs the option named, because `--render` has
 [another timing](render.md#render-timing) by default. The example prints damage
 and does not mute it. It renders what the reader delivers, the object
 programme: an E-AC-3 stream that begins with a part of channels alone, which
-`--render` plays, is refused, and one whose objects end stops there.
+`--render` plays, is refused, because the example does not ask for the
+[channels before the first objects](#channels-before-the-first-objects), and one
+whose objects end stops there.
 
 The example exits with 0 for a stream rendered whole and without errors, and
 else with 1: also where the output is whole and the stream has damage, which

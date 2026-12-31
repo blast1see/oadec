@@ -36,8 +36,9 @@ fn finding(finding: ObjectFinding<'_>) {
         ObjectFinding::Branch { unit: _, first_sample: _, branch: _ } => {}
         ObjectFinding::Duplicate { unit: _, first_sample: _ } => {}
         ObjectFinding::MissedOutput { first_sample: _, shortfall: _ } => {}
-        ObjectFinding::Gap { unit: _, first_sample: _, offset: _, bytes: _, samples: _ } => {}
+        ObjectFinding::Gap { unit: _, first_sample: _, offset: _, bytes: _, samples: _, at_sample: _ } => {}
         ObjectFinding::CarrierCrc { unit: _, status: _ } => {}
+        ObjectFinding::ObjectsBegin { unit: _, at_sample: _ } => {}
         ObjectFinding::Damaged { unit: _, count: _, reason: _ } => {}
         _ => {}
     }
@@ -210,8 +211,8 @@ fn a_crate_outside_the_workspace_compiles_the_examples() {
 
     let (compiles, said) = check(dir, "closed");
     assert!(!compiles);
-    assert_eq!(said.matches("error[E0638]").count(), 7, "{said}");
-    assert_eq!(said.matches("error[").count(), 7, "{said}");
+    assert_eq!(said.matches("error[E0638]").count(), 8, "{said}");
+    assert_eq!(said.matches("error[").count(), 8, "{said}");
 
     let (compiles, said) = check(dir, "keeps");
     assert!(!compiles);

@@ -54,8 +54,8 @@ struct Capture {
     /// The unit told of last, and what of it: 0 a finding, 1 metadata, 2 PCM.
     place: (u64, u8),
     change: Option<ObjectStop>,
-    /// The unit and the first sample of each gap.
-    gaps: Vec<(u64, u64)>,
+    /// The unit of each gap, the samples delivered before it and its place.
+    gaps: Vec<(u64, u64, u64)>,
     /// What the findings come to in `ObjectStats::errors`.
     errors: u64,
 }
@@ -101,10 +101,13 @@ impl Capture {
         let delivered = (self.pcm.len() / columns) as u64;
         match *finding {
             ObjectFinding::Gap {
-                unit, first_sample, ..
+                unit,
+                first_sample,
+                at_sample,
+                ..
             } => {
                 assert_eq!(first_sample, delivered, "{finding:?}");
-                self.gaps.push((unit, first_sample));
+                self.gaps.push((unit, first_sample, at_sample));
                 self.errors += 1;
             }
             ObjectFinding::Branch { first_sample, .. }
@@ -144,12 +147,13 @@ impl Capture {
         assert_eq!(stats.payloads as usize, self.payloads.len());
         assert_eq!(stats.errors, self.errors);
         // the place of a gap, where the unit after it brings metadata
-        for &(unit, first_sample) in &self.gaps {
+        for &(unit, first_sample, at_sample) in &self.gaps {
+            match config.codec {
+                ObjectCodec::TrueHd => assert_eq!(at_sample, first_sample),
+                _ => assert!(at_sample >= first_sample),
+            }
             for payload in self.payloads.iter().filter(|p| p.0 == unit) {
-                match config.codec {
-                    ObjectCodec::TrueHd => assert_eq!(payload.2, first_sample),
-                    _ => assert!(payload.2 >= first_sample),
-                }
+                assert_eq!(payload.2, at_sample);
             }
         }
     }
@@ -602,8 +606,8 @@ fn joc_bytes_behind_a_group_are_told_apart_from_its_lost_core() {
     let gaps = out.events.iter().filter(|e| e.starts_with("Finding(Gap"));
     let gaps: Vec<_> = gaps.collect();
     let ends = [
-        format!("bytes: {}, samples: None }})", cores[10].len()),
-        "bytes: 0, samples: Some(1536) })".to_string(),
+        format!("bytes: {}, samples: None,", cores[10].len()),
+        "bytes: 0, samples: Some(1536),".to_string(),
     ];
     assert_eq!(gaps.len(), 2, "{gaps:?}");
     for (gap, end) in gaps.iter().zip(ends) {
@@ -1953,7 +1957,7 @@ fn a_joc_gap_is_told_behind_its_place() {
     for bytes in [junk, cut] {
         let (_, out) = read(&bytes, &[4096]);
         // the number is that of this decoder and no promise
-        assert_eq!(out.gaps, [(9, 12_351)]);
+        assert_eq!(out.gaps, [(9, 12_351, 9 * 1536)]);
         assert_eq!(base_of(&out, 9), 9 * 1536);
     }
 
@@ -1964,7 +1968,7 @@ fn a_joc_gap_is_told_behind_its_place() {
     *core.last_mut().unwrap() ^= 1;
     let bytes = [&core.repeat(5)[..], &[0x55; 123], &scene].concat();
     let (_, out) = read(&bytes, &[4096]);
-    let [(unit, 0)] = out.gaps[..] else {
+    let [(unit, 0, _)] = out.gaps[..] else {
         panic!("{:?}", out.gaps)
     };
     let told = |start: &str| out.events.iter().position(|e| e.starts_with(start));
@@ -1973,6 +1977,81 @@ fn a_joc_gap_is_told_behind_its_place() {
         out.events[told("Finding(Gap").unwrap()].contains(&format!("bytes: {},", core.len() + 123))
     );
     assert_eq!((unit, base_of(&out, unit)), (4, 4 * 1536));
+}
+
+/// The place of a JOC gap is told where nothing else says it: before a group
+/// without metadata, before the programme opens, before the group the delivery
+/// stops at and behind silence that was left out. Behind the last group it is
+/// the end of the delivery.
+#[test]
+fn r21_p8b_a_joc_gap_has_its_place() {
+    const JUNK: [u8; 333] = [0x55; 333];
+    let clean = carrier::fixture(FIXTURE_512);
+    let at: Vec<usize> = (carrier::groups(&clean).unwrap().iter())
+        .map(|group| group[0].0)
+        .collect();
+    let junk_at = |bytes: &[u8], at: usize| [&bytes[..at], &JUNK, &bytes[at..]].concat();
+
+    // a group whose container says nothing of the objects
+    let bare = carrier::with_containers(&clean, |group| {
+        (group == 9).then(|| carrier::emdf_container(&[(2, &[0; 4])]))
+    })
+    .unwrap();
+    let (_, out) = read(&junk_at(&bare, at[9]), &[4096]);
+    assert!(out.payloads.iter().all(|p| p.0 != 9));
+    assert_eq!(out.gaps, [(9, 12_351, 9 * 1536)]);
+
+    // the group of another programme, which is not delivered
+    let joc = carrier::joc_payloads(&clean);
+    let changed = payload(1);
+    let other = carrier::with_containers(&clean, |group| {
+        (group == 3).then(|| {
+            carrier::emdf_container(&[
+                (PAYLOAD_ID_OAMD, &changed),
+                (PAYLOAD_ID_JOC, joc[group].as_ref().unwrap()),
+            ])
+        })
+    })
+    .unwrap();
+    let (end, out) = read(&junk_at(&other, at[3]), &[4096]);
+    assert!(matches!(end, ObjectEnd::Stopped { .. }), "{end:?}");
+    assert_eq!(out.gaps, [(3, 3 * 1536 - 256, 3 * 1536)]);
+
+    // behind the last group
+    let (_, out) = read(&junk_at(&clean, clean.len()), &[4096]);
+    let (groups, all) = (at.len() as u64, at.len() as u64 * 1536 - 256);
+    assert_eq!(out.gaps, [(groups, all, all)]);
+
+    // damaged groups before the first of the programme, and more of them than
+    // are held until it comes, which are silence ahead of a group; the last of
+    // them is among the bytes left out
+    let scene = fixture_of_other_objects();
+    let groups = carrier::groups(&scene).unwrap();
+    let mut core = scene[..groups[0][0].1.frame_bytes].to_vec();
+    *core.last_mut().unwrap() ^= 1;
+    let (_, out) = read(&[&core.repeat(5)[..], &JUNK, &scene].concat(), &[4096]);
+    assert_eq!(out.gaps, [(4, 0, 4 * 1536)]);
+    let (_, out) = read(&[&core.repeat(70)[..], &JUNK, &scene].concat(), &[4096]);
+    assert_eq!(out.gaps, [(0, 0, 69 * 1536)]);
+    assert_eq!(out.payloads[0].2, 69 * 1536);
+
+    // silence without end, of which the most is left out
+    let mut short = scene[..8].to_vec();
+    short[2] &= !7;
+    short[3] = 3;
+    short[6..].fill(0);
+    let kept = (192_096 + 1023 * 128) / 1536;
+    let second = groups[2][0].0;
+    let bytes = [&scene[..second], &short.repeat(1023)].concat();
+    let third = bytes.len();
+    let bytes = junk_at(&[&bytes, &scene[second..]].concat(), third);
+    let (_, out) = read(&bytes, &[4096]);
+    let [(unit, told, place)] = out.gaps[..] else {
+        panic!("{:?}", out.gaps)
+    };
+    // no number is given to a group that is left out
+    assert_eq!((unit, place), (2 + kept, (2 + kept) * 1536));
+    assert!(told < place, "{told}");
 }
 
 /// Behind missing access units the samples are what was decoded, a burst with
@@ -2000,7 +2079,7 @@ fn a_burst_after_a_loss_is_delivered_as_decoded() {
     assert!(
         out.events
             .iter()
-            .any(|e| e.starts_with("Finding(Gap") && e.ends_with("bytes: 0, samples: Some(40) })"))
+            .any(|e| e.starts_with("Finding(Gap") && e.contains("bytes: 0, samples: Some(40),"))
     );
     // to the next restart header, that of unit 125, which is 124 now; from
     // there the decode to files lies later by what it fills the gap with
