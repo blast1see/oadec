@@ -408,6 +408,19 @@ fn real_interpolation_is_marked_and_refuses_the_dolby_origin_tag() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A scene, a stereo stream without objects and another scene: an object
+/// output that splits writes two parts, and they differ.
+fn two_parts() -> Vec<u8> {
+    [
+        "authored-scene.mlp",
+        "truehd-20-44k.thd",
+        "trims/authored-scene-trims.thd",
+    ]
+    .iter()
+    .flat_map(|name| std::fs::read(fixture(name)).unwrap())
+    .collect()
+}
+
 /// The events of an ADM file wait in a file beside it once there are many:
 /// the bytes are those of events kept in memory, part by part of a split
 /// output too, and the file is gone after. The build of the tests sends every
@@ -415,14 +428,8 @@ fn real_interpolation_is_marked_and_refuses_the_dolby_origin_tag() {
 #[test]
 fn r21_p2_events_on_the_disk_write_the_same_adm_file() {
     let dir = temp("spool");
-    let read = |name: &str| std::fs::read(fixture(name)).unwrap();
-    let scene = read("authored-scene.mlp");
     let split = dir.join("split.thd");
-    std::fs::write(
-        &split,
-        [scene.clone(), read("truehd-20-44k.thd"), scene].concat(),
-    )
-    .unwrap();
+    std::fs::write(&split, two_parts()).unwrap();
     for (input, parts, more) in [
         (fixture("authored-scene.mlp"), 1, &[][..]),
         (fixture("authored-scene.ec3"), 1, &["--all-events"][..]),
@@ -436,11 +443,15 @@ fn r21_p2_events_on_the_disk_write_the_same_adm_file() {
             args.extend_from_slice(more);
             args.extend_from_slice(&["-o", out.to_str().unwrap()]);
             let ran = oadec(&args);
-            let files: Vec<Vec<u8>> = std::fs::read_dir(out.parent().unwrap())
+            // a directory is listed in no order
+            let mut names: Vec<PathBuf> = std::fs::read_dir(out.parent().unwrap())
                 .unwrap()
-                .map(|f| std::fs::read(f.unwrap().path()).unwrap())
+                .map(|f| f.unwrap().path())
                 .collect();
+            names.sort();
+            let files: Vec<Vec<u8>> = names.iter().map(|f| std::fs::read(f).unwrap()).collect();
             assert_eq!(files.len(), parts, "{name}: {}", stderr(&ran));
+            assert!(files.windows(2).all(|two| two[0] != two[1]), "equal parts");
             wrote.push((ran.status.code(), files));
             std::fs::remove_dir_all(out.parent().unwrap()).unwrap();
         }
@@ -450,37 +461,61 @@ fn r21_p2_events_on_the_disk_write_the_same_adm_file() {
 }
 
 /// A file for the events that cannot be made, written or read is a failed
-/// write: exit 2, what failed is named, and nothing is left.
+/// write: exit 2, what failed is named, and nothing is left but the files
+/// that were there. So it is where a write fails with the decode under way,
+/// the buffer in front of the file being full, and where the second part of a
+/// split output fails after the first was closed.
 #[test]
 fn r21_p2_events_that_are_not_kept_exit_2_and_leave_nothing() {
     let dir = temp("spool-refused");
-    for input in ["authored-scene.mlp", "authored-scene.ec3"] {
+    let (long, split) = (dir.join("long.ec3"), dir.join("split.thd"));
+    let scene = std::fs::read(fixture("authored-scene.ec3")).unwrap();
+    std::fs::write(&long, scene.repeat(6)).unwrap();
+    std::fs::write(&split, two_parts()).unwrap();
+    for (input, more, part) in [
+        (fixture("authored-scene.mlp"), &[][..], ""),
+        (fixture("authored-scene.ec3"), &[], ""),
+        (long, &["--all-events"], ""),
+        (split, &["--on-layout-change", "split"], ".002"),
+    ] {
+        let at = input.display();
         for (name, doing) in [
             ("spool-not-made", "making a spool file in "),
             ("spool-not-written", "writing the spool file "),
             ("spool-not-read", "reading the spool file "),
         ] {
-            let out = dir.join(name);
-            let ran = oadec(&[
-                "decode",
-                fixture(input).to_str().unwrap(),
-                "--format",
-                "adm",
-                "-o",
-                out.to_str().unwrap(),
-            ]);
+            let only = if part.is_empty() { "" } else { ".002-only" };
+            let name = format!("{name}{only}");
+            let to = dir.join("out");
+            std::fs::create_dir(&to).unwrap();
+            let file = to.join(format!("{name}{part}.wav"));
+            let mut there = vec![to.join(format!("{name}.wav")), file.clone()];
+            there.sort();
+            there.dedup();
+            for old in &there {
+                std::fs::write(old, b"old").unwrap();
+            }
+            let out = to.join(&name);
+            let mut args = vec!["decode", input.to_str().unwrap(), "--format", "adm"];
+            args.extend_from_slice(more);
+            args.extend_from_slice(&["-o", out.to_str().unwrap()]);
+            let ran = oadec(&args);
             let said = stderr(&ran);
-            assert_eq!(ran.status.code(), Some(2), "{input} {name}: {said}");
-            let file = dir.join(format!("{name}.wav"));
+            assert_eq!(ran.status.code(), Some(2), "{at} {name}: {said}");
             assert!(
                 said.contains(&format!("writing {}: {doing}", file.display())),
-                "{input}: {said}"
+                "{at}: {said}"
             );
-            assert_eq!(
-                std::fs::read_dir(&dir).unwrap().count(),
-                0,
-                "{input} {name}"
-            );
+            let mut left: Vec<PathBuf> = std::fs::read_dir(&to)
+                .unwrap()
+                .map(|f| f.unwrap().path())
+                .collect();
+            left.sort();
+            assert_eq!(left, there, "{at} {name}");
+            for old in &there {
+                assert_eq!(std::fs::read(old).unwrap(), b"old", "{at} {name}");
+            }
+            std::fs::remove_dir_all(&to).unwrap();
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();

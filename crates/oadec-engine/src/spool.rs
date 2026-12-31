@@ -26,7 +26,9 @@
 //! - **Cleaning up.** The file is gone when the [`Spool`] or the
 //!   [`Records`] that holds it is dropped, and when the process ends without
 //!   that, killed or not: Unix takes its name away as soon as it is open, and
-//!   Windows removes it when its handle closes.
+//!   Windows removes it when its handle closes. Where the file system does
+//!   neither, the drop removes the file and a killed process leaves it. On
+//!   Windows a file another process has open goes once that one closes it.
 //!
 //! # When something goes wrong
 //!
@@ -96,6 +98,8 @@ struct Spilled {
     path: PathBuf,
     /// The bytes written.
     len: u64,
+    /// The name is taken away already, and may be another file's by now.
+    unnamed: bool,
 }
 
 /// The file of a spool, being written or being read back.
@@ -133,6 +137,7 @@ impl Spilled {
                         ))),
                         path,
                         len: 0,
+                        unnamed: false,
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = Some(e),
@@ -202,8 +207,11 @@ impl Spilled {
         let Some(Handle::Writing(w)) = self.handle.take() else {
             return Err(io::Error::other("the spool file is not being written"));
         };
-        let mut file = w.into_inner().map_err(io::IntoInnerError::into_error)?;
-        file.seek(SeekFrom::Start(0))?;
+        let mut file = w
+            .into_inner()
+            .map_err(|e| self.named("writing", e.error()))?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| self.named("reading", &e))?;
         self.handle = Some(Handle::Reading(BufReader::new(file)));
         Ok(())
     }
@@ -219,9 +227,13 @@ fn in_dir(dir: &Path, e: &io::Error) -> io::Error {
 
 impl Drop for Spilled {
     fn drop(&mut self) {
-        // Windows removes the file with its last handle, and Unix took its
-        // name away when it was made ([`Spool::spill`])
+        // the handle is closed first: Windows removes the file with it, and
+        // some file systems remove no file that is open. What is gone by then
+        // is no error
         drop(self.handle.take());
+        if !self.unnamed {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -323,7 +335,9 @@ impl Spool {
         let held = self.mem.len() as u64;
         let read = match &mut self.file {
             Some(file) if at >= held => file.record(at - held, into),
-            _ => held_record(&self.mem, at as usize, into)
+            _ => usize::try_from(at)
+                .ok()
+                .and_then(|at| held_record(&self.mem, at, into))
                 .map(|_| ())
                 .ok_or_else(cut_short),
         };
@@ -334,16 +348,18 @@ impl Spool {
     /// Writes a record into the file, which is made for the first.
     fn spill(&mut self, len: &[u8], record: &[u8]) -> io::Result<()> {
         if self.file.is_none() {
-            #[allow(unused_mut, reason = "the tests change it")]
+            #[allow(unused_mut, reason = "Unix and the tests change it")]
             let mut file = Spilled::make(&self.dir)?;
             #[cfg(any(test, feature = "fails-to-write"))]
             if let Some(what) = self.refused {
                 file.refuse(what)?;
             }
             // open, it needs no name, and without one nothing is left of it
-            // when the process ends
+            // when the process ends; a name that stays is for the drop
             #[cfg(unix)]
-            std::fs::remove_file(&file.path)?;
+            {
+                file.unnamed = std::fs::remove_file(&file.path).is_ok();
+            }
             self.file = Some(file);
         }
         let file = self.file.as_mut().expect("made above");
@@ -355,7 +371,8 @@ impl Spool {
     /// they were pushed.
     ///
     /// # Errors
-    /// What flushing the file gives, and an error where a push failed.
+    /// What flushing the file gives, and an error where a push or a read
+    /// failed.
     pub fn finish(mut self) -> io::Result<Records> {
         if self.failed {
             return Err(failed());
@@ -517,6 +534,10 @@ impl EventSpool {
         } else {
             return self;
         };
+        // of the parts of a split output, the second alone
+        if name.contains("002-only") && !name.contains(".002.") {
+            return self;
+        }
         let mut spool = Spool::in_dir(0, dir);
         spool.refused = refused;
         Self::of_spool(spool, 1)
@@ -525,12 +546,16 @@ impl EventSpool {
 
 impl Events for EventSpool {
     fn push(&mut self, id: u32, sample_pos: u64, state: &ObjectState) -> io::Result<()> {
+        let spool = self.spool.get_mut();
+        if spool.failed {
+            return Err(failed());
+        }
         let element = self.elements.entry(id).or_default();
         element
             .last
             .extend_from_slice(&event_bytes(sample_pos, state));
         if element.last.len() >= self.together {
-            let at = self.spool.get_mut().push(&element.last)?;
+            let at = spool.push(&element.last)?;
             element.records.push(at);
             element.last.clear();
         }
@@ -538,12 +563,15 @@ impl Events for EventSpool {
     }
 
     fn of(&self, id: u32) -> io::Result<Vec<(u64, ObjectState)>> {
+        let mut spool = self.spool.borrow_mut();
+        if spool.failed {
+            return Err(failed());
+        }
         let Some(element) = self.elements.get(&id) else {
             return Ok(Vec::new());
         };
         let bytes = element.records.len() * self.together + element.last.len();
         let mut events = Vec::with_capacity(bytes / EVENT_BYTES);
-        let mut spool = self.spool.borrow_mut();
         let mut record = Vec::new();
         for &at in &element.records {
             spool.record(at, &mut record)?;
@@ -752,10 +780,69 @@ mod tests {
             assert!(spool.finish().is_err());
             assert_eq!(files(&dir), 0);
         }
+        // what still waits in the buffer is refused as it is finished
+        let mut spool = Spool::in_dir(0, dir.clone());
+        spool.refused = Some(Refused::Writing);
+        spool.push(b"little").unwrap();
+        let said = spool.finish().unwrap_err().to_string();
+        assert!(said.starts_with("writing the spool file "), "{said}");
+        assert_eq!(files(&dir), 0);
         // and a place that is none is no record
         let mut spool = Spool::in_dir(100, dir.clone());
         spool.push(b"one").unwrap();
         assert!(spool.record(7, &mut Vec::new()).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Once the spool of an event store failed, no element is taken or given:
+    /// not one that never reached it, nor one that had no event.
+    #[test]
+    fn r21_p2_an_event_store_that_failed_gives_nothing_more() {
+        let dir = temp("store-failed");
+        for refused in [None, Some(Refused::Reading)] {
+            // without a refusal the file cannot be made
+            let at = if refused.is_none() {
+                dir.join("not-there")
+            } else {
+                dir.clone()
+            };
+            let mut spool = Spool::in_dir(0, at);
+            spool.refused = refused;
+            let mut events = EventSpool::of_spool(spool, 2);
+            events.push(11, 0, &state(1)).unwrap();
+            events.push(10, 0, &state(1)).unwrap();
+            let second = events.push(10, 1, &state(2));
+            assert_eq!(second.is_err(), refused.is_none());
+            for id in [10, 11, 99] {
+                assert!(events.of(id).is_err(), "{refused:?}: {id}");
+            }
+            let held = events.elements[&11].last.len();
+            for id in [10, 11, 99] {
+                assert!(events.push(id, 2, &state(3)).is_err(), "{refused:?}: {id}");
+            }
+            assert_eq!(events.elements[&11].last.len(), held);
+            drop(events);
+            assert_eq!(files(&dir), 0);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file that still has its name when it is dropped is removed, whatever
+    /// the system promised; one without a name leaves what is there alone.
+    #[test]
+    fn r21_p2_a_dropped_file_takes_its_own_name_away() {
+        let dir = temp("dropped");
+        for unnamed in [false, true] {
+            let path = dir.join("oadec-spool-of-a-test");
+            let file = File::create(&path).unwrap();
+            drop(Spilled {
+                handle: Some(Handle::Writing(BufWriter::new(file))),
+                path,
+                len: 0,
+                unnamed,
+            });
+            assert_eq!(files(&dir), usize::from(unnamed));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
