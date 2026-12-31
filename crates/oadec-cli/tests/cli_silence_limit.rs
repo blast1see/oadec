@@ -501,3 +501,48 @@ fn r21_p1_the_metadata_alone_leaves_out_what_the_samples_do() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A frame with enhanced coupling waits for the one after it. The one that
+/// waits where the first damaged frame comes is from before the damage, and
+/// has no samples; the damaged one and all after it have them.
+#[test]
+fn r21_p1_a_frame_that_waits_for_the_damage_has_no_samples() {
+    use oadec_eac3::{Options, ProgramDecoder, SilenceAllowance};
+    let dir = temp("waits");
+    let coupled = dir.join("coupled.ec3");
+    let to = coupled.to_str().unwrap();
+    run(&["eac3-ecpl-inject", SCENE, "-o", to], None, 0);
+    let sound = frames(to);
+    std::fs::remove_dir_all(dir).unwrap();
+    let short = eight_bytes_of(&sound[0]);
+    let mut all = sound[..2].to_vec();
+    all.extend(std::iter::repeat_n(short.clone(), 200));
+    all.extend([&sound[2..4], &[short], &sound[4..6]].concat());
+    let decoded = |samples| {
+        let options = Options {
+            ecpl_full: true,
+            samples,
+            ..Options::default()
+        };
+        let limit = Some(SilenceAllowance::new(false));
+        let mut decoder = ProgramDecoder::new(options).with_silence_allowance(limit);
+        for frame in &all {
+            let header = FrameHeader::parse(frame).unwrap();
+            decoder.push(frame, &header).unwrap();
+        }
+        decoder.finish().unwrap();
+        let groups = std::iter::from_fn(|| decoder.pop());
+        let group = |g: oadec_eac3::ProgramFrame| {
+            let has = g.core().pcm.iter().all(|channel| !channel.is_empty());
+            ((g.offset, g.index, g.silence_left_out), has)
+        };
+        groups.map(group).unzip::<_, _, Vec<_>, Vec<_>>()
+    };
+    let (want, _) = decoded(true);
+    let (got, has) = decoded(false);
+    assert!(want.iter().any(|(.., left_out)| *left_out > 0));
+    assert_eq!(got, want);
+    let from = has.iter().position(|&has| has);
+    assert_eq!(from, Some(2));
+    assert!(has[2..].iter().all(|&has| has));
+}

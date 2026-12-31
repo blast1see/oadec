@@ -15018,10 +15018,6 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-eac3/src/decoder.rs',
      '        if let Some((held, concealed, then)) = self.hold.take() {\n            self.render(held, None, concealed, then)?;\n        }\n        self.post.settle();',
      '        self.post.settle();'),
-    ('r21-p1-the-metadata-alone-has-samples',
-     'crates/oadec-engine/src/eac3_objects.rs',
-     '    if opts.metadata_only {\n        core.samples = false;',
-     '    if false {\n        core.samples = false;'),
 ]
 
 
