@@ -845,6 +845,49 @@ not decode among them: a stream with frames cut out of it cleanly can pass
 `oadec verify` and still end with `errors` above 0. Decoder counters are
 reported separately in `ObjectStats`.
 
+##### Channels before the first objects
+
+An E-AC-3 stream can begin with channels alone and have JOC objects later.
+`--render` plays the channels up to there; this reader refuses such a stream
+with `NoObjects`, unless it is asked for them:
+
+```rust
+let mut options = oadec_engine::object_stream::ObjectStreamOptions::default();
+options.leading_channels = true;
+```
+
+The columns of `Opened` are then those of the programme and, behind them, an
+`ObjectColumn::Channel` for each channel the objects are made of. A part with
+fewer channels leaves the others silent. The PCM has the sound of the channels
+in those columns from the first sample on, with zeros in the columns of the
+programme, and crosses over to the objects by itself, in the 256 samples from
+the place where their metadata has them first. A receiver has three things to
+do:
+
+- play an `ObjectColumn::Channel` at its loudspeaker as it is. It has no id, no
+  metadata, no trim and no bed distribution. The columns a payload describes,
+  and its `matched_columns`, do not count it;
+- at the finding `ObjectsBegin`, which comes before the metadata that places the
+  objects, forget what was said of the elements: `timeline.current.clear()`, no
+  trims, no bed distribution;
+- let the first state of each element from its `at_sample` on hold at once. The
+  ramp from silence a renderer begins with would be a hole in the sound, as the
+  channels go out in the meantime. In `oadec-render` this and the point before
+  are `Renderer::begin_anew`, and the columns are `Renderer::add_channels`.
+
+What is played so is the render of the stream. As without the option, a call
+delivers one part with objects: where they end it stops with `JocEnded`. Where
+the channels before them come to one that has no loudspeaker among those of the
+beds it stops with `Columns`, and a stream that begins with such a channel is
+refused with an error of decoding.
+
+The columns are known when the first objects are. Until then the syncframes of
+such a stream are held and nothing is delivered, a finding neither: 64 MiB with
+what is kept beside them, which is more than half an hour at 256 kb/s. Past that
+the call returns `ObjectsTooFar`. A stream of channels alone is `NoObjects` once
+it has ended or is known to be one. A stream that begins with objects is
+delivered as without the option and no later, and TrueHD does not know it.
+
 The reader sniffs up to 64 KiB before choosing the codec and bounds each
 subsequent read to 64 KiB. It can deliver data before EOF once the framer and
 decoder have enough input.
@@ -914,9 +957,10 @@ It does what any renderer has to do with the three events:
 
 The id of `element_id` is the one the events of the timeline have, and leads
 from a column to them. It is no key of the column: the same channel of two beds
-has one id, an object of an intermediate spatial format has none, and from the
-121st dynamic object on an id can be that of a bed channel outside 7.1.2. What
-names a column is the `ObjectColumn`.
+has one id, an object of an intermediate spatial format has none and neither has
+a channel before the first objects, and from the 121st dynamic object on an id
+can be that of a bed channel outside 7.1.2. What names a column is the
+`ObjectColumn`.
 
 The panner is `oadec-render`; another one takes its place behind the same
 events. For an undamaged stream the output is held to that of
@@ -927,7 +971,9 @@ TrueHD stream needs the option named, because `--render` has
 [another timing](render.md#render-timing) by default. The example prints damage
 and does not mute it. It renders what the reader delivers, the object
 programme: an E-AC-3 stream that begins with a part of channels alone, which
-`--render` plays, is refused, and one whose objects end stops there.
+`--render` plays, is refused, because the example does not ask for the
+[channels before the first objects](#channels-before-the-first-objects), and one
+whose objects end stops there.
 
 The example exits with 0 for a stream rendered whole and without errors, and
 else with 1: also where the output is whole and the stream has damage, which

@@ -15,15 +15,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Error, Result};
 use oadec_eac3::program::ProgramLayout;
-use oadec_eac3::{ChannelLoc, OnCrcError, ProgramDecoder, ProgramFrame};
+use oadec_eac3::{ChannelLoc, FrameHeader, FrameInput, OnCrcError, ProgramDecoder, ProgramFrame};
 use oadec_emdf::joc::{Joc, JocHeader, SparseReading};
 use oadec_emdf::oamd::Oamd;
 use oadec_spatial::Program;
 
-use super::{FramePayloads, core_config, programme_payloads};
+use super::{FramePayloads, JocStream, core_config, programme_payloads};
 use crate::damf::Options;
-use crate::eac3::{Cut, Rate, for_each_cut};
+use crate::eac3::{Cut, LostFrame, Rate, for_each_cut};
 use crate::joc_part::{Found, JocSeen, JocWatch, Stop};
+use crate::object_stream::{Delivery, ObjectError};
+use crate::pipeline::Ac3Gap;
 use crate::source::{Reader, Source};
 
 /// How much of a stream read once, as it arrives, is held while its first
@@ -311,41 +313,187 @@ fn begins(
     opts: &Options,
     sparse: SparseReading,
 ) -> Result<Begins> {
-    let mut core = opts.core;
-    core.samples = false;
-    let mut decoder = ProgramDecoder::with_config(core, core_config(opts)).with_crc_policy(policy);
-    let mut rate = Rate::default();
-    let mut look = Look::new(sparse, opts.split);
-    let mut groups = |decoder: &mut ProgramDecoder| -> Result<()> {
-        while let Some(frame) = decoder.pop() {
-            if look.take(&frame) {
-                return Err(End::Known.into());
-            }
-        }
-        Ok(())
-    };
-    let read = for_each_cut(source, policy, |cut| {
-        let Cut::Frame(input) = cut else {
-            return Ok(());
-        };
-        if rate.left_at(&decoder, &input).is_some() {
-            decoder.finish()?;
-            groups(&mut decoder)?;
-            return Err(End::Known.into());
-        }
-        decoder.push_input(&input)?;
-        groups(&mut decoder)
+    let mut frames = Frames::new(policy, opts, sparse);
+    let read = for_each_cut(source, policy, |cut| match cut {
+        Cut::Frame(input) if frames.take(&input)? => Err(End::Known.into()),
+        _ => Ok(()),
     })
-    .and_then(|_| {
-        decoder.finish()?;
-        groups(&mut decoder)
-    });
+    .and_then(|_| frames.finish());
     let held = match read.map_err(|e| (End::of(&e), e)) {
         Ok(()) | Err((Some(End::Known), _)) => false,
         Err((Some(End::Held), _)) => true,
         Err((None, e)) => return Err(e),
     };
-    Ok(look.found(held))
+    Ok(frames.look.found(held))
+}
+
+/// The syncframes of a stream, decoded for their metadata alone until it is
+/// known how it begins.
+struct Frames {
+    decoder: ProgramDecoder,
+    rate: Rate,
+    look: Look,
+}
+
+impl Frames {
+    fn new(policy: OnCrcError, opts: &Options, sparse: SparseReading) -> Self {
+        let mut core = opts.core;
+        core.samples = false;
+        Self {
+            decoder: ProgramDecoder::with_config(core, core_config(opts)).with_crc_policy(policy),
+            rate: Rate::default(),
+            look: Look::new(sparse, opts.split),
+        }
+    }
+
+    /// Takes the next syncframe; whether how the stream begins is known.
+    fn take(&mut self, input: &FrameInput<'_>) -> Result<bool> {
+        if self.rate.left_at(&self.decoder, input).is_some() {
+            self.finish()?;
+            return Ok(true);
+        }
+        self.decoder.push_input(input)?;
+        Ok(self.groups())
+    }
+
+    fn groups(&mut self) -> bool {
+        while let Some(frame) = self.decoder.pop() {
+            if self.look.take(&frame) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// No syncframe follows.
+    fn finish(&mut self) -> Result<()> {
+        self.decoder.finish()?;
+        self.groups();
+        Ok(())
+    }
+}
+
+/// What the object reader holds of a stream until it is known how it begins,
+/// where it is to play the channels that come before the first objects: the
+/// syncframes as they came, [`HELD`] of them at the most.
+pub(crate) struct Leading {
+    frames: Frames,
+    held: VecDeque<Held>,
+    size: usize,
+}
+
+enum Held {
+    Frame {
+        bytes: Box<[u8]>,
+        header: FrameHeader,
+        offset: u64,
+        crc: Option<bool>,
+    },
+    Lost {
+        bytes: Box<[u8]>,
+        header: FrameHeader,
+        offset: u64,
+        chanmap: Option<u16>,
+    },
+    Gap(Ac3Gap),
+}
+
+impl Leading {
+    pub(crate) fn new(policy: OnCrcError) -> Self {
+        Self {
+            frames: Frames::new(policy, &Options::default(), SparseReading::Measured),
+            held: VecDeque::new(),
+            size: 0,
+        }
+    }
+
+    /// Takes the next syncframe, whose checksum was found to be `crc`; whether
+    /// the stream is to be played from its beginning now ([`Self::play`]).
+    pub(crate) fn frame(&mut self, input: &FrameInput<'_>, crc: Option<bool>) -> Result<bool> {
+        self.hold(Held::Frame {
+            bytes: input.bytes().into(),
+            header: input.header().clone(),
+            offset: input.offset(),
+            crc,
+        });
+        Ok(self.frames.take(input)? || self.is_full())
+    }
+
+    /// [`Self::frame`] of a syncframe whose header does not read.
+    pub(crate) fn lost(&mut self, frame: &LostFrame<'_>) -> Result<bool> {
+        self.hold(Held::Lost {
+            bytes: frame.bytes.into(),
+            header: frame.header.clone(),
+            offset: frame.offset,
+            chanmap: frame.chanmap,
+        });
+        Ok(self.frames.take(&frame.input())? || self.is_full())
+    }
+
+    pub(crate) fn gap(&mut self, gap: Ac3Gap) {
+        self.hold(Held::Gap(gap));
+    }
+
+    /// The stream has ended.
+    pub(crate) fn finish(&mut self) -> Result<()> {
+        self.frames.finish()
+    }
+
+    fn hold(&mut self, held: Held) {
+        let bytes = match &held {
+            Held::Frame { bytes, .. } | Held::Lost { bytes, .. } => bytes.len(),
+            Held::Gap(_) => 0,
+        };
+        // short frames take more room beside their bytes than for them
+        self.size += bytes + size_of::<Held>();
+        self.held.push_back(held);
+    }
+
+    fn is_full(&self) -> bool {
+        self.size >= HELD
+    }
+
+    /// Gives `stream` what was held, and the objects that come behind the
+    /// channels alone where it begins with those.
+    pub(crate) fn play(self, stream: &mut JocStream, out: &mut Delivery<'_>) -> Result<()> {
+        let full = self.is_full();
+        match self.frames.look.found(full) {
+            Begins::Before(first) => stream.begins_alone(first),
+            Begins::Unknown => return Err(ObjectError::ObjectsTooFar.into()),
+            // refused where it is without the channels
+            Begins::Alone | Begins::Otherwise => {}
+        }
+        for held in self.held {
+            match held {
+                Held::Frame {
+                    bytes,
+                    header,
+                    offset,
+                    crc,
+                } => {
+                    let input = FrameInput::new(&bytes, &header).at(offset).with_crc(crc);
+                    stream.take(&input, out)?;
+                }
+                Held::Lost {
+                    bytes,
+                    header,
+                    offset,
+                    chanmap,
+                } => {
+                    let bytes = &bytes;
+                    let frame = LostFrame {
+                        offset,
+                        bytes,
+                        header,
+                        chanmap,
+                    };
+                    stream.lost(&frame.input(), out)?;
+                }
+                Held::Gap(gap) => stream.gap(gap),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The frame groups up to the first objects.
@@ -544,6 +692,55 @@ mod tests {
         again.read_to_end(&mut whole).unwrap();
         assert!(whole == bytes);
         assert_eq!(held(&kept), 0);
+    }
+
+    /// The object reader holds as much of the channels ahead and no more, short
+    /// frames by the room they take, and says why it gives nothing.
+    #[test]
+    fn r21_p8b_a_reader_of_leading_channels_holds_no_more_than_that() {
+        struct Events(usize);
+        impl crate::object_stream::ObjectSink for Events {
+            fn on_event(
+                &mut self,
+                _: crate::object_stream::ObjectEvent<'_>,
+            ) -> crate::object_stream::SinkResult {
+                self.0 += 1;
+                Ok(())
+            }
+        }
+        let five = fixture("eac3-51-hybrid-coupled.ec3");
+        let objects = fixture("joc-512-tones.ec3");
+        let mut short = five[..8].to_vec();
+        short[2] &= !7;
+        short[3] = 3;
+        short[6..].fill(0);
+        let options = crate::object_stream::ObjectStreamOptions {
+            leading_channels: true,
+            ..Default::default()
+        };
+        // what is read before the frames are known is no part of what is held
+        let head = crate::eac3::SNIFF_BYTES + (64 << 10);
+        for (ahead, given, most) in [
+            (five.repeat(HELD / 2 / five.len()), true, usize::MAX),
+            (five.repeat(HELD / five.len() + 9), false, HELD + head),
+            (
+                [&five[..], &short.repeat(HELD / 8)].concat(),
+                false,
+                HELD / 4 + head,
+            ),
+        ] {
+            let pipe = Pipe::of(&[&ahead[..], &objects].concat());
+            let come = Arc::clone(&pipe.2);
+            let mut events = Events(0);
+            let end = crate::object_stream::decode_object_reader(pipe, &options, &mut events);
+            if given {
+                assert!(end.is_ok() && events.0 > 0, "{end:?}");
+            } else {
+                assert!(matches!(end, Err(ObjectError::ObjectsTooFar)), "{end:?}");
+                assert_eq!(events.0, 0);
+            }
+            assert!(come.load(Ordering::Relaxed) <= most, "{come:?} for {most}");
+        }
     }
 
     /// A render of a pipe with more channels ahead than are held is refused,

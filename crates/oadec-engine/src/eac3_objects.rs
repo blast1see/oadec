@@ -55,6 +55,7 @@ use crate::source::{Walk, Watcher};
 
 mod ahead;
 mod tap;
+pub(crate) use ahead::Leading;
 use ahead::{Asking, Begins, First, look_ahead, own_channels};
 pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
 pub use tap::{
@@ -1958,6 +1959,9 @@ fn core_config(opts: &Options) -> oadec_eac3::ProgramConfig {
     }
 }
 
+/// The damage of a frame group whose payloads are not as they should be.
+const BAD_PAYLOAD: &str = "invalid EMDF, OAMD or JOC payload";
+
 /// The object reader's state for one programme, using the same reconstruction
 /// pipeline and output delay as the file writer.
 pub(crate) struct JocStream {
@@ -1983,6 +1987,13 @@ pub(crate) struct JocStream {
     rows: Vec<i32>,
     joc_counter: JocCounter,
     watch: JocWatch,
+    /// The stream begins with channels alone that are played, and the objects
+    /// behind them, until the delivery opens with both.
+    begins_alone: bool,
+    first: Option<Box<First>>,
+    /// A group has had what an output of objects can open with.
+    began: bool,
+    heard: Heard,
 }
 
 /// Bytes skipped and not yet told.
@@ -2018,7 +2029,21 @@ impl JocStream {
             rows: Vec::new(),
             joc_counter: JocCounter::default(),
             watch: JocWatch::new(false),
+            begins_alone: false,
+            first: None,
+            began: false,
+            heard: Heard::default(),
         }
+    }
+
+    /// The stream, of which nothing was taken yet, begins with channels alone,
+    /// before the objects `first`: they are played, each in a column of its
+    /// own.
+    fn begins_alone(&mut self, first: Box<First>) {
+        self.watch = JocWatch::new(true);
+        self.watch.behind_channels(Some(first.found()));
+        self.begins_alone = true;
+        self.first = Some(first);
     }
 
     fn new_decoder(policy: OnCrcError, silence: Option<SilenceAllowance>) -> ProgramDecoder {
@@ -2176,19 +2201,49 @@ impl JocStream {
             .map(|samples| samples.map(|n| n as u32));
         let header = payloads.joc_header();
         let metadata = payloads.oamd.first().map(|p| Program::from_oamd(&p.oamd));
+        // channels alone before the first objects, or a group there that says
+        // it has some
+        let ahead = matches!(joc_group, JocGroup::Before | JocGroup::Channels);
+        let (alone, unsaid) = if self.begins_alone && ahead {
+            let seen = JocSeen::with(frame, &payloads);
+            let unsaid = self.programme.is_some() && seen.sound && seen.declares;
+            (seen.is_channels(), unsaid && joc_group == JocGroup::Before)
+        } else {
+            (false, false)
+        };
+        // channels alone owe no container
+        let container_failed = payloads.container_failed && !alone;
+        let faults = payloads.errors
+            + payloads.joc_size_mismatches
+            + u64::from(container_failed || joc_group == JocGroup::Lost || unsaid)
+            + payloads.broken_containers
+            + payloads.joc_reserved_ext;
+        // payloads no output could open with have begun no objects, and none
+        // end behind them
+        let ends = change == Some(JocChange::Ends) && self.began;
+        self.began |= header.is_some() && metadata.is_some();
         let base = self.core_samples + frame.leading_silence;
         let rate_changed = std::mem::take(&mut self.rate_changed);
-        if self.programme.is_some() {
+        if let Some(programme) = &self.programme {
+            let relaid = if self.begins_alone {
+                // the decoder is laid out for the channels before the objects
+                !is_made_of(frame, &programme.pipeline.chans)
+            } else {
+                frame.layout_changed
+            };
             let change = if rate_changed {
                 Some(ObjectStopReason::SampleRate)
             } else {
                 match stop {
-                    Some(Stop::Ends(_) | Stop::Channels(_)) => Some(ObjectStopReason::JocEnded),
+                    Some(Stop::Ends(_)) => Some(ObjectStopReason::JocEnded),
+                    // channels before the objects that have no column
+                    Some(Stop::Channels(_)) => Some(ObjectStopReason::Columns),
                     Some(Stop::Layout(_) | Stop::Others(_)) => Some(ObjectStopReason::JocMapping),
-                    _ if frame.layout_changed && payloads.joc.is_some() => {
-                        Some(ObjectStopReason::JocMapping)
-                    }
+                    _ if relaid && payloads.joc.is_some() => Some(ObjectStopReason::JocMapping),
                     Some(Stop::Programme(_)) => Some(ObjectStopReason::Columns),
+                    // the channels would have their columns, but a delivery
+                    // is of one part with objects
+                    None if ends => Some(ObjectStopReason::JocEnded),
                     None => None,
                 }
             };
@@ -2210,23 +2265,41 @@ impl JocStream {
             "E-AC-3 CRC failures before a programme could be decoded",
         )?;
         if self.programme.is_none() {
-            if payloads.wait_for_programme(frame, base > 0) {
+            if self.begins_alone
+                && let Some(stop) = stop
+            {
+                bail!("frame group {unit}: {stop}");
+            }
+            if !alone && payloads.wait_for_programme(frame, base > 0) {
                 out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
                 out.damaged(
                     unit,
                     u64::from(frame.unresolved_crc),
                     "E-AC-3 CRC failure without a substream identity",
                 )?;
+                if self.begins_alone {
+                    out.damaged(unit, faults, BAD_PAYLOAD)?;
+                }
                 self.core_samples += frame.samples() as u64;
                 return Ok(());
             }
-            let header = header.ok_or(ObjectError::NoObjects)?;
-            let metadata = metadata.ok_or(ObjectError::NoObjects)?;
+            let first = self.first.take().filter(|_| alone);
+            let (header, metadata, chans) = match &first {
+                Some(first) => {
+                    let metadata = Program::from_oamd(&first.oamd);
+                    (first.header, metadata, &first.channels)
+                }
+                None => (
+                    header.ok_or(ObjectError::NoObjects)?,
+                    metadata.ok_or(ObjectError::NoObjects)?,
+                    &frame.layout.channels,
+                ),
+            };
             let defaults = Options::default();
             let mut pipeline = Pipeline::new(
                 &header,
                 &metadata,
-                &frame.layout.channels,
+                chans,
                 defaults.clip_gain,
                 defaults.flat_quadrature,
                 SteepReading::Measured,
@@ -2235,10 +2308,30 @@ impl JocStream {
             )?;
             pipeline.share_synthesis = false;
             pipeline.set_compat(self.compat);
-            out.open(ObjectCodec::Eac3Joc, rate, metadata)?;
+            let channels = if first.is_some() {
+                pipeline.channels_begin()
+            } else {
+                Vec::new()
+            };
+            out.open(ObjectCodec::Eac3Joc, rate, metadata, &channels)?;
             self.programme = Some(JocProgramme { pipeline });
             self.fade_start = (base > 0).then_some(base);
         }
+        let pl = &mut self.programme.as_mut().expect("programme opened").pipeline;
+        match change {
+            Some(JocChange::Starts) => pl.objects_begin(),
+            Some(JocChange::Ends) if self.begins_alone => {
+                let chans = pl.chans.clone();
+                pl.objects_end(&chans);
+            }
+            _ => {}
+        }
+        let heard = if self.begins_alone {
+            let (_, whole, goes_on) = self.heard.take(frame, &pl.chans, pl.flat);
+            whole && goes_on
+        } else {
+            !frame.layout_changed
+        };
         out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
         let non_carrier_faults = frame
             .parts
@@ -2257,7 +2350,7 @@ impl JocStream {
         )?;
         out.damaged(
             unit,
-            u64::from(frame.layout_changed),
+            u64::from(!heard),
             "E-AC-3 group did not carry the active channel layout",
         )?;
         out.damaged(
@@ -2270,18 +2363,16 @@ impl JocStream {
             u64::from(frame.unresolved_crc),
             "E-AC-3 CRC failure without a substream identity",
         )?;
-        out.damaged(
-            unit,
-            payloads.errors
-                + payloads.joc_size_mismatches
-                + u64::from(payloads.container_failed || joc_group == JocGroup::Lost)
-                + payloads.broken_containers
-                + payloads.joc_reserved_ext,
-            "invalid EMDF, OAMD or JOC payload",
-        )?;
+        out.damaged(unit, faults, BAD_PAYLOAD)?;
+        if pl.unplaced
+            && let Some(at_sample) = (payloads.oamd.iter())
+                .find_map(|p| first_place(base + u64::from(p.offset), &p.oamd, out.programme()))
+        {
+            pl.objects_placed(at_sample - (out.samples() - pl.taken));
+            out.finding(ObjectFinding::ObjectsBegin { unit, at_sample })?;
+        }
         out.metadata(unit, base, &payloads.oamd, Some(crc))?;
 
-        let pl = &mut self.programme.as_mut().expect("programme opened").pipeline;
         let columns = pl.queues.len();
         while out.samples() < base && self.fade_start == Some(base) {
             let n = (base - out.samples()).min(1536) as usize;
@@ -2851,6 +2942,45 @@ impl Counted {
     }
 }
 
+/// Follows whether the groups of a programme are heard whole, by their
+/// channels.
+#[derive(Debug, Default)]
+struct Heard {
+    /// The channels of the group before, where that was channels alone.
+    flat_before: Option<Vec<ChannelLoc>>,
+}
+
+impl Heard {
+    /// Takes the next group of a programme made of `chans`, `flat` where it is
+    /// channels alone. Says whether its substreams carry those channels,
+    /// whether all it has is heard, and whether its channels are those of the
+    /// group before.
+    fn take(
+        &mut self,
+        frame: &ProgramFrame,
+        chans: &[ChannelLoc],
+        flat: bool,
+    ) -> (bool, bool, bool) {
+        let laid_out = frame.layout.channels == chans && !frame.layout_changed;
+        let made_of = laid_out || is_made_of(frame, chans);
+        let core = &frame.parts[0].locations;
+        let whole = made_of
+            || flat
+                && frame.parts.len() == 1
+                && frame.undecoded_dependents == 0
+                && core.iter().all(|loc| chans.contains(loc));
+        // a group that has lost a substream is not told from one of a
+        // programme with fewer, but by the groups before it
+        let carried = flat.then(|| own_channels(frame));
+        let goes_on = match (&self.flat_before, &carried) {
+            (Some(before), Some(now)) => are_the_same(before, now),
+            _ => true,
+        };
+        self.flat_before = carried;
+        (made_of, whole, goes_on)
+    }
+}
+
 /// What an output, or a set of it, still has to come when its last frame group
 /// has been taken.
 struct LastRows<'a> {
@@ -3041,10 +3171,9 @@ pub fn write_as(
     let mut leading_frames = 0;
     let mut told_of_others = false;
     let mut fade_start = None;
-    // the channels the output is made of, and those of the group before where
-    // that was channels alone
+    // the channels the output is made of
     let mut chans: Vec<ChannelLoc> = Vec::new();
-    let mut flat_before: Option<Vec<ChannelLoc>> = None;
+    let mut heard = Heard::default();
     // the output, or under split the sets of it, each on a clock of its own:
     // it begins at `origin`, the sample of the core of the group `begins_at`
     let mut sets = Sets::new(opts.all_events);
@@ -3419,28 +3548,14 @@ pub fn write_as(
         }
         // what is heard of a group of other channels than the objects have
         let flat = pipeline.as_ref().is_some_and(|pl| pl.flat);
-        let laid_out = frame.layout.channels == chans && !frame.layout_changed;
-        let made_of = laid_out || is_made_of(frame, &chans);
-        let core = &frame.parts[0].locations;
-        let whole = made_of
-            || flat
-                && frame.parts.len() == 1
-                && frame.undecoded_dependents == 0
-                && core.iter().all(|loc| chans.contains(loc));
-        // a group that has lost a substream is not told from one of a
-        // programme with fewer, but by the groups before it
-        let carried = flat.then(|| own_channels(frame));
-        let goes_on = match (&flat_before, &carried) {
-            (Some(before), Some(now)) => are_the_same(before, now),
-            _ => true,
-        };
-        flat_before = carried;
+        let (made_of, whole, goes_on) = heard.take(frame, &chans, flat);
         tally.channels_of(frame, whole && goes_on);
         let others = flat && !made_of;
         if others
             && !told_of_others
             && let Some(w) = sink.as_mut()
         {
+            let core = &frame.parts[0].locations;
             let names: Vec<&str> = core.iter().map(|channel| channel.name()).collect();
             writeln!(
                 w.remarks(),
