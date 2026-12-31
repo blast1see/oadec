@@ -17,9 +17,9 @@ use oadec_engine::{
     api::{ObjectOptions, OnBurst, Source, VerifyOptions, decode_objects, verify},
     integrity::DeliveryStatus,
     object_stream::{
-        CarrierCrc, ObjectCodec, ObjectColumn, ObjectConfig, ObjectEnd, ObjectError, ObjectEvent,
-        ObjectFinding, ObjectSink, ObjectStop, ObjectStopReason, ObjectStreamOptions, OnCrcError,
-        SinkResult, decode_object_reader,
+        BedChannel, CarrierCrc, ObjectCodec, ObjectColumn, ObjectConfig, ObjectEnd, ObjectError,
+        ObjectEvent, ObjectFinding, ObjectSink, ObjectStop, ObjectStopReason, ObjectStreamOptions,
+        OnCrcError, SinkResult, decode_object_reader,
     },
     output::not_taken_back,
     stream::{
@@ -1161,36 +1161,39 @@ fn pushed_in_pieces_a_stream_ends_where_the_sampling_frequency_changes() {
 #[test]
 fn incorrectly_sized_oamd_is_delivered_with_its_validity_flag() {
     let bytes = carrier::fixture(FIXTURE_512);
-    let (ObjectEnd::Complete(clean), _) = read(&bytes, &[873]) else {
-        panic!("fixture did not complete");
-    };
     let joc = carrier::joc_payloads(&bytes);
-    let mut spec = payload_spec(1);
-    let actual_size = spec.write().unwrap().len();
-    spec.elements[0].size = ElementSize::Bytes(16);
-    let mut partial = spec.write().unwrap();
-    partial.truncate(actual_size);
-    let bytes = carrier::with_containers(&bytes, |group| {
-        (group == 2).then(|| {
-            carrier::emdf_container(&[
-                (PAYLOAD_ID_OAMD, &partial),
+    let header = oadec_emdf::joc::JocHeader::parse(joc[0].as_ref().unwrap()).unwrap();
+    let whole = payload(header.num_objects);
+    // the size is no error; another programme is one, whatever the size, as in
+    // an object decode
+    for (objects, errors) in [(header.num_objects, 0), (1, 1)] {
+        let mut spec = payload_spec(objects);
+        let actual_size = spec.write().unwrap().len();
+        spec.elements[0].size = ElementSize::Bytes(16);
+        let mut partial = spec.write().unwrap();
+        partial.truncate(actual_size);
+        let bytes = carrier::with_containers(&bytes, |group| {
+            Some(carrier::emdf_container(&[
+                (PAYLOAD_ID_OAMD, if group == 2 { &partial } else { &whole }),
                 (PAYLOAD_ID_JOC, joc[group].as_ref().unwrap()),
-            ])
+            ]))
         })
-    })
-    .unwrap();
-    let (end, out) = read(&bytes, &[873]);
-    let ObjectEnd::Complete(stats) = end else {
-        panic!("{end:?}")
-    };
-    assert_eq!(stats.errors, clean.errors);
-    assert!(
-        !out.events
-            .iter()
-            .any(|e| e.contains("incomplete OAMD payload"))
-    );
-    assert!(out.events.iter().any(|e| e.contains("size_ok: false")));
-    assert!(out.payloads.iter().any(|p| p.0 > 2));
+        .unwrap();
+        let (end, out) = read(&bytes, &[873]);
+        let ObjectEnd::Complete(stats) = end else {
+            panic!("{end:?}")
+        };
+        assert_eq!(stats.errors, errors);
+        let decoded = render::written(&format!("size-{objects}"), &bytes, &Default::default());
+        assert_eq!(decoded.1, errors);
+        assert!(
+            !out.events
+                .iter()
+                .any(|e| e.contains("incomplete OAMD payload"))
+        );
+        assert!(out.events.iter().any(|e| e.contains("size_ok: false")));
+        assert!(out.payloads.iter().any(|p| p.0 > 2));
+    }
 }
 
 #[test]
@@ -1845,6 +1848,76 @@ fn the_fields_of_a_payload_place_its_blocks_and_ramps() {
     for scene in ["authored-scene.mlp", "authored-scene.ec3"] {
         let bytes = carrier::fixture(&format!("../oadec-cli/tests/fixtures/{scene}"));
         assert_eq!(of(&bytes).factor, 1, "{scene}");
+    }
+}
+
+/// The id of a column leads to its events and not back, and there is none
+/// for ISF and for an index past the last id.
+#[test]
+fn a_column_has_an_id_that_is_no_key() {
+    let bed = |instance, channel| ObjectColumn::Bed { instance, channel }.element_id();
+    let object = |index| ObjectColumn::Dynamic { index }.element_id();
+    let (format, index) = (Some(0), 0);
+    assert_eq!(ObjectColumn::Isf { format, index }.element_id(), None);
+    assert_eq!(bed(0, BedChannel::LFE), Some(3));
+    assert_eq!(bed(1, BedChannel::LFE), Some(3));
+    assert_eq!((object(0), object(119)), (Some(10), Some(129)));
+    assert_eq!(object(120), bed(0, BedChannel::Tfl));
+    let last = u32::MAX as usize - 10;
+    assert_eq!((object(last), object(last + 1)), (Some(u32::MAX), None));
+    assert_eq!(object(usize::MAX), None);
+}
+
+/// Each timeline of the configuration is a new one, which has the payloads on
+/// the clock of the PCM and gives their events the ids of the columns.
+#[test]
+fn the_timeline_of_a_configuration_places_the_events_of_its_columns() {
+    #[derive(Default)]
+    struct Places(Option<ObjectConfig>, usize);
+    impl ObjectSink for Places {
+        fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+            if let ObjectEvent::Opened(config) = event {
+                self.0 = Some(config.clone());
+            }
+            let (ObjectEvent::Metadata(m), Some(config)) = (event, &self.0) else {
+                return Ok(());
+            };
+            let mut timeline = config.timeline();
+            let begins = |block: usize| {
+                let timing = &m.payload.object_element().unwrap().timing;
+                let steps = 32 * u64::from(timing.blocks[block].block_offset_factor);
+                m.first_sample + steps * u64::from(config.block_offset_factor)
+            };
+            let mut ids = Vec::new();
+            let offset = u64::from(m.container_offset);
+            timeline.push_with_block(
+                m.payload,
+                m.base_sample,
+                offset,
+                false,
+                |event, block, _| {
+                    assert_eq!(event.sample_pos, begins(block));
+                    if block == 0 {
+                        ids.push(Some(event.id));
+                    }
+                },
+            )?;
+            let columns = config.columns.iter().map(ObjectColumn::element_id);
+            assert!(columns.eq(ids));
+            self.1 += 1;
+            Ok(())
+        }
+    }
+    let scene = |name: &str| carrier::fixture(&format!("../oadec-cli/tests/fixtures/{name}"));
+    for bytes in [
+        truehd(48_000, 21),
+        truehd(96_000, 21),
+        scene("authored-scene.mlp"),
+        scene("authored-scene.ec3"),
+    ] {
+        let mut places = Places::default();
+        decode_object_reader(&bytes[..], &ObjectStreamOptions::default(), &mut places).unwrap();
+        assert!(places.1 > 10);
     }
 }
 

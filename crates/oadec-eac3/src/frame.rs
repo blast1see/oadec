@@ -3720,6 +3720,31 @@ mod tests {
         assert_eq!([coef[0][36], coef[1][61]], [0.5; 2]);
     }
 
+    /// Three gains go in one word of five bits, and 27 to 31 give the first of
+    /// them no value: how long the codes behind it are is not known then, and
+    /// the frame is refused.
+    #[test]
+    fn a_composite_gain_above_26_is_refused() {
+        let h = header_of(Syntax::Eac3, StreamType::Independent);
+        let read = |word: u8| {
+            // two bits of `gaqmod`, 3, and five of the word
+            let mut frame = [0u8; 768];
+            frame[0] = 0b1100_0000 | word << 1;
+            let mut p = Parser::new(&frame, &h, Options::default());
+            p.pre_mant = vec![vec![[0; N]; MAX_BLOCKS]; NCH];
+            p.aht_bare = vec![Vec::new(); NCH];
+            p.bap[2][70] = 8;
+            p.read_aht_mantissas::<true>(2, 70, 71)
+        };
+        assert_eq!(read(26), Ok(()));
+        for word in 27..32 {
+            assert_eq!(
+                read(word),
+                Err(Eac3Error::Syntax("composite GAQ gain above 26"))
+            );
+        }
+    }
+
     /// The coefficients of a hybrid-transform channel that got no bits are
     /// put down when its mantissas are read, in order and for this frame
     /// only, and nothing is left for the transform across the blocks.

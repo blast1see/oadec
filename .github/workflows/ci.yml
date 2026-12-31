@@ -155,6 +155,10 @@ jobs:
         working-directory: tools/eac3_reference
       - run: python -I -B select_vectors.py --check
         working-directory: tools/eac3_reference
+      - run: python -I -B hybrid/make_vectors.py
+        working-directory: tools/eac3_reference
+      - run: python -I -B hybrid/test_aht.py
+        working-directory: tools/eac3_reference
 
   # tools/mutants.py changes one line of the decoder at a time and expects a
   # test to fail. Code that moves takes the line a mutation names with it, and

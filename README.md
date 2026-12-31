@@ -15,9 +15,8 @@ Give it one audio track. It can:
   track. This is how a Blu-ray TrueHD Atmos track becomes E-AC-3 Atmos.
 
 `oadec` does not encode. It reads raw audio tracks and the audio tracks of
-Matroska files ([MKV](docs/matroska.md)); from an MP4 file the audio track has
-to be extracted first. Tracks without Atmos (TrueHD, DVD-Audio MLP, AC-3 and
-E-AC-3) can be checked and decoded too.
+Matroska ([MKV](docs/matroska.md)) and [MP4](docs/mp4.md) files. Tracks without
+Atmos (TrueHD, DVD-Audio MLP, AC-3 and E-AC-3) can be checked and decoded too.
 
 ## Downloads
 
@@ -234,8 +233,8 @@ The documents below are in `docs/` of the [repository](https://github.com/blast1
 - [Status and verification](docs/status.md)
 - [Sample outputs](docs/output.md), [streaming](docs/streaming.md) and [rendering](docs/render.md)
 - [Conformance rules](docs/conformance-rules.md) and [exit codes](docs/exit-codes.md)
-- [Matroska input](docs/matroska.md)
-- [Checking a finished master](docs/master-check.md)
+- [Matroska input](docs/matroska.md) and [MP4 input](docs/mp4.md)
+- [Checking a finished master](docs/master-check.md) and [comparing object metadata](docs/compare-metadata.md)
 - Format notes for [TrueHD](docs/truehd.md), [object metadata](docs/oamd.md), [E-AC-3](docs/eac3.md) and [JOC](docs/joc.md)
 - [Dolby tool usage](docs/dolby-tools.md) and the [conformance matrix](docs/audit/conformance-matrix.md)
 - [Testing tools](docs/testing-tools.md) and [performance](docs/performance.md)

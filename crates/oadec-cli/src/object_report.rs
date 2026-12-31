@@ -106,7 +106,7 @@ impl Asked<'_> {
             }
         }
         let mut verdict = report_findings(&findings, err)?;
-        // what is wrong with a Matroska file is said where the run ends
+        // what is wrong with the file of a track is said where the run ends
         let mut findings = findings;
         if let Some(track) = source.track() {
             track.note(&mut findings);

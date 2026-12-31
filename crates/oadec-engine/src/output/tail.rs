@@ -98,7 +98,7 @@ pub(super) enum Ending {
     Unknown,
     File(Arc<File>, Arc<Told>),
     Read(LastBytes),
-    /// In a track of a Matroska file, whose own end says nothing of the
+    /// In a track of a file that has several, whose own end says nothing of the
     /// track's: an index comes after the last frame.
     Track(MkvTrack),
 }

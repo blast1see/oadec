@@ -382,7 +382,7 @@ oadec_diag::catalog! {
         id: "evo.oamd_unusable",
         severity: Error,
         legacy: None,
-        summary: "an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload since the major sync that declared the programme: an object output can make nothing of it and says so",
+        summary: "an Object Audio Metadata payload has no object element, or describes other beds or another number of objects than the first payload that says what the programme is since the major sync that declared it: an object output can make nothing of it and says so",
         provenance: [measured(MATRIX)],
     },
     /// An Object Audio Metadata payload of another syntax version.

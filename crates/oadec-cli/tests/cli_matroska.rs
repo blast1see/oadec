@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 
 #[path = "../../oadec-mkv/tests/common/mod.rs"]
 mod mkv;
+#[path = "support/schema.rs"]
+mod schema;
 use mkv::{
     AUDIO, CLUSTER, CUES, Lacing, SIMPLE_BLOCK, TIMESTAMP, VIDEO, VOID, el, el_sized, el_unknown,
     simple, uint,
@@ -138,6 +140,17 @@ fn frames<'a>(name: &str, stream: &'a [u8]) -> Vec<&'a [u8]> {
     frames
 }
 
+/// When the frame `frame` of the stream `name` is heard, in milliseconds.
+fn heard_at(name: &str, frame: usize) -> u64 {
+    // 40 samples at 48 kHz, and as long at twice that; at 44.1 kHz; or 1536
+    let (samples, rate) = match name {
+        _ if is_ac3(name) => (1536, 48_000),
+        "truehd-20-44k.thd" | "truehd-51-88k.thd" => (40, 44_100),
+        _ => (40, 48_000),
+    };
+    (frame as u64 * samples * 1000 + rate / 2) / rate
+}
+
 /// Clusters of the frames of the stream `name` as track 2, some to a block,
 /// between blocks of a video track that hold frames of the same stream.
 fn clusters(name: &str, stream: &[u8]) -> Vec<Vec<u8>> {
@@ -151,14 +164,15 @@ fn clusters(name: &str, stream: &[u8]) -> Vec<Vec<u8>> {
             } else {
                 Lacing::None
             };
-            let picture = simple(1, k as i16 % 8, Lacing::None, &frames[..1]);
-            [picture, simple(2, k as i16 % 8, lacing, frames)].concat()
+            let at = (heard_at(name, 3 * k) - heard_at(name, 3 * (k / 8 * 8))) as i16;
+            let picture = simple(1, at, Lacing::None, &frames[..1]);
+            [picture, simple(2, at, lacing, frames)].concat()
         })
         .collect();
     blocks
         .chunks(8)
         .enumerate()
-        .map(|(k, blocks)| mkv::cluster(8 * k as u64, blocks))
+        .map(|(k, blocks)| mkv::cluster(heard_at(name, 24 * k), blocks))
         .collect()
 }
 
@@ -1475,6 +1489,109 @@ fn every_word_on_a_broken_file_says_so() {
                     assert_eq!(end["delivery"]["status"], status, "{args:?}: {end}");
                     assert_eq!(end["delivery"]["length"]["exact"], false, "{args:?}: {end}");
                 }
+            }
+        }
+    }
+}
+
+/// The report of a decode is what its schema says, whatever the reason that
+/// the timestamps were not held against the sound; and then it has none of
+/// what they would have come to.
+#[test]
+fn a_report_says_nothing_of_timestamps_it_could_not_measure() {
+    let dir = Dir::new("timestamps");
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../docs/schemas/decode-report.schema.json"
+    ))
+    .unwrap();
+    let name = "authored-scene.mlp";
+    let stream = fixture(name);
+    let units = &frames(name, &stream)[..400];
+    let timed: Vec<(u64, &[u8])> = units
+        .iter()
+        .enumerate()
+        .map(|(k, unit)| (heard_at(name, k) + if k < 5 { 0 } else { 20 }, *unit))
+        .collect();
+    // the unit `at` in blocks of a byte, behind a block that is in no unit
+    let split = |at: usize| {
+        let mut blocks = timed.clone();
+        let (ms, unit) = blocks.remove(at);
+        let bytes = unit[..40].chunks(1).chain([&unit[40..]]);
+        let bytes = [&[0; 10][..]].into_iter().chain(bytes);
+        blocks.splice(at..at, bytes.map(|of| (ms, of)));
+        blocks
+    };
+    let in_step = |bytes: &'static [u8]| (0..).zip(bytes.chunks(1001));
+    let shifted: &'static [u8] = stream[1..60_000].to_vec().leak();
+    let synced = (20..).find(|&k| units[k][4..7] == [0xf8, 0x72, 0x6f]);
+    let e_ac3 = fixture("authored-scene.ec3");
+    let e_ac3 = frames("authored-scene.ec3", &e_ac3).into_iter().enumerate();
+    let e_ac3 = e_ac3.map(|(k, frame)| (k as u64 * 32 + if k < 5 { 0 } else { 20 }, frame));
+    let one = [(0, units[0])].into_iter().chain(in_step(shifted));
+    type Blocks<'a> = Vec<(u64, &'a [u8])>;
+    let cases: [(&str, Blocks, Option<&str>); 7] = [
+        ("A_TRUEHD", timed.clone(), None),
+        (
+            "untimed",
+            timed.clone(),
+            Some("no block with a timestamp was"),
+        ),
+        ("A_EAC3", e_ac3.collect(), None),
+        (
+            "A_TRUEHD",
+            in_step(shifted).collect(),
+            Some("fewer than two blocks"),
+        ),
+        ("A_TRUEHD", one.collect(), Some("fewer than two blocks")),
+        ("A_TRUEHD", split(0), Some("more blocks than can wait")),
+        (
+            "A_TRUEHD",
+            split(synced.unwrap()),
+            Some("more blocks than can wait"),
+        ),
+    ];
+    for (k, (codec, blocks, why)) in cases.into_iter().enumerate() {
+        let clusters: Vec<Vec<u8>> = blocks
+            .iter()
+            .map(|(ms, bytes)| {
+                let block = simple(2, 0, Lacing::None, &[*bytes]);
+                if codec == "untimed" {
+                    el(CLUSTER, &block)
+                } else {
+                    mkv::cluster(*ms, &[block])
+                }
+            })
+            .collect();
+        let codec = codec.replace("untimed", "A_TRUEHD");
+        let film = mkv::file(&[mkv::track(2, AUDIO, &codec, &[])], &clusters);
+        let (film, report) = (dir.file("film.mkv", &film), dir.at(&format!("{k}.json")));
+        let out = run(&[
+            "decode", &film, "--format", "pcm", "-o", "-", "--report", &report,
+        ]);
+        let report = std::fs::read(&report).unwrap_or_else(|e| panic!("{k}: {e} {}", said(&out)));
+        let report: Value = serde_json::from_slice(&report).unwrap();
+        let mut errors = Vec::new();
+        schema::validate(&schema, &schema, &report, "$", &mut errors);
+        assert!(errors.is_empty(), "{k}: {errors:#?}");
+        let of = &report["track"]["container"]["timestamps"];
+        match why {
+            None => assert_eq!((&of["why_not"], &of["gaps"]), (&Value::Null, &json!(1))),
+            Some(why) => {
+                assert!(of["why_not"].as_str().unwrap().starts_with(why), "{of:#}");
+                let of_none = json!([0, 0, 0, 0, 0, [], null, null, false]);
+                let of = [
+                    "gaps",
+                    "gaps_ns",
+                    "overlaps",
+                    "overlaps_ns",
+                    "stray_timestamps",
+                    "steps",
+                    "sound_ns",
+                    "drift_ns",
+                    "drifts",
+                ]
+                .map(|name| of[name].clone());
+                assert_eq!(json!(of), of_none, "{k}");
             }
         }
     }

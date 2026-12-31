@@ -6,12 +6,97 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+- `oadec_spatial::ProgramError` has a variant more, `BrokenFirst`: a `match`
+  that names them all needs an arm for it.
+- `oadec_engine::spool::Spool::push` returns `io::Result<u64>`, the place of the
+  record, where it returned `io::Result<()>`.
+
+### Added
+
+- `object_stream` (experimental): `ObjectColumn::element_id`, the id the
+  metadata and the renderer know a column by, and `ObjectConfig::timeline`, a
+  `Timeline` set up for the clock and the columns of the programme. `Timeline`
+  is exported from the module.
+- `oadec_spatial`: `program::names_programme`, `Timeline::set_columns` and
+  `PayloadCheck::set_columns`.
+- **`oadec compare A --metadata B`** says where, and by how much, the object
+  metadata of two files differs: streams, Matroska tracks or DAMF sets. It holds
+  the position, gain, size and activity in force at every sample against each
+  other, ramps included, and gives each element's largest difference, its place,
+  the mean and the share of time. It names a constant shift, where that at least
+  halves the mean difference, or a better mapping of the objects, and applies
+  neither; `--offset` and `--map` do. `--json` has a schema. A set with a number
+  no programme has, or with two values of an element at one sample, is refused;
+  a set without audio that goes on past the end of the other side differs in
+  length. See `docs/compare-metadata.md`.
+- **An MP4 file as input.** `decode`, `info`, `verify`, `emdf`, `oamd`,
+  `compare` and the other commands that take a TrueHD, AC-3 or E-AC-3 track of a
+  Matroska file take one of an MP4 file too, plain or fragmented, from a file or
+  a pipe; `--track N` is its `track_ID`. What the file is, is told by its
+  content. The edit list is reported and not applied to the sound, an encrypted
+  track is refused, and what is wrong with the file is in every report once.
+  `docs/mp4.md` says what is read and what is not. The reader is a crate of its
+  own, `oadec-mp4`.
+- The adaptive hybrid transform of E-AC-3 is held to a second reading of the
+  standard, written without sight of the decoder: the pointers, gains, codes and
+  coefficients of 25 305 real frames agree, but for the choices `docs/eac3.md`
+  lists. The decoder is unchanged.
+- A decode of a Matroska or MP4 file says where its sound lies: when it begins, and
+  where the timestamps of the file leave a gap or an overlap or drift away from
+  it. It is `timestamps` in the `container` of a report, and a line on standard
+  error where there is something to say. Where the timestamps cannot be held
+  against the sound, the report says why and gives no measurement. Neither the
+  output nor the exit code changes. `oadec_mkv::TrackReader::read_stamped` tells
+  of each block as it begins, and `ContainerTrack::timestamps` gives what was
+  found.
+- `oadec_truehd::extract::Framer` finds the access units of a stream in bytes
+  that are somebody else's, as an `Extractor` does in its own.
+- `AdmWriter::events_error` gives the first error of the event store before
+  `finish` does, and `Spool::record` reads a record back from the place
+  `Spool::push` gave.
+
 ### Changed
 
+- **The `player` render of TrueHD at 48 kHz to 7.1.2, 5.1.4 and 5.1.2** pans and
+  trims objects on steps of 1/32768 of the room, with a trim factor read from
+  the reference renderer's output. This holds for objects with nothing but a
+  position, automatic trims, and a stream whose warp mode is `warping` or not
+  named; everything else is rendered as before. Over 308 positions of an object
+  at rest the largest error falls from about -87 dBFS to -160 dBFS. A first
+  sealed exam did not pass; a second, with one change and new positions, did. No
+  exam was sealed for moving objects, and film content was not compared in these
+  layouts. Samples change by at most -67 dBFS in the streams compared.
+- `--format adm` keeps 4 MiB of object events in memory and the rest in a
+  temporary file beside the output, which is gone however the run ends. A stream
+  of 1.9 million events took 40 MiB where it took 136. The files written are the
+  same. A temporary file that cannot be made, written or read ends the run with
+  exit code 2 and leaves no output.
 - `oadec_engine::api::Pcm::findings` and `Objects::findings` have what is wrong
   with the Matroska file the stream was read from, as the exit code of `decode`
   has. A program that adds it by itself with `MkvTrack::note` counts it twice:
   leave that call out for these two.
+- `oadec_engine::source::MkvTrack` is another name of `ContainerTrack`.
+
+### Fixed
+
+- A TrueHD Atmos stream whose first Object Audio Metadata payload is broken (it
+  has no object element, or it does not fit its declared size and describes
+  another number of elements than the major sync) was held to that payload:
+  every sound payload after it was refused, so a render, a DAMF and an ADM left
+  the objects where the broken one had put them, or silent, and one that moved a
+  column had the stream refused. The broken payload is now one error, nothing of
+  it is used, and the metadata begins with the next.
+- `verify`, `oamd`, `emdf`, `compare` and every decode count the same payloads
+  of such a stream and come to the same exit code. A stream whose payloads all
+  describe another number of elements than the major sync, the first of them
+  broken, was clean and is not (exit 7).
+- `object_stream` counts every payload an object decode counts as an error as
+  damage, and refuses a first payload that moves a column as the decode does
+  (`ColumnMismatch`).
+- The warning that a Matroska file goes on after its end is not lost where the
+  track is read again and that reader stops at its last byte.
 
 ## [0.23.0] - 2026-12-30
 

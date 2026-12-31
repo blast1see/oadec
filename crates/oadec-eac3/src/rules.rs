@@ -234,7 +234,7 @@ oadec_diag::catalog! {
         id: "oamd.unusable",
         severity: Error,
         legacy: Some("oamd_unusable"),
-        summary: "an Object Audio Metadata payload that parses and has no object element, or describes other beds or another number of objects than the first payload of the stream: an object output can make nothing of it and says so",
+        summary: "an Object Audio Metadata payload that parses and has no object element, or describes other beds or another number of objects than the first payload that says what the programme of the stream is: an object output can make nothing of it and says so",
         provenance: [measured(PARITY), measured(MATRIX)],
     },
     /// An element whose declared size is not its size.

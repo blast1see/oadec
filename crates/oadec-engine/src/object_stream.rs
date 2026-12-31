@@ -33,7 +33,9 @@
 use std::io::{self, Read};
 
 use oadec_emdf::container::PAYLOAD_ID_OAMD;
-use oadec_spatial::program::{Program, Timeline};
+use oadec_spatial::program::{
+    FIRST_OBJECT_ID, Program, ProgramError, bed_channel_id, names_programme,
+};
 use oadec_truehd::{
     AccessUnit, Decoder, Error as TrueHdError, decoder::ConfigChange, state::MAX_CHANNELS,
 };
@@ -48,6 +50,7 @@ pub use crate::stream::SinkResult;
 pub use oadec_eac3::OnCrcError;
 pub use oadec_emdf::oamd::{BedChannel, Oamd};
 pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
+pub use oadec_spatial::program::Timeline;
 pub use oadec_truehd::timing::{Branch, BranchConditions, TimingShortfall};
 
 /// Options for a single programme (TrueHD presentation 3 or E-AC-3 programme 0).
@@ -104,6 +107,27 @@ pub enum ObjectColumn {
     },
 }
 
+impl ObjectColumn {
+    /// The id a [`Timeline`] gives the events of this column: that of the
+    /// loudspeaker for a channel of a bed, and for a dynamic object the first
+    /// id of the objects and its index. `None` for an object of an
+    /// intermediate spatial format, which has no events, and for an index too
+    /// large for an id.
+    ///
+    /// It leads from a column to its events and not back: the same channel of
+    /// two beds has one id, and from the 121st dynamic object on an id can be
+    /// that of a bed channel outside 7.1.2. The identity of a column is the
+    /// [`ObjectColumn`] itself.
+    #[must_use]
+    pub fn element_id(&self) -> Option<u32> {
+        match *self {
+            Self::Bed { channel, .. } => Some(bed_channel_id(channel)),
+            Self::Isf { .. } => None,
+            Self::Dynamic { index } => u32::try_from(index).ok()?.checked_add(FIRST_OBJECT_ID),
+        }
+    }
+}
+
 /// Configuration delivered before the first payload or PCM block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -130,6 +154,26 @@ pub struct ObjectConfig {
 }
 
 impl ObjectConfig {
+    /// A new timeline for the payloads of this programme, each call another:
+    /// on the clock of the PCM, and passing over a first payload that is
+    /// broken and describes another number of columns
+    /// ([`Timeline::set_columns`]).
+    ///
+    /// [`Timeline::push`] takes a payload with its [`OamdRef::base_sample`]
+    /// and its [`OamdRef::container_offset`], two arguments, and adds the
+    /// offsets itself. [`OamdRef::first_sample`] has them already: given as
+    /// the base, it would place the updates late by every offset. The events
+    /// have the ids of [`ObjectColumn::element_id`].
+    #[must_use]
+    pub fn timeline(&self) -> Timeline {
+        let mut timeline = Timeline::new(false);
+        if self.codec == ObjectCodec::TrueHd {
+            timeline.set_truehd_rate(self.sample_rate);
+        }
+        timeline.set_columns(self.columns.len());
+        timeline
+    }
+
     fn columns_for(programme: &Program) -> impl Iterator<Item = ObjectColumn> + '_ {
         programme
             .beds
@@ -596,9 +640,7 @@ impl<'a> Delivery<'a> {
         if config.columns.is_empty() {
             return Err(ObjectError::NoObjects.into());
         }
-        if codec == ObjectCodec::TrueHd {
-            self.timeline.set_truehd_rate(rate);
-        }
+        self.timeline = config.timeline();
         self.event(ObjectEvent::Opened(&config))?;
         self.config = Some(config);
         self.programme = Some(programme);
@@ -660,15 +702,21 @@ impl<'a> Delivery<'a> {
                 .timeline
                 .payload_start(base, u64::from(p.offset), &p.oamd);
             let size_ok = damf::is_whole(&p.oamd);
-            if p.oamd.object_element().is_none() {
-                self.damaged(unit, 1, "incomplete OAMD payload")?;
-            } else if size_ok
-                && self
-                    .timeline
-                    .push(&p.oamd, base, u64::from(p.offset), |_| {})
-                    .is_err()
-            {
-                self.damaged(unit, 1, "OAMD does not match the active metadata programme")?;
+            // every payload an object decode counts as an error, once
+            let pushed = self
+                .timeline
+                .push(&p.oamd, base, u64::from(p.offset), |_| {});
+            if let Err(e) = pushed {
+                let reason = match e {
+                    ProgramError::NoObjectElement => "incomplete OAMD payload",
+                    ProgramError::BrokenFirst { .. } => {
+                        "damaged OAMD payload before the first of the programme"
+                    }
+                    ProgramError::ProgramChanged(_) => {
+                        "OAMD does not match the active metadata programme"
+                    }
+                };
+                self.damaged(unit, 1, reason)?;
             }
             refs.push(OamdRef {
                 unit,
@@ -905,10 +953,18 @@ impl TrueHdStream {
             }
         }
         // A parsed payload from a damaged extension can still be useful to
-        // the receiver, but cannot establish a new column assignment.
-        for p in payloads.iter().filter(|p| {
-            extra_errors == 0 && damf::is_whole(&p.oamd) && p.oamd.object_element().is_some()
-        }) {
+        // the receiver, but cannot establish a new column assignment. The
+        // first can where the timeline takes the programme of it; behind it,
+        // one that is whole.
+        for p in payloads.iter().filter(|_| extra_errors == 0) {
+            let establishes = if self.saw_metadata {
+                damf::is_whole(&p.oamd) && p.oamd.object_element().is_some()
+            } else {
+                names_programme(&p.oamd, active.elements())
+            };
+            if !establishes {
+                continue;
+            }
             let current = Program::from_oamd(&p.oamd);
             if damf::same_columns(active, &current, false).is_err() {
                 return if self.saw_metadata && out.config.is_some() {

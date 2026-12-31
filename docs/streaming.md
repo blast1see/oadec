@@ -19,7 +19,8 @@ decoded, long before the stream has ended.
 A Matroska file can be piped in as it is (`oadec decode - -o film.wav <
 film.mkv`): what is read of it is one audio track, chosen as
 [`matroska.md`](matroska.md) says, and nothing else of the file is held. Below,
-the stream is then that track.
+the stream is then that track. So can an MP4 file whose list of tracks is
+before the media data ([`mp4.md`](mp4.md#from-a-pipe)).
 
 ## Which decode takes which path
 
@@ -515,8 +516,8 @@ split at frame group 11 (byte 18944): the JOC objects end, and the channels go o
 A set is what its own frames alone decode to, but for its first 1,215 samples,
 which can hold what the filter banks had of the part before it, and for the
 sequence of the dither, which runs on. The parts are laid out one by one as
-they come and nothing is held, so a file, a pipe and a track of a Matroska file
-give the same sets. A pipe is not read ahead. A file that begins with channels
+they come and nothing is held, so a file, a pipe and a track of a Matroska or
+MP4 file give the same sets. A pipe is not read ahead. A file that begins with channels
 alone is read a second time up to its first objects, for its metadata alone, so
 that one without any is refused before anything is decoded
 ([`joc.md`](joc.md#where-the-objects-end)). The loss reports are named as those
@@ -888,19 +889,30 @@ cargo run --release -p oadec-engine --example object_render -- input.thd output.
 
 It does what any renderer has to do with the three events:
 
-- `Opened`: an element of the panner for each column, in their order. For
-  TrueHD the timeline below is told the rate (`set_truehd_rate`), which sets
-  its clock at 88.2 and 96 kHz.
-- `Metadata`: the payload goes on an `oadec_spatial::Timeline`, with its
+- `Opened`: an element of the panner for each column, in their order, with the
+  id of `ObjectColumn::element_id`, and the timeline of
+  `ObjectConfig::timeline`: a new one at each call, on the clock of the PCM at
+  88.2 and 96 kHz too.
+- `Metadata`: the payload goes on that timeline, with its
   `base_sample` and `container_offset` and not its `first_sample`, which has
   the offsets in it already. The timeline gives each element's new state, the
   sample it begins at and the length of its ramp. An update that repeats the
   state of an element is no event: taken as one, it would begin a ramp under
   way again. A payload whose `matched_columns` says that it is of other columns
   than the PCM stays off the timeline, which takes the programme of the first
-  it is given and refuses every other. The trims and the bed distribution of
-  the payload apply from its `first_sample`.
+  it can and refuses every other. It takes none from a payload without an object
+  element, nor from a first one that is broken (`size_ok` is false) and
+  describes another number of columns: it refuses that one, and the next is the
+  first. The reader counts each payload the timeline of the configuration
+  refuses as damage. The trims and the bed distribution of a
+  payload apply from its `first_sample`, and those of a refused one not at all.
 - `Pcm`: the block is rendered as it comes. Its metadata was there before it.
+
+The id of `element_id` is the one the events of the timeline have, and leads
+from a column to them. It is no key of the column: the same channel of two beds
+has one id, an object of an intermediate spatial format has none, and from the
+121st dynamic object on an id can be that of a bed channel outside 7.1.2. What
+names a column is the `ObjectColumn`.
 
 The panner is `oadec-render`; another one takes its place behind the same
 events. For an undamaged stream the output is held to that of
@@ -951,9 +963,11 @@ Not promised:
 - the samples to the last bit: a correction of the decoder changes them;
 - the types that come from other crates of the workspace: `Oamd` and what is
   in it, `BedChannel`, `Branch`, `BranchConditions`, `TimingShortfall`,
-  `OnCrcError`, and `JocCompat` with its rules. Their fields and variants are
-  not held open, so an addition to one of them can break a receiver that names
-  them all.
+  `OnCrcError`, `Timeline` with its events, its errors (`ProgramError`) and what
+  its fields hold (`Program`, `WarpMode`, `LossLedger`, `TrimConfig`), and
+  `JocCompat` with its rules.
+  Their fields and variants are not held open, so an addition to one of them
+  can break a receiver that names them all.
 
 A change that breaks a receiver comes with a new minor version while the major
 version is 0, and with a new major version after that, never with a patch

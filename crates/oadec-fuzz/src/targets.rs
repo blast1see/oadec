@@ -10,7 +10,9 @@ use oadec_emdf::container::{self, Container};
 use oadec_emdf::joc::{Joc, SparseReading};
 use oadec_emdf::oamd::Oamd;
 use oadec_joc::{BANDS, Complex, JocDecoder, SteepReading};
-use oadec_spatial::inspect::{CheckError, Class, Report, check_adm, check_damf};
+use oadec_spatial::inspect::{
+    self, CheckError, Class, Report, check_adm, check_damf, read_updates,
+};
 use oadec_truehd::{
     AccessUnit, Decoder, ExtractStats, Extractor, ParserState, SampleBuffer, Segment, StreamConfig,
     Unit,
@@ -1378,6 +1380,46 @@ pub fn master_damf(data: &[u8]) {
         };
         check_damf(file(header), file(metadata), audio.map(file))
     });
+    // the reader of `compare --metadata`: one answer however it is read, and
+    // no number past its limits
+    let read = |size| {
+        let file = |bytes| InPieces {
+            file: std::io::Cursor::new(bytes),
+            size,
+        };
+        let mut all = Vec::new();
+        let set = read_updates(
+            file(header),
+            file(metadata),
+            audio.map(file),
+            |elements, update| {
+                let of_bed = elements.bed.iter().any(|(id, _)| *id == update.id);
+                assert!(of_bed || elements.objects.contains(&update.id));
+                all.push(update);
+                Ok(())
+            },
+        );
+        (set, all)
+    };
+    let (set, all) = read(usize::MAX);
+    assert_eq!(format!("{:?}", (&set, &all)), format!("{:?}", read(7)));
+    if let Ok(set) = set {
+        assert!((1..=inspect::MAX_RATE).contains(&set.sample_rate));
+        let names: std::collections::BTreeSet<_> =
+            set.elements.bed.iter().map(|(_, name)| name).collect();
+        assert!(names.len() == set.elements.bed.len() && names.iter().all(|n| !n.is_empty()));
+        let ids = set.elements.bed.iter().map(|(id, _)| id);
+        let ids: Vec<_> = ids.chain(&set.elements.objects).collect();
+        let apart: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(apart.len(), ids.len(), "an id is of one element");
+    }
+    for update in all {
+        let place = update.pos.into_iter().flatten().chain(update.size);
+        assert!(place.into_iter().all(|x| x.abs() <= inspect::MAX_PLACE));
+        // neither infinity up nor what is no number
+        assert!(update.gain.is_none_or(|db| db <= inspect::MAX_GAIN_DB));
+        assert!(update.sample + u64::from(update.ramp.unwrap_or(0)) < inspect::MAX_SAMPLE);
+    }
 }
 
 /// An ADM BWF file.
@@ -1499,6 +1541,136 @@ pub fn mkv_demux(data: &[u8]) {
             let same = but_times(&whole) == but_times(&pieces);
             assert!(same, "a file and a pipe differ");
             assert!(!one_clock || whole == pieces, "they tell other times");
+        }
+    }
+}
+
+/// An MP4 input: its tracks, and the bytes of each that is read. The first
+/// byte of the input says how large the reads are, of the input and of the
+/// track. What has to hold:
+///
+/// - a pipe in pieces and a file that seeks give one answer and end at one
+///   place, but for a list of tracks a pipe cannot go back to and for tables
+///   that are too large to be held of one;
+/// - what a track gives is in the input where its marks say, in the order of
+///   the input and no byte twice, so never more than was put in;
+/// - every error that is read past is one of a sample, and an end is an end
+///   however often it is asked for;
+/// - the count of what was given is what was given, and every list, name and
+///   language stays within its limit.
+pub fn mp4_demux(data: &[u8]) {
+    use oadec_mp4::{Demux, Ending, Error, TrackKey, limits};
+    use std::io::{Cursor, Read};
+
+    /// What a track gave: its bytes, and what the reader said of them, of
+    /// the end, of the times and of how far it came in the input.
+    type Told = (Vec<u8>, String);
+
+    fn drain<R: Read>(
+        demux: Demux<R>,
+        key: TrackKey,
+        file: &[u8],
+        size: usize,
+    ) -> Result<Told, Error> {
+        let mut reader = demux.select(key)?;
+        let mut said = String::new();
+        let mut errors = 0;
+        let mut bytes = Vec::new();
+        let mut marks = Vec::new();
+        let mut buf = vec![0; size];
+        let mut place = 0;
+        loop {
+            let read = reader.read(&mut buf);
+            if let Ok(n) = read {
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            marks.extend(reader.take_marks());
+            assert_eq!(reader.summary().bytes, bytes.len() as u64);
+            assert!(place <= reader.input_offset(), "it goes back");
+            place = reader.input_offset();
+            assert!(place <= file.len() as u64, "past the end of the input");
+            match read {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) => {
+                    errors += 1;
+                    said += &e.to_string();
+                    if !matches!(Error::of(&e), Some(Error::Damaged { resumes: true, .. })) {
+                        break;
+                    }
+                }
+            }
+        }
+        let (summary, timing) = (reader.summary(), reader.timing());
+        assert!(summary.samples <= bytes.len() as u64, "a sample of nothing");
+        assert!(errors <= summary.samples + 2, "more errors than samples");
+        assert!(timing.anomalies.len() <= limits::ANOMALIES);
+        assert!(timing.anomaly_count <= summary.samples + 1);
+        said += &format!("{summary:?} {timing:?} {marks:?} {place}");
+        // each mark is where a run of the track begins, in both
+        let ends = marks.iter().skip(1).map(|mark| mark.track_offset);
+        let ends = ends.chain([bytes.len() as u64]);
+        let mut reached = 0;
+        for (mark, end) in marks.iter().zip(ends) {
+            if reader.marks_lost() > 0 {
+                break;
+            }
+            assert!(mark.input_offset >= reached, "a byte twice");
+            let run = &bytes[mark.track_offset as usize..end as usize];
+            // the last may begin where a cut input has no more bytes
+            let from = file.get(mark.input_offset as usize..).unwrap_or_default();
+            assert!(from.starts_with(run), "not what the input has there");
+            reached = mark.input_offset + run.len() as u64;
+        }
+        let clean = matches!(reader.ending(), Some(Ending::Clean));
+        assert_eq!(reader.read(&mut buf).is_ok_and(|n| n == 0), clean);
+        Ok((bytes, said))
+    }
+
+    let Some((&first, file)) = data.split_first() else {
+        return;
+    };
+    let most = 1 + usize::from(first) * 37;
+    let pipe = || {
+        Demux::probe(Cut {
+            bytes: file,
+            at: 0,
+            next: || most,
+        })
+    };
+    let seeking = || Demux::probe_seekable(Cursor::new(file));
+    let from_pipe = pipe();
+    let list = |demux: &Result<_, Error>| match demux {
+        Ok(tracks) => format!("{tracks:?}"),
+        Err(error) => error.to_string(),
+    };
+    let tracks = seeking().map(|demux| demux.tracks().to_vec());
+    let piped = !matches!(from_pipe, Err(Error::MovieAfterMedia));
+    if piped {
+        let from_pipe = from_pipe.map(|demux| demux.tracks().to_vec());
+        assert_eq!(list(&tracks), list(&from_pipe), "the ways in differ");
+    }
+    let Ok(tracks) = tracks else {
+        return;
+    };
+    assert!(tracks.len() <= limits::TRACKS);
+    for track in &tracks {
+        let edits = track.edits.as_ref().map_or(0, |edits| edits.entries.len());
+        assert!(edits <= limits::EDITS);
+        assert!(track.name.as_ref().map_or(0, String::len) <= limits::NAME);
+        assert!(track.language.len() <= limits::LANGUAGE);
+    }
+    for track in tracks.iter().take(8) {
+        let key = track.key();
+        let whole = drain(seeking().expect("as before"), key, file, 1 << 16);
+        assert!(whole.is_err() || track.unsupported.is_none());
+        if piped {
+            let pieces = drain(pipe().expect("as before"), key, file, most);
+            if matches!(pieces, Err(Error::TablesTooLarge { .. })) {
+                continue;
+            }
+            let [whole, pieces] = [whole, pieces].map(|told| told.map_err(|e| e.to_string()));
+            assert!(whole == pieces, "a file and a pipe differ");
         }
     }
 }

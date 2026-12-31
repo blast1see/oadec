@@ -703,7 +703,7 @@ impl Pcm {
     }
 
     /// Everything found wrong with what was delivered, and with the Matroska
-    /// file it was read from: its verdict is the exit code of `decode`. For a TrueHD stream this waits for the checks of
+    /// or MP4 file it was read from: its verdict is the exit code of `decode`. For a TrueHD stream this waits for the checks of
     /// `verify`, which ran beside the decode.
     ///
     /// # Errors
@@ -719,7 +719,7 @@ impl Pcm {
     }
 }
 
-/// `findings` of a decode, and what is wrong with the Matroska file its
+/// `findings` of a decode, and what is wrong with the Matroska or MP4 file its
 /// stream was read from: known once the decode and its checks have read it.
 fn with_the_file(mut findings: Findings, track: Option<&crate::source::MkvTrack>) -> Findings {
     if let Some(track) = track {
@@ -861,7 +861,7 @@ impl Objects {
     }
 
     /// Everything found wrong with what was delivered and with the Matroska
-    /// file it was read from, and whether it was written with a declared
+    /// or MP4 file it was read from, and whether it was written with a declared
     /// loss: its verdict is the exit code of `decode`. For a TrueHD stream this waits for the checks of `verify`,
     /// which ran beside the decode.
     ///

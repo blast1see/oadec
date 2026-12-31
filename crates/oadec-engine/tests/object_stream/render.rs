@@ -393,48 +393,386 @@ fn the_example_passes_over_what_has_no_column_and_no_update() {
     assert_eq!(judge(&reference("passed-over", &bytes), &render), Ok(()));
 }
 
-/// A payload that is not whole is delivered, whatever it says of the columns.
-/// First of a stream, one of other columns is left out and shuts out none of
-/// those after it; one of the columns there are is rendered as the engine does.
-#[test]
-fn the_example_leaves_out_a_first_payload_of_other_columns() {
-    let not_whole = |mut payload: Payload| {
-        let whole = payload.write().unwrap().len();
-        let last = payload.elements.last_mut().unwrap();
-        last.size = ElementSize::Bytes(16);
-        let mut bytes = payload.write().unwrap();
+/// `payload` with its last element declared longer than it is, as an encoder
+/// does of the first of a segment: it parses, and is not whole.
+fn not_whole(mut payload: Payload) -> Vec<u8> {
+    let whole = payload.write().unwrap().len();
+    // a size too large for what is read, and not past the payload
+    let broken = [16, 24].into_iter().find_map(|size| {
+        payload.elements.last_mut().unwrap().size = ElementSize::Bytes(size);
+        let mut bytes = payload.write().ok()?;
         bytes.truncate(whole);
-        let parsed = oadec_emdf::oamd::Oamd::parse(&bytes).unwrap();
-        assert!(!parsed.elements.last().unwrap().size_ok);
-        bytes
-    };
-    let with_first = |first: Option<Vec<u8>>| {
-        truehd_with(48_000, |unit| match unit {
-            0 => first.clone().into_iter().collect(),
-            _ if unit % 4 == 0 => vec![update(unit / 4, 4)],
-            _ => Vec::new(),
-        })
-    };
-    let render = |bytes: &[u8]| {
-        let (end, render) = rendered(bytes, 257, Wrong::Nothing);
-        let ObjectEnd::Complete(stats) = end else {
-            panic!("{end:?}")
-        };
-        assert_eq!(stats.errors, 0);
-        render
-    };
-    let without = render(&with_first(None));
-    assert_eq!(silent(&without), [3]);
-    let other = with_first(Some(not_whole(payload_spec(10))));
-    assert!(render(&other) == without);
+        let parsed = oadec_emdf::oamd::Oamd::parse(&bytes).ok()?;
+        (!parsed.elements.last().unwrap().size_ok).then_some(bytes)
+    });
+    broken.expect("a payload that parses and is not whole")
+}
 
+/// A 5.1 bed and four objects, `first` in the first unit and an update of
+/// them in every fourth after it.
+fn with_first(first: Option<Vec<u8>>) -> Vec<u8> {
+    truehd_with(48_000, |unit| match unit {
+        0 => first.clone().into_iter().collect(),
+        _ if unit % 4 == 0 => vec![update(unit / 4, 4)],
+        _ => Vec::new(),
+    })
+}
+
+/// A first payload that is not whole and describes as many columns as there are
+/// is rendered as the engine does. Where it moves one of them, the reader
+/// refuses the stream, as the engine does.
+#[test]
+fn a_first_payload_that_is_not_whole_and_of_the_columns_there_are_is_taken() {
     let fitting = with_first(Some(not_whole(update_spec(0, 4))));
-    let fitting_render = render(&fitting);
-    assert!(fitting_render != without);
-    assert_eq!(
-        judge(&reference("not-whole", &fitting), &fitting_render),
-        Ok(())
+    let (end, render) = rendered(&fitting, 257, Wrong::Nothing);
+    let ObjectEnd::Complete(stats) = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(stats.errors, 0);
+    assert!(render != rendered(&with_first(None), 257, Wrong::Nothing).1);
+    assert_eq!(judge(&reference("not-whole", &fitting), &render), Ok(()));
+
+    let moved = with_first(Some(not_whole(payload_spec(10))));
+    let error = object_render::render(&moved[..], io::sink()).unwrap_err();
+    assert!(
+        matches!(error.downcast_ref(), Some(ObjectError::ColumnMismatch)),
+        "{error:?}"
     );
+    let dir = std::env::temp_dir().join(format!("object-moved-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let source = Source::memory("moved", moved);
+    let refused = decode_objects(
+        &source,
+        &dir.join("out"),
+        &ObjectOptions::default(),
+        &mut io::sink(),
+    );
+    assert!(refused.is_err());
+    std::fs::remove_dir(&dir).expect("nothing is written");
+}
+
+/// Of JOC the columns are those of the first payload, whatever else is wrong
+/// with it. The example is not held to one behind it that is not whole and has
+/// other columns, and renders the stream as if that were not there.
+#[test]
+fn the_example_leaves_out_a_payload_of_other_columns_behind_one_without_updates() {
+    let bytes = fixture_of_other_objects();
+    let joc = carrier::joc_payloads(&bytes);
+    let of = |second: Option<Vec<u8>>| {
+        let stream = carrier::with_containers(&bytes, |group| {
+            let oamd = match group {
+                0 => {
+                    let mut bare = update_spec(0, 10);
+                    bare.elements.remove(0);
+                    Some(bare.write().unwrap())
+                }
+                1 => second.clone(),
+                _ => Some(update(group, 10)),
+            };
+            let mut payloads: Vec<(u32, &[u8])> = Vec::new();
+            payloads.extend(oamd.as_deref().map(|oamd| (PAYLOAD_ID_OAMD, oamd)));
+            payloads.push((PAYLOAD_ID_JOC, joc[group].as_ref().unwrap()));
+            Some(carrier::emdf_container(&payloads))
+        });
+        rendered(&stream.unwrap(), 65536, Wrong::Nothing).1
+    };
+    let without = of(None);
+    assert_eq!(silent(&without), [3]);
+    assert!(of(Some(not_whole(payload_spec(16)))) == without);
+}
+
+/// `spec` without its object element: the trims are all it has.
+fn bare(mut spec: Payload) -> Vec<u8> {
+    spec.elements.remove(0);
+    spec.write().unwrap()
+}
+
+/// [`update_spec`] with a warp mode of its own, which an output declares of
+/// the first payload it may.
+fn warped(step: usize, objects: usize) -> Payload {
+    let mut spec = update_spec(step, objects);
+    let ElementBody::Trim(trim) = &mut spec.elements[1].body else {
+        panic!("the trims come second")
+    };
+    trim.warp_mode = 3;
+    spec
+}
+
+/// A stream with payloads nothing can be made of.
+struct Refused {
+    name: &'static str,
+    bytes: Vec<u8>,
+    /// How many.
+    errors: u64,
+    /// The same stream without them.
+    without: Vec<u8>,
+}
+
+/// Streams of a 5.1 bed and four objects by their major sync, with payloads in
+/// the first unit, the fifth or both that say nothing of the programme.
+fn refused() -> Vec<Refused> {
+    let of = |name, objects: usize, first: Option<Vec<u8>>, second: Option<Option<Vec<u8>>>| {
+        let stream = |refused: bool| {
+            truehd_with(48_000, |unit| match unit {
+                0 => first
+                    .clone()
+                    .filter(|_| refused || first_holds(name))
+                    .into_iter()
+                    .collect(),
+                4 if second.is_some() => second
+                    .clone()
+                    .flatten()
+                    .filter(|_| refused)
+                    .into_iter()
+                    .collect(),
+                _ if unit % 4 == 0 => vec![update(unit / 4, objects)],
+                _ => Vec::new(),
+            })
+        };
+        let firsts = u64::from(first.is_some() && !first_holds(name));
+        Refused {
+            name,
+            bytes: stream(true),
+            errors: firsts + u64::from(second.as_ref().is_some_and(Option::is_some)),
+            without: stream(false),
+        }
+    };
+    vec![
+        // an object fewer, an object more, and other columns altogether
+        of("fewer", 4, Some(not_whole(warped(5, 3))), None),
+        of("more", 4, Some(not_whole(warped(5, 5))), None),
+        of("moved", 4, Some(not_whole(payload_spec(9))), None),
+        // no updates, of another count, of the one there is, and of that one
+        // with other columns
+        of("bare", 4, Some(bare(warped(5, 3))), None),
+        of("bare-fits", 4, Some(bare(warped(5, 4))), None),
+        of("bare-moved", 4, Some(bare(payload_spec(10))), None),
+        // two of them, of which the second moves the columns
+        of(
+            "two",
+            4,
+            Some(not_whole(warped(5, 3))),
+            Some(Some(not_whole(payload_spec(9)))),
+        ),
+        // every payload after it is sound and of another count
+        of("all-fewer", 3, Some(not_whole(warped(5, 3))), None),
+        of("bare-then-fewer", 3, Some(bare(warped(5, 4))), None),
+        // the first holds, though it is not whole, and shuts out a sound one
+        of(
+            FIRST_HOLDS,
+            4,
+            Some(not_whole(update_spec(0, 4))),
+            Some(Some(warped(6, 3).write().unwrap())),
+        ),
+    ]
+}
+
+/// The stream of [`refused`] whose first payload is one of the programme.
+const FIRST_HOLDS: &str = "sound-behind";
+
+fn first_holds(name: &str) -> bool {
+    name == FIRST_HOLDS
+}
+
+/// What the example makes of `bytes`, and the errors the reader counts.
+fn heard(bytes: &[u8]) -> (u64, Vec<f32>) {
+    match rendered(bytes, 257, Wrong::Nothing) {
+        (ObjectEnd::Complete(stats), render) => (stats.errors, render),
+        (end, _) => panic!("{end:?}"),
+    }
+}
+
+/// A payload nothing can be made of leaves nothing behind: the example renders
+/// the stream as if it were not there, and the reader counts it.
+#[test]
+fn the_example_takes_nothing_of_a_payload_that_is_refused() {
+    for stream in refused() {
+        let name = stream.name;
+        let (errors, without) = heard(&stream.without);
+        assert_eq!((errors, silent(&without)), (0, vec![3]), "{name}");
+        let (errors, render) = heard(&stream.bytes);
+        assert_eq!(errors, stream.errors, "{name}");
+        assert!(render == without, "{name}");
+    }
+}
+
+/// The files the engine writes of `bytes`, how many metadata payloads it
+/// counts as errors, the first problem it names and its exit code.
+pub(crate) fn written(
+    key: &str,
+    bytes: &[u8],
+    options: &ObjectOptions,
+) -> (Vec<Vec<u8>>, u64, Option<String>, u8) {
+    let dir = std::env::temp_dir().join(format!("object-first-{key}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let source = Source::memory(key, bytes.to_vec());
+    let done = decode_objects(&source, &dir.join("out.pcm"), options, &mut io::sink()).unwrap();
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    paths.sort();
+    let files = paths.iter().map(|p| std::fs::read(p).unwrap()).collect();
+    std::fs::remove_dir_all(dir).unwrap();
+    let findings = done.findings().unwrap();
+    let errors = findings.entries().iter().find_map(|line| {
+        line.strip_suffix(" metadata payload errors")
+            .map(|n| n.parse().unwrap())
+    });
+    let first = findings.first().map(str::to_owned);
+    let exit = findings.verdict().exit_code();
+    (files, errors.unwrap_or(0), first, exit)
+}
+
+/// The engine does as the example, in a render of either timing, in a DAMF set
+/// with its audio and without it and in an ADM file: not the warp mode nor the
+/// trims of a payload it refuses are in what it writes.
+#[test]
+fn the_engine_takes_nothing_of_a_payload_that_is_refused() {
+    let render = |timing| {
+        let mut to = RenderTo::speakers(layout("5.1").unwrap(), PcmForm::of(Container::Pcm));
+        to.timing = timing;
+        ObjectOptions {
+            render: Some(to),
+            ..ObjectOptions::default()
+        }
+    };
+    let damf = ObjectOptions::default();
+    let outputs = [
+        ("stream", render(RenderTiming::Stream)),
+        ("player", render(RenderTiming::Player)),
+        (
+            "metadata",
+            ObjectOptions {
+                metadata_only: true,
+                ..damf.clone()
+            },
+        ),
+        (
+            "adm",
+            ObjectOptions {
+                adm: true,
+                ..damf.clone()
+            },
+        ),
+        ("damf", damf),
+    ];
+    let streams = refused();
+    std::thread::scope(|threads| {
+        for (output, options) in &outputs {
+            let streams = &streams;
+            threads.spawn(move || {
+                for stream in streams {
+                    let name = stream.name;
+                    let (without, errors, first, exit) = written(output, &stream.without, options);
+                    assert_eq!((errors, first, exit), (0, None, 0), "{output}, {name}");
+                    let (files, errors, _, exit) = written(output, &stream.bytes, options);
+                    assert_eq!((errors, exit), (stream.errors, 7), "{output}, {name}");
+                    assert!(files == without, "{output}, {name}");
+                }
+            });
+        }
+    });
+}
+
+/// A sink of samples that keeps nothing.
+struct Nowhere;
+
+impl StreamSink for Nowhere {
+    fn event(&mut self, _: &StreamEvent) -> SinkOf {
+        Ok(())
+    }
+
+    fn pcm(&mut self, _: PcmFrame<'_>) -> SinkOf {
+        Ok(())
+    }
+}
+
+/// Every command says the same of such a stream: `verify`, `oamd`, `emdf`, the
+/// check `compare` and the decodes run beside them, a decode to samples and one
+/// to objects count the same payloads, name the same first problem and come to
+/// the same exit code.
+#[test]
+fn every_command_counts_the_payloads_that_are_refused_alike() {
+    use oadec_engine::{emdf, oamd, scan, stream::decode_reader, verify as checks};
+    let says = |bytes: &[u8]| {
+        let source = Source::memory("s", bytes.to_vec());
+        let scan = scan::scan_with(&source, 0).unwrap();
+        let unusable = scan
+            .diag
+            .tally
+            .get(oadec_truehd::RuleId::EvoOamdUnusable)
+            .map_or(0, |found| found.count);
+        let verified = verify(&source, &VerifyOptions::default()).unwrap().clean();
+        let check = checks::join_stream_check(checks::spawn_stream_check(&source)).unwrap();
+        let options = oamd::Options {
+            json: false,
+            dump: None,
+        };
+        let oamd = oamd::report(&source, &options, &mut io::sink()).unwrap();
+        let json = oamd.json().unwrap();
+        let options = emdf::Options {
+            json: false,
+            dump: None,
+        };
+        let emdf = emdf::report(&source, &options, &mut io::sink()).unwrap();
+        let mut options = StreamOptions::new("s");
+        options.pcm.presentation = Some(3);
+        let pcm = decode_reader(
+            Box::new(io::Cursor::new(bytes.to_vec())),
+            options,
+            &mut Nowhere,
+        );
+        let pcm = pcm.unwrap().findings;
+        let clean = [
+            verified,
+            check.clean,
+            oamd.clean(),
+            emdf.clean(),
+            pcm.is_clean(),
+        ];
+        assert!(clean.iter().all(|&c| c == verified), "{clean:?}");
+        assert_eq!(pcm.first(), check.first_problem.as_deref());
+        assert_eq!(json["verify"]["first_problem"].as_str(), pcm.first());
+        (
+            unusable,
+            check.first_problem,
+            (json["program"].clone(), json["program_changes"].clone()),
+        )
+    };
+    for stream in refused() {
+        let name = stream.name;
+        let (unusable, first, program) = says(&stream.without);
+        assert_eq!((unusable, first), (0, None), "{name}");
+        let (unusable, first, program_with) = says(&stream.bytes);
+        assert_eq!(unusable, stream.errors, "{name}");
+        // the one payload that is sound and of another programme is a change
+        if first_holds(name) {
+            assert_eq!(program_with.1, 1);
+        } else {
+            assert_eq!(program_with, program, "{name}");
+        }
+        let (_, _, decoded, exit) = written("first", &stream.bytes, &ObjectOptions::default());
+        assert!(first.is_some(), "{name}");
+        assert_eq!((decoded, exit), (first, 7), "{name}");
+    }
+}
+
+/// A sound first payload says what the programme is, also with an object more
+/// or fewer than the PCM has columns: those it shares with the PCM play.
+#[test]
+fn a_sound_first_payload_of_another_count_is_taken() {
+    for objects in [3, 5] {
+        let bytes = truehd_with(48_000, |unit| match unit % 4 {
+            0 => vec![update(unit / 4, objects)],
+            _ => Vec::new(),
+        });
+        let (_, render) = rendered(&bytes, 257, Wrong::Nothing);
+        let quiet = silent(&render);
+        assert_eq!(quiet, [3], "{objects}");
+        let reference = reference(&format!("sound-{objects}"), &bytes);
+        assert_eq!(judge(&reference, &render), Ok(()), "{objects}");
+    }
 }
 
 /// Damage and a change are told, and what was delivered is rendered to the

@@ -322,7 +322,15 @@ So `oadec` names the ISF channels and gives their samples, and puts them nowhere
   reads it ahead ends there: it does not look on for the first whole
   payload, which would name nothing for a stream refused. Where it comes
   later, the refusal comes where the decode meets it, and the files already
-  begun are removed: nothing is left written. The first payload, whole or
+  begun are removed: nothing is left written. A first payload that cannot say
+  what the programme is moves nothing: one without an object element, and one
+  with an element that does not fit its declared size and another number of
+  elements than the major sync declares. It is counted as an error and passed
+  over, with its warp mode and its trims, and the next is the first; `verify`,
+  `oamd`, `emdf`, `compare` and every decode judge so. One that does not fit
+  its declared size and has as many elements is the first, as encoders write
+  one at the start of a segment: damage that keeps the number and changes the
+  elements is not told from it. The first payload, whole or
   not, is read ahead as the decode reads it: the pass decodes the units, so
   it stops where the decode stops (a change of the configuration, of the
   channel count or of the channel assignment) and never judges a payload
@@ -666,12 +674,13 @@ from the wording and **not verified against the profile's text**.
 
 What these parts of round 5 do not do, said so that no one reads more into them:
 
-- **An event store that fails is heard of at the end.** `AdmWriter::push_event`
-  has no result to give (its callers write an event a line at a time and the
-  memory store cannot fail), so a store given to `AdmWriter::create_with` that
-  fails keeps its first error and `finish` returns it (`adm.rs:565`): a
-  decode runs to the end before it says that its events were not kept. The
-  default store is memory and does not fail.
+- **An event store that fails is heard of when it is asked.**
+  `AdmWriter::push_event` has no result to give, so the writer keeps the first
+  error of its store: `finish` returns it, and `events_error` gives it before.
+  The command asks after every event. It keeps 4 MiB of events in memory and
+  the rest in a temporary file beside the output, which is gone however the
+  run ends (a killed run leaves it on a file system that can neither delete a
+  file with its last handle nor take the name of an open one away).
 - **The profile guard reads the chunk seven times**, once per kind of element
   it counts and once for the `Objects` channel formats (`adm.rs:112-156`). It
   runs once per file, after the chunk is written, on a string the writer
