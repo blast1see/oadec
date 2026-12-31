@@ -7,7 +7,7 @@
 //! [`Spool`] keeps the first `limit` bytes in memory and the rest in a file
 //! of its own, and gives the records back in the order they were pushed, or
 //! one by one from the places [`Spool::push`] gave. The object events of an
-//! ADM file wait in one ([`EventSpool`]).
+//! ADM file wait in one (`EventSpool`).
 //!
 //! # What it promises
 //!
