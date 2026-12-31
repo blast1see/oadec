@@ -14,7 +14,6 @@
 use std::collections::VecDeque;
 
 use oadec_truehd::extract::{ExtractStats, Framer, Window};
-use oadec_truehd::sync::MajorSync;
 use serde_json::{Value, json};
 
 /// The steps that are kept one by one; all are counted.
@@ -24,7 +23,7 @@ const WAITING: usize = 32;
 /// More bytes than the longest unit has.
 const UNIT: usize = 1 << 13;
 
-const SECOND: u64 = 1_000_000_000;
+const SECOND: u32 = 1_000_000_000;
 /// The longest drift, in nanoseconds, that no line of a run says.
 const SAID_DRIFT: u64 = 10_000_000;
 
@@ -102,19 +101,20 @@ struct Sound {
     /// second.
     before: i64,
     samples: u64,
-    rate: u64,
+    rate: u32,
 }
 
 impl Sound {
     /// A unit of `samples` at `rate` per second, which is not 0.
-    fn add(&mut self, samples: u64, rate: u64) {
+    fn add(&mut self, samples: u64, rate: u32) {
         if rate != self.rate {
             self.before = self.ns();
             (self.samples, self.rate) = (0, rate);
         }
         self.samples = self.samples.saturating_add(samples);
+        let rate = u64::from(rate);
         if self.samples >= rate {
-            let whole = (self.samples / rate).saturating_mul(SECOND);
+            let whole = (self.samples / rate).saturating_mul(SECOND.into());
             self.before = self.before.saturating_add_unsigned(whole);
             self.samples %= rate;
         }
@@ -122,10 +122,10 @@ impl Sound {
 
     /// Rounded here, and never summed up from what was rounded.
     fn ns(&self) -> i64 {
-        let part = u128::from(self.samples) * u128::from(SECOND);
-        // below a second, since the samples are
+        // both are below 2^32: the samples are fewer than the rate
+        let part = self.samples * u64::from(SECOND);
         let part = part.checked_div(self.rate.into()).unwrap_or(0);
-        self.before.saturating_add_unsigned(part as u64)
+        self.before.saturating_add_unsigned(part)
     }
 }
 
@@ -283,8 +283,8 @@ impl Line {
 
     /// The marks before the byte `at` of the track, where no unit begins.
     fn pass(&mut self, at: u64) {
-        while self.marks.front().is_some_and(|of| of.track_offset < at) {
-            self.marks.pop_front();
+        let before = |of: &mut Mark| of.track_offset < at;
+        while self.marks.pop_front_if(before).is_some() {
             self.found.unmatched_blocks += 1;
         }
     }
@@ -293,11 +293,7 @@ impl Line {
     /// that begins with it.
     fn begin(&mut self, at: u64) -> Option<u64> {
         self.pass(at);
-        let mark = self.marks.front().copied()?;
-        if mark.track_offset != at {
-            return None;
-        }
-        self.marks.pop_front();
+        let mark = self.marks.pop_front_if(|of| of.track_offset == at)?;
         self.found.derived_frames += mark.frames.saturating_sub(1);
         if let Some(timestamp_ns) = mark.timestamp_ns {
             self.found.blocks += 1;
@@ -338,6 +334,8 @@ impl Line {
 
 /// How the units of a track are found.
 #[derive(Debug)]
+// there is one of them for a track
+#[allow(clippy::large_enum_variant)]
 enum Units {
     TrueHd(TrueHd),
     /// They are not: a block has frames of the duration the file states, and
@@ -397,15 +395,17 @@ impl TrueHd {
             pos: 0,
             stats: &mut self.stats,
         };
-        while let Ok(Some(unit)) = self.framer.next_frame(&mut at, at_end) {
+        while at.pos < bytes.len()
+            && let Ok(Some(unit)) = self.framer.next_frame(&mut at, at_end)
+        {
             let start = unit.range.start;
             if unit.has_major_sync {
-                let sync = MajorSync::parse(&bytes[start + 4..]).ok();
+                let sync = self.framer.major_sync();
                 self.time = sync.and_then(|of| of.samples_per_au().zip(of.sampling_frequency()));
             }
             line.begin(self.at + start as u64);
             if let Some((samples, rate)) = self.time {
-                line.sound.add(samples.into(), rate.into());
+                line.sound.add(samples.into(), rate);
             }
         }
         let done = at.pos;

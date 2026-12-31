@@ -98,12 +98,13 @@ pub(crate) struct Clock {
     track_scale: f64,
     codec_delay_ns: u64,
     default_duration_ns: Option<u64>,
-    tick_ns: u64,
+    /// The step the timestamps are written in.
+    pub tick_ns: u64,
     blocks: u64,
     /// The latest end before the last block, and that block's timestamp:
     /// its duration may come after it.
     before: Option<i128>,
-    last: Option<i128>,
+    pub last: Option<i128>,
     pub timing: Timing,
 }
 
@@ -143,7 +144,7 @@ impl Clock {
     }
 
     /// The next block of the track.
-    pub fn block(&mut self, mark: &Mark) -> Stamp {
+    pub fn block(&mut self, mark: &Mark) {
         let block = self.blocks;
         self.blocks += 1;
         let previous_ns = self.timing.last_ns;
@@ -176,13 +177,6 @@ impl Clock {
         self.before = self.timing.end_ns;
         let frames = i128::from(mark.frames);
         self.end(i128::from(self.default_duration_ns.unwrap_or(0)) * frames);
-        Stamp {
-            track_offset: mark.track_offset,
-            offset: mark.offset,
-            timestamp_ns: self.last,
-            tick_ns: self.tick_ns,
-            frames: mark.frames,
-        }
     }
 
     /// The `BlockDuration` of the last block, which stands above the

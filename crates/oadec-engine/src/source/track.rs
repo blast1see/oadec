@@ -542,7 +542,7 @@ impl<R> TrackBytes<R> {
         if !self.begun.is_empty() {
             seen.stamps.count_in(self.tick_ns);
         }
-        for mark in self.begun.drain(..) {
+        for &mark in &self.begun {
             if mark.track_offset < at {
                 continue;
             }
@@ -552,6 +552,7 @@ impl<R> TrackBytes<R> {
             seen.stamps.mark(mark);
             at = next;
         }
+        self.begun.clear();
         if self.at > seen.at {
             seen.stamps.read(&bytes[(at - begin) as usize..]);
             let known = (seen.at - begin) as usize;

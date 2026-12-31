@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use oadec_truehd::Extractor;
+use oadec_truehd::{Extractor, MajorSync};
 
 use super::*;
 
@@ -277,10 +277,10 @@ fn the_length_of_the_sound_is_rounded_once() {
     sound.add(40, 44_100);
     sound.add(40, 48_000);
     assert_eq!(sound.ns(), 907_029 + 833_333);
-    // a rate no sound has, which a file can state
+    // the highest rate there is a number for, a sample short of a second
     let mut sound = Sound::default();
-    sound.add(30_000_000_000, 40_000_000_000);
-    assert_eq!(sound.ns(), 750_000_000);
+    sound.add(u64::from(u32::MAX) - 1, u32::MAX);
+    assert_eq!(sound.ns(), 999_999_999);
 }
 
 /// Between two steps there is a tick of rounding, and so many of them are no
