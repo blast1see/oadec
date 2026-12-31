@@ -1895,9 +1895,9 @@ impl ProgramDecoder {
         let slot = self.slot_for(key);
         if !dependent {
             self.close_open_group()?;
-            self.listen(self.prefix_silence, self.prefix_bytes)?;
+            self.listen(self.prefix_silence, self.prefix_bytes);
             if withheld {
-                self.listen(header.samples() as u64, input.frame_len())?;
+                self.listen(header.samples() as u64, input.frame_len());
             }
             self.open = Some(GroupSlot {
                 index: self.next_group,
@@ -1959,17 +1959,13 @@ impl ProgramDecoder {
     /// so it has room for the groups a frame before can end in: a substream
     /// that stops is reset after [`MAX_PENDING_GROUPS`] of them. Only silence
     /// before a group can use it up at once, and no sound ends behind that.
-    ///
-    /// # Errors
-    ///
-    /// From the frames the decoders hold.
-    fn listen(&mut self, samples: u64, bytes: u64) -> Result<()> {
+    fn listen(&mut self, samples: u64, bytes: u64) {
         let pays = bytes * SilenceAllowance::SAMPLES_PER_BYTE >= samples;
         if self.opts.samples || self.silence.is_none() || pays {
-            return Ok(());
+            return;
         }
         self.opts.samples = true;
-        self.subs.iter_mut().try_for_each(|sub| sub.dec.listen())
+        self.subs.iter_mut().for_each(|sub| sub.dec.listen());
     }
 
     /// Decodes a frame of the programme's substream in `slot`, of `group`,
@@ -2035,7 +2031,7 @@ impl ProgramDecoder {
                     // it: a group without one has no audio, and a group left
                     // out makes everything after it early. A frame of silence
                     // stands in for the frame, in its group and in its turn.
-                    self.listen(header.samples() as u64, input.frame_len())?;
+                    self.listen(header.samples() as u64, input.frame_len());
                     let sub = &mut self.subs[slot];
                     let out = sub.dec.conceal_input(input)?;
                     if counting && (held || !sub.dec.holds_a_frame()) {
@@ -3610,6 +3606,8 @@ mod tests {
             // delivered whole, and cut to nothing
             (1536, 1536, false),
             (0, 1536, false),
+            // of one block
+            (0, 256, false),
         ] {
             let mut dec = r21_p1_limited(reserve, false, LayoutPolicy::Fixed);
             assert!(r21_p1_group(&mut dec, 2000, &[true]).is_some());

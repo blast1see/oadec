@@ -1652,12 +1652,17 @@ fn r21_p1_bytes_behind_a_frame_give_nothing() {
     let sound = tones();
     let short = eight_bytes_of(&sound[0][0]).repeat(300);
     let own = |n: usize| sound[n][0].clone();
+    // the last damaged one is the end of a sound, which is asked of the samples
+    let end = [own(1), own(2), short[..8].to_vec(), own(3)].concat();
     for start in [vec![], vec![own(0)]] {
-        let bytes = [start.concat(), short.clone(), own(1), own(2)].concat();
-        let given = |whole: bool| {
+        let bytes = [start.concat(), short.clone(), end.clone()].concat();
+        let given = |whole: bool, samples: bool| {
+            let options = Options {
+                samples,
+                ..Options::default()
+            };
             let allowance = oadec_eac3::SilenceAllowance::new(false);
-            let mut dec =
-                ProgramDecoder::new(Options::default()).with_silence_allowance(Some(allowance));
+            let mut dec = ProgramDecoder::new(options).with_silence_allowance(Some(allowance));
             let mut at = 0;
             while at < bytes.len() {
                 let h = header(&bytes[at..]);
@@ -1670,9 +1675,12 @@ fn r21_p1_bytes_behind_a_frame_give_nothing() {
             while dec.pop().is_some() {}
             (dec.stats().groups, dec.stats().silence_left_out)
         };
-        let alone = given(false);
+        let alone = given(false, true);
         assert!(alone.1 > 0);
-        assert_eq!(given(true), alone, "{} sound frames before", start.len());
+        for (whole, samples) in [(true, true), (false, false), (true, false)] {
+            let what = format!("{} sound frames before, {samples}", start.len());
+            assert_eq!(given(whole, samples), alone, "{what}");
+        }
     }
 }
 
@@ -1711,6 +1719,15 @@ fn r21_p1_a_small_core_pays_for_one_end_of_a_sound() {
     assert_eq!(last[0].groups_left_out, 1);
 }
 
+/// How many groups each frame lets go.
+fn let_go(mut dec: ProgramDecoder, frames: &[Vec<u8>]) -> Vec<usize> {
+    let of = |frame: &Vec<u8>| {
+        dec.push(frame, &header(frame)).expect("a push");
+        std::iter::from_fn(|| dec.pop()).count()
+    };
+    frames.iter().map(of).collect()
+}
+
 /// The groups of a decode, without their samples.
 fn places(r: &Run) -> Vec<(u64, u64, u64, u64, usize)> {
     let place = |g: &ProgramFrame| {
@@ -1722,7 +1739,8 @@ fn places(r: &Run) -> Vec<(u64, u64, u64, u64, usize)> {
 
 /// A decoder that makes no samples makes them from the first damage on that
 /// takes from the allowance, and leaves out what one that makes all of them
-/// does: the end of a sound is one in both, or in neither.
+/// does: the end of a sound is one in both, or in neither. The groups come out
+/// in the same calls.
 #[test]
 fn r21_p1_a_decoder_without_samples_leaves_the_same_out() {
     let without = Options {
@@ -1750,6 +1768,13 @@ fn r21_p1_a_decoder_without_samples_leaves_the_same_out() {
         let mut unknown = short.clone();
         unknown[2] |= 1 << 3;
         let unknown = [&sound[..2], &[vec![unknown]], &many(&short)[..]].concat();
+        // half of what pays for the frame
+        let mut longer = [&short[..], &[0; 40]].concat();
+        longer[3] = 23;
+        assert_eq!(header(&longer).frame_bytes, 48);
+        // of one block, as the damaged frames behind them then are: more than
+        // one of them waits for the samples behind it
+        let blocks = vec![vec![one_block()]; 8];
         for (what, before, all) in [
             (
                 "withheld",
@@ -1760,6 +1785,16 @@ fn r21_p1_a_decoder_without_samples_leaves_the_same_out() {
                 "failed",
                 2,
                 [&sound[..2], &many(&holds), &end(&holds)].concat(),
+            ),
+            (
+                "half",
+                2,
+                [&sound[..2], &many(&longer), &many(&longer), &end(&longer)].concat(),
+            ),
+            (
+                "blocks",
+                8,
+                [&blocks[..], &vec![vec![short.clone()]; 1600], &end(&short)].concat(),
             ),
             ("first", 0, [many(&short), end(&short)].concat()),
             (
@@ -1778,6 +1813,11 @@ fn r21_p1_a_decoder_without_samples_leaves_the_same_out() {
                     let dec = ProgramDecoder::with_config(opts, config);
                     drive(dec.with_silence_allowance(limit), &flatten(&all))
                 };
+                let calls = |opts| {
+                    let dec = ProgramDecoder::with_config(opts, config);
+                    let_go(dec.with_silence_allowance(limit), &flatten(&all))
+                };
+                assert_eq!(calls(without), calls(Options::default()), "{what}");
                 let (want, got) = (decode(Options::default()), decode(without));
                 assert!(want.stats.silence_left_out > 0, "{what}");
                 assert_eq!(places(&got), places(&want), "{what}");

@@ -432,6 +432,8 @@ fn r21_p1_the_objects_leave_the_same_out_and_see_no_gap() {
             tells(&report, gone, &what);
             assert_eq!(report["delivery"]["length"]["missing_count"], 0, "{what}");
             assert_eq!(report["crc_concealed_syncframes"], 1023, "{what}");
+            // at the beginning they are in no group
+            assert!(said(&out).contains("1023 CRC failures"), "{what}");
             assert!(
                 !said(&out).contains("did not follow the previous one"),
                 "{what}"
@@ -504,10 +506,11 @@ fn r21_p1_the_metadata_alone_leaves_out_what_the_samples_do() {
 
 /// A frame with enhanced coupling waits for the one after it. The one that
 /// waits where the first damaged frame comes is from before the damage, and
-/// has no samples; the damaged one and all after it have them.
+/// has no samples; the damaged one and all after it have them. Each comes out,
+/// and is counted by the decorrelation, as where all of them have samples.
 #[test]
 fn r21_p1_a_frame_that_waits_for_the_damage_has_no_samples() {
-    use oadec_eac3::{Options, ProgramDecoder, SilenceAllowance};
+    use oadec_eac3::{Decorrelation, Options, ProgramConfig, ProgramDecoder, SilenceAllowance};
     let dir = temp("waits");
     let coupled = dir.join("coupled.ec3");
     let to = coupled.to_str().unwrap();
@@ -525,22 +528,35 @@ fn r21_p1_a_frame_that_waits_for_the_damage_has_no_samples() {
             ..Options::default()
         };
         let limit = Some(SilenceAllowance::new(false));
-        let mut decoder = ProgramDecoder::new(options).with_silence_allowance(limit);
-        for frame in &all {
-            let header = FrameHeader::parse(frame).unwrap();
-            decoder.push(frame, &header).unwrap();
-        }
-        decoder.finish().unwrap();
-        let groups = std::iter::from_fn(|| decoder.pop());
-        let group = |g: oadec_eac3::ProgramFrame| {
-            let has = g.core().pcm.iter().all(|channel| !channel.is_empty());
-            ((g.offset, g.index, g.silence_left_out), has)
+        let config = ProgramConfig {
+            decorrelation: Decorrelation::Experimental,
+            ..ProgramConfig::default()
         };
-        groups.map(group).unzip::<_, _, Vec<_>, Vec<_>>()
+        let mut decoder =
+            ProgramDecoder::with_config(options, config).with_silence_allowance(limit);
+        let (mut places, mut has) = (Vec::new(), Vec::new());
+        for call in 0..=all.len() {
+            if let Some(frame) = all.get(call) {
+                let header = FrameHeader::parse(frame).unwrap();
+                decoder.push(frame, &header).unwrap();
+            } else {
+                decoder.finish().unwrap();
+            }
+            while let Some(g) = decoder.pop() {
+                places.push((call, g.index, g.silence_left_out));
+                has.push(g.core().pcm.iter().all(|channel| !channel.is_empty()));
+            }
+        }
+        let counted = decoder.decorrelation().iter();
+        (
+            (places, counted.map(|(_, frames)| frames).sum::<u64>()),
+            has,
+        )
     };
     let (want, _) = decoded(true);
     let (got, has) = decoded(false);
-    assert!(want.iter().any(|(.., left_out)| *left_out > 0));
+    assert!(want.0.iter().any(|(.., left_out)| *left_out > 0));
+    assert_eq!(want.1, all.len() as u64);
     assert_eq!(got, want);
     let from = has.iter().position(|&has| has);
     assert_eq!(from, Some(2));

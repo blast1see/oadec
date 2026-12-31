@@ -1137,7 +1137,9 @@ bit rate a programme has. A frame group past it is left out:
   loses the end of the second.
 - Behind silence, before the group or left out there, such a sample keeps no
   group: with silence put between the two it is not the end of the sound any
-  more, but a piece of it on its own, 32 ms at most at 48 kHz.
+  more, but a piece of it on its own. At 48 kHz that is 5.3 ms, the overlap of
+  its last block, or more with transient pre-noise processing, which reaches
+  further back; it is never more than the 32 ms of the group.
 - The groups after it are what they were without the limit, to the bit. The
   silence before the first layout is cut to the sample.
 - Where a stream of several programmes begins damaged, a syncframe past the

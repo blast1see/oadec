@@ -909,6 +909,17 @@ fn r21_p1_silence_left_out_is_told_in_its_place() {
     assert_eq!(change.reason, ObjectStopReason::SampleRate);
     assert_eq!(stats.samples, (2 + kept) * 1536 - 256);
     assert!(out.errors > (306 - kept) * 1536, "{}", out.errors);
+
+    // before the first object the reader goes on at the other frequency: what
+    // was left out before it is told once, and not of the decoder behind it
+    let first = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-20-48000.ec3");
+    let header = oadec_eac3::FrameHeader::parse(&first).unwrap();
+    let first = &first[..header.frame_bytes];
+    let short = [&first[..2], &[first[2] & !7, 3], &first[4..6], &[0, 0]].concat();
+    let bytes = [first, &short.repeat(306), first, &other].concat();
+    let options = ObjectStreamOptions::default();
+    let end = decode_object_reader(&bytes[..], &options, &mut Capture::default());
+    assert!(matches!(end, Err(ObjectError::NoObjects)), "{end:?}");
 }
 
 /// A frame carries one JOC payload (TS 103 420, table 55). Where it carries

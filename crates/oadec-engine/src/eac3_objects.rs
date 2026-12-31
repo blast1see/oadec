@@ -4620,6 +4620,36 @@ mod tests {
         }
     }
 
+    /// The groups left out before a group are of the part before it: a
+    /// substream lost right before them is lost inside the part, and one that
+    /// left with the last of them left with it.
+    #[test]
+    fn r21_p1_a_substream_lost_before_silence_left_out_is_a_fault() {
+        // the last frames of the group before, and of the last one left out
+        for (before, left_out, ends, told) in [
+            (1, 0, true, 3),
+            (0, 1, true, 2),
+            (1, 1, true, 2),
+            (0, 1, false, 3),
+        ] {
+            let mut frame = fixture_groups(1).remove(0);
+            let mut tally = Tally::default();
+            frame.departed_substreams = before;
+            tally.group_at(false, &frame);
+            frame.departed_substreams = 0;
+            frame.groups_left_out = 2;
+            frame.departed_left_out = left_out;
+            tally.group_at(ends, &frame);
+            let stats = oadec_eac3::ProgramStats {
+                stalled_substreams: 3,
+                ..oadec_eac3::ProgramStats::default()
+            };
+            let found = tally.findings(&stats, &LossLedger::default());
+            let want = format!("{told} substreams flushed after they stopped supplying frames");
+            assert_eq!(found.entries(), [want], "{before}, {left_out}, {ends}");
+        }
+    }
+
     /// A render goes on over channels that have a place among its beds, and
     /// ends at others as an object output does at any.
     #[test]
