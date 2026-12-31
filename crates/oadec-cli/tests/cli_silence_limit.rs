@@ -444,3 +444,42 @@ fn r21_p1_the_objects_leave_the_same_out_and_see_no_gap() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A decode of the metadata alone makes no samples, and has the time line of
+/// the one that does: a group that stays for the end of a sound stays there.
+#[test]
+fn r21_p1_the_metadata_alone_leaves_out_what_the_samples_do() {
+    let dir = temp("metadata-alone");
+    let sound = frames(SCENE);
+    let base = dir.join("out");
+    let short = eight_bytes_of(&sound[0]);
+    let mut bytes = stream(&sound, 2, 300);
+    for _ in 0..3 {
+        // the first is the end of the sound before
+        bytes.extend(short.repeat(4));
+        bytes.extend(sound[2..4].concat());
+    }
+    let named = dir.join("in.ec3");
+    std::fs::write(&named, &bytes).unwrap();
+    for input in [named.to_str().unwrap(), "-"] {
+        let mut metadata = Vec::new();
+        for extra in [&[][..], &["--metadata-only"]] {
+            let args = ["decode", input, "--json", "--format", "damf"];
+            let args = [&args[..], &["-o", base.to_str().unwrap()], extra].concat();
+            let out = run(&args, (input == "-").then_some(&bytes), 7);
+            let report = decoded(&out);
+            metadata.push((
+                report["silence_left_out_samples"].clone(),
+                report["samples"].clone(),
+                report["crc_concealed_syncframes"].clone(),
+                (report["bytes"].clone(), report["units"].clone()),
+                report["findings"].clone(),
+                std::fs::read(base.with_extension("atmos.metadata")).unwrap(),
+            ));
+        }
+        assert!(metadata[0].0.as_u64().is_some_and(|left| left > 0));
+        assert_eq!(metadata[0].0, metadata[1].0, "{input}");
+        assert!(metadata[0] == metadata[1], "{input}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

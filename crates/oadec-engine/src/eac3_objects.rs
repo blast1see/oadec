@@ -2965,10 +2965,6 @@ pub fn write_as(
     let asked_warp = opts.warp;
     let opts = &opts.with_stream_defaults();
 
-    let mut core = opts.core;
-    if opts.metadata_only {
-        core.samples = false;
-    }
     let policy = opts.joc.on_crc_error.unwrap_or_default();
     // the objects are followed twice: where the output ends is asked ahead of
     // the groups, on the thread that decodes them
@@ -3013,10 +3009,23 @@ pub fn write_as(
     let stream = again.as_ref().unwrap_or(source);
     let mut asking = Asking::new(source.is_at_hand());
     let beginning: Mutex<Option<Result<Begins>>> = Mutex::new(None);
-    let mut decoder = ProgramDecoder::with_config(core, core_config(opts))
+    let core = |samples| {
+        ProgramDecoder::with_config(
+            oadec_eac3::Options {
+                samples,
+                ..opts.core
+            },
+            core_config(opts),
+        )
         .with_crc_policy(policy)
         .with_silence_allowance(Some(SilenceAllowance::new(false)))
-        .keeping_seams(opts.fill_missing);
+        .keeping_seams(opts.fill_missing)
+    };
+    // the metadata alone needs the samples only where silence is left out,
+    // and has them from the beginning where that cannot be gone back to
+    let without = opts.metadata_only && source.is_at_hand();
+    let mut decoder = core(opts.core.samples && !without);
+    let heard = without.then(|| core(opts.core.samples));
     let mut timeline = Timeline::new(opts.all_events);
     let mut sink: Option<Behind> = None;
     let mut pipeline: Option<Pipeline> = None;
@@ -3523,6 +3532,7 @@ pub fn write_as(
         stream,
         policy,
         &mut decoder,
+        heard,
         &mut frame_bytes,
         &mut |frame| {
             if let Some(begins) = asking.take(frame, source, policy, opts, sparse) {
@@ -3862,10 +3872,16 @@ enum Ended {
 /// The core of a file or of bytes in memory is decoded ahead of `handle`. A
 /// stream read as it arrives is read no further than what is made of it, so
 /// that nothing waits for bytes that are not there yet.
+///
+/// Which groups of silence are left out is asked of the samples. A `decoder`
+/// that makes none comes with one that does, `heard`, which takes its place
+/// from the beginning of the source once silence is left out: the groups
+/// before that are the same of both, and are not given again.
 fn decode_groups(
     source: &crate::source::Source,
     policy: OnCrcError,
     decoder: &mut ProgramDecoder,
+    mut heard: Option<ProgramDecoder>,
     frame_bytes: &mut u64,
     stop: &mut StopAt<'_>,
     handle: &mut ToGroup<'_>,
@@ -3873,14 +3889,44 @@ fn decode_groups(
     let mut core = |source: &crate::source::Source,
                     before_read: &mut BeforeRead<'_>,
                     group: &mut ToGroup<'_>| {
+        let mut given = 0;
+        if let Some(heard) = heard.take() {
+            let ended = decode_core(
+                source,
+                policy,
+                decoder,
+                frame_bytes,
+                // why it ends there is not read: it begins again
+                &mut |frame| match frame.silence_left_out {
+                    0 => stop(frame),
+                    _ => Some(Stop::Ends(String::new())),
+                },
+                before_read,
+                &mut |frame| {
+                    given = frame.index + 1;
+                    group(frame)
+                },
+            )?;
+            if decoder.stats().silence_left_out == 0 {
+                return Ok(ended);
+            }
+            *decoder = heard;
+            *frame_bytes = 0;
+        }
         decode_core(
             source,
             policy,
             decoder,
             frame_bytes,
-            stop,
+            &mut |frame| (frame.index >= given).then(|| stop(frame)).flatten(),
             before_read,
-            group,
+            &mut |frame| {
+                if frame.index < given {
+                    Ok(())
+                } else {
+                    group(frame)
+                }
+            },
         )
     };
     if source.is_at_hand() {
@@ -5578,6 +5624,7 @@ mod tests {
                 &source,
                 policy,
                 &mut decoder,
+                None,
                 &mut 0,
                 &mut |_| None,
                 &mut |_| {
