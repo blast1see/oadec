@@ -54,6 +54,15 @@ Semantic Versioning.
 
 ### Changed
 
+- **The `player` render of TrueHD at 48 kHz to 7.1.2, 5.1.4 and 5.1.2** pans and
+  trims objects on steps of 1/32768 of the room, with a trim factor read from
+  the reference renderer's output. This holds for objects with nothing but a
+  position, automatic trims, and a stream whose warp mode is `warping` or not
+  named; everything else is rendered as before. Over 308 positions of an object
+  at rest the largest error falls from about -87 dBFS to -160 dBFS. A first
+  sealed exam did not pass; a second, with one change and new positions, did. No
+  exam was sealed for moving objects, and film content was not compared in these
+  layouts. Samples change by at most -67 dBFS in the streams compared.
 - `--format adm` keeps 4 MiB of object events in memory and the rest in a
   temporary file beside the output, which is gone however the run ends. A stream
   of 1.9 million events took 40 MiB where it took 136. The files written are the
