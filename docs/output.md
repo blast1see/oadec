@@ -360,7 +360,11 @@ WAVE header is the stream's ([`streaming.md`](streaming.md)).
 A decode opens its output after it opens the input, recognizes the stream,
 and accepts the job. Reports are written after the decode produces their
 results. A destination that refers to the named input file is refused,
-including through a link.
+including through a link. An output of objects or a render (`--format damf`,
+`--format adm`, `--render`) loses nothing where its input is renamed or deleted
+once it has been read, a TrueHD file by both passes of the run: the report of
+`--report` is written, and over neither that input nor a file that has its name
+by then.
 
 **The file that is there stays until the new one is whole.** Samples, renders,
 DAMF sets, ADM files, the reports of a decode, `--pipeline-stats`,

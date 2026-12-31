@@ -1318,6 +1318,7 @@ fn run_eac3_objects(
         written.write_loss_report()?;
         report.finish_with(
             source,
+            input,
             Some(written.output_report()),
             options.loss_report.as_deref(),
             written.findings(),

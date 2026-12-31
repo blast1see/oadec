@@ -57,6 +57,8 @@ Semantic Versioning.
   found.
 - `oadec_truehd::extract::Framer` finds the access units of a stream in bytes
   that are somebody else's, as an `Extractor` does in its own.
+- `oadec_engine::output::OutputGuard::and` puts two guards together: an output is
+  written over the file of neither.
 - `AdmWriter::events_error` gives the first error of the event store before
   `finish` does, and `Spool::record` reads a record back from the place
   `Spool::push` gave.
@@ -119,6 +121,18 @@ Semantic Versioning.
   (`ColumnMismatch`).
 - The warning that a Matroska file goes on after its end is not lost where the
   track is read again and that reader stops at its last byte.
+- `decode --format damf`, `--format adm` and `--render` with `--report FILE`
+  write the report where the input was renamed or deleted after it was read. The
+  run ended with exit 2, no report and an error that named no file, although the
+  output was whole; it now ends with the exit code of its verdict. The report is
+  still never written over the input, over a file that has taken its name since,
+  or over the output. An input whose name is there and cannot be opened still
+  fails the report, and the error names both files and says so where the output
+  is complete.
+- An object output with `--report FILE` names an input that is not there.
+- The report of an object output is no longer written over the loss report of a
+  later set (`--on-layout-change split --loss-report`) that its name has come to
+  lead to.
 
 ## [0.23.0] - 2026-12-30
 
