@@ -360,6 +360,64 @@ the 12 dB it was still the nearer of the two, by 5 to 12 dB. What is left of
 the error there is about -100 dBFS, and where it comes from is not known.
 `player` stays the default. The limit was not changed after the result.
 
+#### The position steps and the trim of `player`
+
+In a TrueHD render to 7.1.2, 5.1.4 or 5.1.2 at 48 kHz with `player` timing, the
+position of an object and the targets of the loudspeakers go to the nearest
+1/32768 of the room before the panner, half a step up. On each axis, counted
+from the left wall, the front wall and ear level, the right and the back wall
+are at 32767/32768 and the ceiling is at 1. The gains between the steps follow
+the same law as elsewhere.
+
+The automatic trim is worked out at the position on the steps too, with one
+difference: the ceiling counts as 32767/32768 to the trim, while the panner has
+it at 1. An object at the ceiling of the front wall is so 1/(0.8 x 32768) short
+of the whole trim.
+
+The trim *d*, in dB, becomes a factor by a cubic in place of the power of ten.
+With w = 1 + d/(20 log10 2) the factor is 2^w/2, and 2^w between 0 and 1 is
+1 + aw + bw^2 + cw^3, with a, b and c 11244, 4175 and 965 of 1/16384. The three
+numbers were first read from the reference renderer's output: a cubic fitted to
+its trim factors has them to within 0.05 of 1/16384. The four conditions were
+found afterwards and give the same numbers. They are that the cubic is 1, the
+square root of 2 and 2 at w = 0, 1/2 and 1, and that its slope at 1 is twice
+that at 0, so that it goes on into the next octave without a kink. Then
+a = 12 - 8 sqrt 2, b = 3 - 4a and c = 3a - 2, each to the nearest 1/16384.
+The factor is at most 0.006 dB from the power of ten for these trims.
+
+In 5.1.4 and 5.1.2 an object at ear level reaches the side pair where twice its
+way from the front is 32767/32768, half a step before the middle of the room.
+The top layer and 7.1.2 have no such difference.
+
+The steps are used only where they were measured: an active object at 0 dB
+with no size, zone limit, snap, trim bypass or screen reference, elevation
+allowed, at or above ear level, at a position without extended precision, while
+the programme leaves the trims automatic and the warp mode is `warping`, as it
+is for a stream that names none. The streams measured named none; one that names
+`warping` is taken as the same. In 5.1.4 and 5.1.2 that is the warp mode of the
+render ([Warp mode](#warp-mode)). 7.1.2 has none, as it pans alike in every
+mode; there it is the mode the stream's metadata names at the time, and while
+that is `normal`, `pro-logic-iix` or `lo-ro` no object is on the steps. Any
+other object, every bed channel, E-AC-3 JOC, `stream`, `binaural`, the other
+layouts and the other sample rates are rendered from the exact positions. An
+object that changes from one to the other ramps from the gains it has.
+
+Three fields do not take an object off the steps, though they were not measured
+with them: its distance and its divergence, which no render here applies, and
+the reserved `global_trim_mode` 3, which is read as automatic trims.
+
+The reference renderer's output agrees with this: over 308 positions of a point
+object at rest the largest error of this program on a loudspeaker is -163.3 dBFS
+in 7.1.2, -161.8 dBFS in 5.1.4 and -160.3 dBFS in 5.1.2, where it was -87.0 to
+-88.8 dBFS. The positions, the rule and the limits were sealed before that
+render was opened, and the rule passed. It was the second exam: a first one,
+with the trim's ceiling at 1, did not pass, and that ceiling is the one change
+made before the second, which had new positions. No exam was sealed for moving
+objects. Over the 2242 ramps of the two exam streams, measured afterwards, the
+largest error went from -87 to -90 dBFS to about -112 dBFS in each layout and no
+ramp became worse; film content was not compared in these layouts. A ramp goes
+to the new gains with the timing described above.
+
 ### Warp mode
 
 The warp mode of 5.1, 2.0, 5.1.2 and 5.1.4 is the stream's: that of its first Object Audio
@@ -368,8 +426,10 @@ sizes). A stream that declares none is read as warping, as Dolby's encoders
 read a DAMF set that names none (`docs/dolby-tools.md`), and the run says so.
 It holds for the whole output: where objects begin again behind channels alone
 and ask for another mode, or for none, the loss lines count it.
-`--warp-mode` chooses another. The other layouts are the same whatever the
-mode and take no `--warp-mode`. Warping here is the fixed scaling TS 103 420 publishes
+`--warp-mode` chooses another. The other layouts are panned the same whatever
+the mode and take no `--warp-mode`; only the position steps of `player` in 7.1.2
+look at the mode the stream names
+([above](#the-position-steps-and-the-trim-of-player)). Warping here is the fixed scaling TS 103 420 publishes
 for the warp mode, the same for every object; there is no screen-related
 warping and no adaptive warping.
 
