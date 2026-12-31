@@ -131,6 +131,7 @@ dependencies = [
  "oadec-emdf",
  "oadec-joc",
  "oadec-mkv",
+ "oadec-mp4",
  "oadec-render",
  "oadec-spatial",
  "oadec-truehd",
