@@ -368,9 +368,10 @@ enum Command {
         /// stream's own trims as Dolby's renderer was measured to apply
         /// them). Bed channels are rendered as objects at their nominal
         /// positions and trimmed there, as Dolby's renderer was measured to,
-        /// where that was measured; elsewhere they are untrimmed, by table 6
-        /// (by BS.2127-1 clause 8 on 9.1.6). A stream without an object
-        /// programme is refused. For both TrueHD Atmos and E-AC-3 JOC, 2.0,
+        /// where that was measured; elsewhere they follow table 6, untrimmed
+        /// (on 9.1.6 BS.2127-1 clause 8, trimmed by the stream's own trims
+        /// alone, the LFE never). A stream without an object programme is
+        /// refused. For both TrueHD Atmos and E-AC-3 JOC, 2.0,
         /// 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 passed exams against
         /// Dolby's renderer. Binaural is that 7.1.4 through the HRIR set given
         /// with --hrir, not Dolby's headphone sound. See docs/render.md for
@@ -459,10 +460,10 @@ enum Command {
         #[arg(long)]
         metadata_only: bool,
 
-        /// DAMF: write the coded bed channels only instead of the full 7.1.2 bed.
+        /// DAMF/ADM: write the coded bed channels only instead of the full 7.1.2 bed.
         #[arg(long)]
         no_bed_conform: bool,
-        /// DAMF: write every metadata update as an event, even unchanged ones.
+        /// DAMF/ADM: write every metadata update as an event, even unchanged ones.
         #[arg(long)]
         all_events: bool,
         /// ADM: write the creator string that the Dolby validators and encoders
