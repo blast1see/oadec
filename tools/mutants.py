@@ -17423,13 +17423,6 @@ EXPECTED_SURVIVORS: dict[str, str] = {
         'ear level: at the front of ear level every trim is 0 dB, so an LFE '
         'taken to the trim comes back as it went. The condition stays: it says '
         'what is meant, and does not lean on that position',
-    'r11-p7-a-set-whose-writer-failed-keeps-the-sets-before':
-        'the writer of a set fails only at a write the system refuses, and the '
-        'tests make one by the name of the output (feature fails-to-write), '
-        'which every set of a split output shares: the first set fails, before '
-        'any set is closed, and there is no set before it to keep. A later set '
-        'that cannot be made, which the tests can make, is the killed '
-        'r11-p7-an-unmade-set-is-no-failed-write (integration 2 report)',
     'r11-p4-an-object-tail-that-fails-keeps-its-files':
         'a sink dropped closes its files, and where the write failed for good '
         '(a full disk, a file that cannot be written, what the tests can make) '
@@ -17439,9 +17432,6 @@ EXPECTED_SURVIVORS: dict[str, str] = {
         'dropped sink would close a set without its tail, and the discard is '
         'what takes it back. No test can make a failure that passes, nor aim '
         'one at the tail alone (R11 P4 report, R6)',
-    'r10-p8t-damf-refused-payload-noted':
-        'no TrueHD stream or fixture carries a trim element in a payload the '
-        'timeline refuses',
     'a call that lists a payload in full as it walks':
         'the call hands the walk a sink that drops what is written, so a payload '
         'listed in full changes nothing a caller can see',
