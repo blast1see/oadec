@@ -189,6 +189,14 @@ oadec_diag::catalog! {
         summary: "a frame group delivered without the frame of one of its substreams, which never came out of its decoder",
         provenance: [spec(TS_102_366, "E.1.3.1.2"), measured(MATRIX)],
     },
+    /// Silence for damaged frames that a decode left out.
+    ProgramSilenceLeftOut {
+        id: "program.silence_left_out",
+        severity: Error,
+        legacy: None,
+        summary: "samples of silence for damaged frames that a decode left out, more than 4.002 seconds and 16 samples for each byte of them, and once a frame group; `verify` counts every frame and never fires it",
+        provenance: [measured("docs/eac3.md")],
+    },
     /// A frame without its EMDF container.
     EmdfMissingContainer {
         id: "emdf.missing_container",
@@ -674,7 +682,8 @@ mod tests {
             }
         }
         // the ones that came with their names: a sampling frequency that
-        // changes (round 19), what an Object Audio Metadata
+        // changes (round 19), silence a decode left out (round 21), what an
+        // Object Audio Metadata
         // payload is read on past, what a container declares of its
         // protection, what round 7 holds a container's syntax to, and the
         // sequence counter of the JOC payloads
@@ -682,6 +691,7 @@ mod tests {
             named_first,
             [
                 "program.rate_change",
+                "program.silence_left_out",
                 "oamd.version",
                 "oamd.reserved_value",
                 "oamd.unknown_element",
@@ -764,11 +774,14 @@ mod tests {
     ///
     /// Round 19 adds a sampling frequency that changes in the middle of the
     /// stream (`program.rate_change`), an error as a change of its channels
-    /// (`program.layout_change`) is.
+    /// (`program.layout_change`) is, and round 21 the silence for damaged
+    /// frames a decode left out (`program.silence_left_out`), an error as a
+    /// frame that is missing is.
     #[test]
     fn a_rule_that_came_with_its_name_is_information() {
-        const EXCEPTIONS: [(&str, Severity); 28] = [
+        const EXCEPTIONS: [(&str, Severity); 29] = [
             ("program.rate_change", Severity::Error),
+            ("program.silence_left_out", Severity::Error),
             ("oamd.version", Severity::Warning),
             ("oamd.reserved_value", Severity::Warning),
             ("oamd.unknown_element", Severity::Warning),
@@ -814,6 +827,7 @@ mod tests {
             excepted,
             [
                 "program.rate_change",
+                "program.silence_left_out",
                 "oamd.version",
                 "oamd.reserved_value",
                 "oamd.unknown_element",

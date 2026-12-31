@@ -12,6 +12,10 @@ Semantic Versioning.
   that names them all needs an arm for it.
 - `oadec_engine::spool::Spool::push` returns `io::Result<u64>`, the place of the
   record, where it returned `io::Result<()>`.
+- `oadec_eac3::ProgramFrame` has the new fields `silence_left_out`,
+  `groups_left_out` and `departed_left_out`, and `ProgramStats` has
+  `silence_left_out`: code that builds one by its fields, or takes it apart
+  without `..`, needs them.
 
 ### Added
 
@@ -56,9 +60,27 @@ Semantic Versioning.
 - `AdmWriter::events_error` gives the first error of the event store before
   `finish` does, and `Spool::record` reads a record back from the place
   `Spool::push` gave.
+- `oadec_eac3::SilenceAllowance` and `ProgramDecoder::with_silence_allowance`: a
+  limit on the silence for damaged frames. A `ProgramDecoder` has none unless it
+  is given one. `oadec_engine` has `StreamEnd::silence_left_out_samples`.
 
 ### Changed
 
+- **A decode of a damaged E-AC-3 stream writes no more silence than the stream
+  has room for.** Frame groups with nothing but silence in the place of damaged
+  frames have 4.002 seconds, once in a stream, and 16 samples for each byte of
+  the damaged independent syncframes. A group past that is left out, but never
+  the first. The end of a sound right before the damage is kept as long as the
+  sound frames before it had bytes enough; behind silence such an end is left
+  out with its group, 5.3 ms as a rule and never more than 32 ms. A file of 15
+  KB with 1 000 damaged frames of eight bytes decodes to 6.8 seconds where it
+  gave 32. Only streams with many damaged and very short frames are affected,
+  and what follows such a stretch comes earlier in the output. What is left out
+  is said (`program.silence_left_out`, and `silence_left_out_samples` in the
+  JSON report), and the exit code is 7 as before. `info`, `verify` and `compare`
+  count every frame. See `docs/eac3.md`.
+- `--metadata-only` leaves out the same groups. On a damaged file that uses up
+  the limit it takes several times the processor time it took.
 - **The `player` render of TrueHD at 48 kHz to 7.1.2, 5.1.4 and 5.1.2** pans and
   trims objects on steps of 1/32768 of the room, with a trim factor read from
   the reference renderer's output. This holds for objects with nothing but a

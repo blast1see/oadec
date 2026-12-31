@@ -1201,6 +1201,70 @@ fn r20_p7_a_substream_that_ends_with_its_programme_is_no_fault() {
     }
 }
 
+/// Eight bytes that begin as `frame` does and say that this is all of them.
+fn eight_bytes_of(frame: &[u8]) -> Vec<u8> {
+    [&frame[..2], &[frame[2] & !7, 3], &frame[4..6], &[0, 0]].concat()
+}
+
+/// Nor is it where its last groups are silence that is left out: it leaves
+/// with them, before the part that follows.
+#[test]
+fn r21_p1_a_substream_that_ends_in_silence_left_out_is_no_fault() {
+    let wide = seven_objects(10);
+    let core = eight_bytes_of(&wide);
+    let dependent = &wide[independent(&wide)[0].len()..];
+    let short = [core, eight_bytes_of(dependent)].concat();
+    let five = plain("5.1", 12).repeat(2);
+    // the last of 300 is kept, for the samples that the others give
+    for damaged in [3, 300, 306] {
+        let bytes = [&wide[..], &short.repeat(damaged), &five].concat();
+        let (parts, _) = sets("ends-in-silence", &bytes, &split());
+        let said = &parts[0].said;
+        assert_eq!(said.contains("left out"), damaged > 3, "{said}");
+        assert!(
+            !said.contains("stopped supplying frames"),
+            "{damaged}: {said}"
+        );
+        // and where the output ends there
+        for set in [
+            damf("ends-in-silence", &bytes),
+            metadata_only("ends-in-silence", &bytes),
+            written("ends-in-silence", &bytes, &rendered()),
+        ] {
+            let said = &set.said;
+            assert!(
+                !said.contains("stopped supplying frames"),
+                "{damaged}: {said}"
+            );
+        }
+    }
+}
+
+/// The metadata alone is that of the decode of the samples where silence is
+/// left out: behind channels alone, and with objects that move after it.
+#[test]
+fn r21_p1_the_metadata_alone_is_that_of_the_samples() {
+    let mut parts = with(Bare, 0..4);
+    parts[20..].fill(Back);
+    let bytes = stream(&parts);
+    let frames = independent(&bytes);
+    let short = eight_bytes_of(frames[0]);
+    let mut bytes = [frames[..8].concat(), short.repeat(300)].concat();
+    for pair in frames[8..].chunks(2) {
+        // the first of the damaged frames is the end of the sound before
+        bytes.extend([pair.concat(), short.repeat(4)].concat());
+    }
+    let samples = damf("samples-of-silence", &bytes);
+    samples.says("left out");
+    let alone = metadata_only("metadata-of-silence", &bytes);
+    alone.says("left out");
+    assert!(alone.metadata == samples.metadata);
+    assert_eq!(
+        (alone.partial, alone.missing),
+        (samples.partial, samples.missing)
+    );
+}
+
 /// One that is lost out of a programme that goes on is a fault for as long as
 /// it is away: its payloads are missing, or its channels.
 #[test]

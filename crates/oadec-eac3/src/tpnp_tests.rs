@@ -387,11 +387,11 @@ fn another_number_of_channels_starts_over_whether_anybody_listens_or_not() {
     }
 }
 
-/// A buffer holds frames of one kind. A frame of the other kind starts it
-/// over, as a frame of another number of channels does: the two are not
-/// mixed.
+/// A frame nobody listens to starts a buffer of samples over, as a frame of
+/// another number of channels does. The other way round it waits on, in front
+/// of the samples, and comes out in its turn without any.
 #[test]
-fn a_frame_of_the_other_kind_starts_the_buffer_over() {
+fn a_frame_nobody_listens_to_is_not_mixed_with_samples() {
     let mut post: Post<usize> = Post::new();
     post.push(0, &ramp(0, 1536), &[]);
     post.push_unheard(1, CH, 1536, &[]);
@@ -401,10 +401,15 @@ fn a_frame_of_the_other_kind_starts_the_buffer_over() {
     post.push(2, &ramp(0, 1536), &[]);
     let (frame, pcm) = post.pop(true).expect("the frame with samples");
     assert_eq!((frame, pcm[0].len()), (2, 1536));
+    assert_eq!(pcm[0][7], 7.0);
     assert!(post.pop(true).is_none());
     // and the other way round, with the frame before still waiting
     post.push_unheard(3, CH, 1536, &[]);
+    assert!(post.pop(false).is_none());
     post.push(4, &ramp(0, 1536), &[]);
+    let (frame, pcm) = post.pop(false).expect("the frame that waited");
+    assert_eq!((frame, pcm.len(), pcm[0].len()), (3, CH, 0));
+    assert!(post.pop(false).is_none());
     let (frame, pcm) = post.pop(true).expect("the frame with samples");
     assert_eq!((frame, pcm[0].len()), (4, 1536));
     assert_eq!(pcm[0][7], 7.0);

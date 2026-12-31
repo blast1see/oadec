@@ -20,7 +20,7 @@ use std::thread::{Builder, JoinHandle};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use oadec_eac3::{ChannelLoc, OnCrcError, ProgramDecoder, ProgramFrame};
+use oadec_eac3::{ChannelLoc, OnCrcError, ProgramDecoder, ProgramFrame, SilenceAllowance};
 use oadec_emdf::container::{self, PAYLOAD_ID_JOC, PAYLOAD_ID_OAMD};
 use oadec_emdf::joc::{Joc, JocError, JocHeader, SparseReading};
 use oadec_emdf::oamd::{BedChannel, Oamd};
@@ -1448,7 +1448,16 @@ impl Pipeline {
         frame.layout.channels == self.chans
     }
 
+    /// Counts frame groups the decoder left out: each had its number.
+    fn left_out(&mut self, groups: u64) {
+        // 1023 of them are one turn of the counter
+        for _ in 0..groups % 1023 {
+            self.next_seq = self.next_seq.map(Joc::seq_count_after);
+        }
+    }
+
     fn feed_group(&mut self, frame: &ProgramFrame, joc: Option<&Joc>) {
+        self.left_out(frame.groups_left_out);
         let same = self.is_laid_out(frame);
         if same && !(self.flat && frame.layout_changed) {
             let channels: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
@@ -1749,6 +1758,15 @@ impl Tally {
         self.departed += if ends { left } else { 0 };
     }
 
+    /// [`Self::parts_at`] of `frame`, and of the groups left out before it.
+    fn group_at(&mut self, ends: bool, frame: &ProgramFrame) {
+        if frame.groups_left_out > 0 {
+            // the group before this one is one that was left out
+            self.parts_at(false, frame.departed_left_out);
+        }
+        self.parts_at(ends, frame.departed_substreams);
+    }
+
     /// The verdict of the object decode, from what it counted, what the
     /// programme assembly found and what the writers could not carry.
     fn findings(&self, stats: &oadec_eac3::ProgramStats, losses: &LossLedger) -> Findings {
@@ -1761,6 +1779,7 @@ impl Tally {
             "E-AC-3 syncframes concealed after CRC failure",
         );
         f.note(self.headers_lost, crate::eac3::HEADERS_LOST);
+        f.note(stats.silence_left_out, crate::eac3::SILENCE_LEFT_OUT);
         f.note(self.sync_errors, "sync errors");
         f.note(self.skipped, "bytes skipped");
         f.note(self.payload_errors, "metadata payload errors");
@@ -1957,6 +1976,8 @@ pub(crate) struct JocStream {
     /// that comes next is the first after the change.
     groups_before: u64,
     counted_before: (u64, u64),
+    /// Of the silence the decoder has left out, the samples told.
+    silence_told: u64,
     rate_changed: bool,
     fade_start: Option<u64>,
     rows: Vec<i32>,
@@ -1980,7 +2001,7 @@ impl JocStream {
     pub(crate) fn new(options: &ObjectStreamOptions) -> Self {
         let policy = options.on_crc_error.unwrap_or_default();
         Self {
-            decoder: Self::new_decoder(policy),
+            decoder: Self::new_decoder(policy, Some(SilenceAllowance::new(false))),
             compat: options.joc_compat,
             programme: None,
             core_samples: 0,
@@ -1991,6 +2012,7 @@ impl JocStream {
             policy,
             groups_before: 0,
             counted_before: (0, 0),
+            silence_told: 0,
             rate_changed: false,
             fade_start: None,
             rows: Vec::new(),
@@ -1999,9 +2021,11 @@ impl JocStream {
         }
     }
 
-    fn new_decoder(policy: OnCrcError) -> ProgramDecoder {
+    fn new_decoder(policy: OnCrcError, silence: Option<SilenceAllowance>) -> ProgramDecoder {
         let defaults = Options::default();
-        ProgramDecoder::with_config(defaults.core, core_config(&defaults)).with_crc_policy(policy)
+        ProgramDecoder::with_config(defaults.core, core_config(&defaults))
+            .with_crc_policy(policy)
+            .with_silence_allowance(silence)
     }
 
     pub(crate) fn take(
@@ -2018,8 +2042,9 @@ impl JocStream {
             self.decoder.finish()?;
             self.groups(out)?;
             self.counted_before = self.counted();
+            self.tell_silence(out)?;
             self.groups_before = self.last_group.map_or(0, |unit| unit + 1);
-            self.decoder = Self::new_decoder(self.policy);
+            self.decoder = Self::new_decoder(self.policy, self.decoder.silence_allowance());
             self.rate_changed = true;
             self.joc_counter = JocCounter::default();
         }
@@ -2044,6 +2069,24 @@ impl JocStream {
             self.last_group = Some(frame.index);
         }
         Ok(())
+    }
+
+    /// Tells the silence left out before `frame`, as a finding of its: behind
+    /// the samples of the group before it.
+    fn tell_left_out(&mut self, frame: &ProgramFrame, out: &mut Delivery<'_>) -> Result<()> {
+        let samples = frame.silence_left_out;
+        self.silence_told += samples;
+        out.damaged(frame.index, samples, crate::eac3::SILENCE_LEFT_OUT)
+    }
+
+    /// Hands out the samples still held of the decoder, which has ended, and
+    /// tells the silence it left out after its last group.
+    fn tell_silence(&mut self, out: &mut Delivery<'_>) -> Result<()> {
+        self.flush(out)?;
+        let told = std::mem::take(&mut self.silence_told);
+        let untold = self.decoder.stats().silence_left_out - told;
+        let unit = self.last_group.map_or(0, |unit| unit + 1);
+        out.damaged(unit, untold, crate::eac3::SILENCE_LEFT_OUT)
     }
 
     pub(crate) fn gap(&mut self, gap: Ac3Gap) {
@@ -2149,6 +2192,7 @@ impl JocStream {
             };
             if let Some(reason) = change {
                 self.flush(out)?;
+                self.tell_left_out(frame, out)?;
                 self.tell_gaps(unit, frame.offset, lack, out)?;
                 out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
                 self.report_decoder(out);
@@ -2156,6 +2200,7 @@ impl JocStream {
             }
         }
         self.core_samples = base;
+        self.tell_left_out(frame, out)?;
         self.tell_gaps(unit, frame.offset, lack, out)?;
         out.damaged(
             unit,
@@ -2273,7 +2318,7 @@ impl JocStream {
     pub(crate) fn finish(&mut self, out: &mut Delivery<'_>) -> Result<()> {
         self.decoder.finish()?;
         self.groups(out)?;
-        self.flush(out)?;
+        self.tell_silence(out)?;
         let unit = self.last_group.map_or(0, |unit| unit + 1);
         self.tell_gaps(unit, u64::MAX, None, out)?;
         self.report_decoder(out);
@@ -2303,8 +2348,9 @@ fn joc_pcm_with(
     mut tap: Option<&mut dyn JocTap>,
 ) -> Result<JocPcm> {
     let policy = opts.joc.on_crc_error.unwrap_or_default();
-    let mut decoder =
-        ProgramDecoder::with_config(opts.core, core_config(opts)).with_crc_policy(policy);
+    let mut decoder = ProgramDecoder::with_config(opts.core, core_config(opts))
+        .with_crc_policy(policy)
+        .with_silence_allowance(Some(SilenceAllowance::new(false)));
     let mut pipeline: Option<Pipeline> = None;
     let mut channels: Vec<ChannelLoc> = Vec::new();
     let mut core: Vec<Vec<f64>> = Vec::new();
@@ -2407,6 +2453,7 @@ fn joc_pcm_with(
             }
         }
         let pl = pipeline.as_mut().expect("created above");
+        pl.left_out(frame.groups_left_out);
         let pcm: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
         for (to, from) in core.iter_mut().zip(&pcm) {
             to.extend(from.iter().map(|&v| f64::from(v)));
@@ -2553,6 +2600,9 @@ impl Written {
         report["format"] = serde_json::json!("E-AC-3");
         if self.tally.crc_concealed > 0 {
             report["crc_concealed_syncframes"] = json!(self.tally.crc_concealed);
+        }
+        if self.stats.silence_left_out > 0 {
+            report["silence_left_out_samples"] = json!(self.stats.silence_left_out);
         }
         report
     }
@@ -2965,6 +3015,7 @@ pub fn write_as(
     let beginning: Mutex<Option<Result<Begins>>> = Mutex::new(None);
     let mut decoder = ProgramDecoder::with_config(core, core_config(opts))
         .with_crc_policy(policy)
+        .with_silence_allowance(Some(SilenceAllowance::new(false)))
         .keeping_seams(opts.fill_missing);
     let mut timeline = Timeline::new(opts.all_events);
     let mut sink: Option<Behind> = None;
@@ -3035,10 +3086,7 @@ pub fn write_as(
             first = opening(begins)?;
         }
         let (group, change, stop) = watch.take(frame, &payloads);
-        tally.parts_at(
-            change.is_some() || stop.is_some(),
-            frame.departed_substreams,
-        );
+        tally.group_at(change.is_some() || stop.is_some(), frame);
         let seen = JocSeen::with(frame, &payloads);
         // channels alone before the first objects, or between two sets
         let alone = may_begin_alone && group == JocGroup::Before && seen.is_channels()
@@ -3537,9 +3585,9 @@ pub fn write_as(
         pass.map_err(|e| crate::output::carrying(e, lines.clone()))?;
     match ended {
         Some(Ended::Rate(stop)) => tally.rate_stop = Some(stop),
-        Some(Ended::Layout(group, stop)) => {
-            tally.parts_at(true, 0);
-            tally.layout_stop = Some((group, stop));
+        Some(Ended::Layout(frame, stop)) => {
+            tally.group_at(true, &frame);
+            tally.layout_stop = Some((frame.index, stop));
         }
         None => {}
     }
@@ -3548,12 +3596,13 @@ pub fn write_as(
     tally.sync_errors = sync_errors;
     tally.skipped = skipped;
     let (concealed, _) = decoder.crc_concealment();
-    tally.crc_failures += concealed.saturating_sub(tally.crc_concealed);
+    // the count over the parts missed the checksums of the frames that are in
+    // no group: those concealed, or, where none is, those not decoded
+    let undelivered = concealed.saturating_sub(tally.crc_concealed);
+    let undecoded = stats.undecoded_crc_failures.values().sum::<u64>();
+    tally.crc_failures += undelivered.max(undecoded);
     tally.crc_concealed = concealed;
     tally.headers_lost = decoder.headers_lost();
-    // a dependent frame that would not decode is in no group, so the count
-    // over the parts missed its checksum; a concealed one is not among these
-    tally.crc_failures += stats.undecoded_crc_failures.values().sum::<u64>();
 
     if sink.is_none() && sets.done.is_empty() {
         let e = match &tally.layout_stop {
@@ -3800,8 +3849,8 @@ type StopAt<'a> = dyn FnMut(&ProgramFrame) -> Option<Stop> + Send + 'a;
 #[derive(Debug)]
 enum Ended {
     Rate(RateStop),
-    /// Before the group of this number.
-    Layout(u64, Stop),
+    /// Before this group.
+    Layout(Box<ProgramFrame>, Stop),
 }
 
 /// Decodes the core of `source`, cut under `policy` ([`for_each_cut`]), and
@@ -3886,7 +3935,7 @@ fn decode_core(
         while let Some(frame) = decoder.pop() {
             groups = frame.index + 1;
             if let Some(why) = stop(&frame) {
-                stopped = Some(Ended::Layout(frame.index, why));
+                stopped = Some(Ended::Layout(Box::new(frame), why));
                 return Ok(());
             }
             group(frame)?;
@@ -3905,7 +3954,7 @@ fn decode_core(
         decoder.finish()?;
         while let Some(frame) = decoder.pop() {
             if let Some(why) = stop(&frame) {
-                stopped = Some(Ended::Layout(frame.index, why));
+                stopped = Some(Ended::Layout(Box::new(frame), why));
                 break;
             }
             group(frame)?;
@@ -4489,14 +4538,12 @@ mod tests {
         assert_eq!(parts(8800 + 256, None, &[8799, 8800, 9256]), [1.0; 3]);
     }
 
-    /// An output shorter than what the filter banks hold back has no more of
-    /// it than its length.
-    #[test]
-    fn r20_p7_the_flushed_tail_is_no_longer_than_the_output() {
+    /// The pipeline the first group of the fixture opens.
+    fn fixture_pipeline() -> Pipeline {
         let groups = fixture_groups(1);
         let fields = &groups[0].metadata_part().decoded.skip_fields;
         let first = frame_payloads(fields, SparseReading::Measured, true);
-        let mut pipeline = Pipeline::new(
+        Pipeline::new(
             &first.joc.as_ref().expect("a JOC payload").header(),
             &Program::from_oamd(&first.oamd[0].oamd),
             &groups[0].layout.channels,
@@ -4506,7 +4553,14 @@ mod tests {
             &JocOverrides::default(),
             &mut std::io::sink(),
         )
-        .expect("a pipeline");
+        .expect("a pipeline")
+    }
+
+    /// An output shorter than what the filter banks hold back has no more of
+    /// it than its length.
+    #[test]
+    fn r20_p7_the_flushed_tail_is_no_longer_than_the_output() {
+        let mut pipeline = fixture_pipeline();
         for (taken, tail) in [
             (0, 0),
             (1, 1),
@@ -4515,6 +4569,23 @@ mod tests {
         ] {
             pipeline.taken = taken;
             assert_eq!(pipeline.flushed_tail(), tail);
+        }
+    }
+
+    /// Each group left out had its number of the 1023, whose turn a long
+    /// silence goes round many times.
+    #[test]
+    fn r21_p1_groups_left_out_are_counted_round() {
+        let mut pipeline = fixture_pipeline();
+        for (before, groups, next) in [
+            (1, 0, 1),
+            (1000, 22, 1022),
+            (1000, 1023, 1000),
+            (3, 4097, 8),
+        ] {
+            pipeline.next_seq = Some(before);
+            pipeline.left_out(groups);
+            assert_eq!(pipeline.next_seq, Some(next), "{before} and {groups}");
         }
     }
 
@@ -4546,6 +4617,36 @@ mod tests {
             let want = format!("{told} substreams flushed after they stopped supplying frames");
             let want: Vec<String> = (told > 0).then_some(want).into_iter().collect();
             assert_eq!(found.entries(), want, "{groups:?}");
+        }
+    }
+
+    /// The groups left out before a group are of the part before it: a
+    /// substream lost right before them is lost inside the part, and one that
+    /// left with the last of them left with it.
+    #[test]
+    fn r21_p1_a_substream_lost_before_silence_left_out_is_a_fault() {
+        // the last frames of the group before, and of the last one left out
+        for (before, left_out, ends, told) in [
+            (1, 0, true, 3),
+            (0, 1, true, 2),
+            (1, 1, true, 2),
+            (0, 1, false, 3),
+        ] {
+            let mut frame = fixture_groups(1).remove(0);
+            let mut tally = Tally::default();
+            frame.departed_substreams = before;
+            tally.group_at(false, &frame);
+            frame.departed_substreams = 0;
+            frame.groups_left_out = 2;
+            frame.departed_left_out = left_out;
+            tally.group_at(ends, &frame);
+            let stats = oadec_eac3::ProgramStats {
+                stalled_substreams: 3,
+                ..oadec_eac3::ProgramStats::default()
+            };
+            let found = tally.findings(&stats, &LossLedger::default());
+            let want = format!("{told} substreams flushed after they stopped supplying frames");
+            assert_eq!(found.entries(), [want], "{before}, {left_out}, {ends}");
         }
     }
 

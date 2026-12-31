@@ -1112,6 +1112,55 @@ usable JOC and OAMD describe the programme, object audio begins with silence
 for that interval and fades in over its first block. Without a usable
 programme, object output ends with an error.
 
+**The silence has a limit.** A syncframe can be eight bytes long and stand for
+1 536 samples, so a small damaged file used to become an output of any length:
+1 000 such frames between four sound ones, 15 168 bytes, gave 32 seconds of
+silence and 115 MB of DAMF. A decode now writes 4.002 seconds of silence for
+damaged frames, once in a stream and at the rate of the output, whatever a
+damaged frame says of its own, and 16 samples more for each byte of the
+independent syncframes it conceals. A syncframe of six blocks and 96 bytes,
+24 kbit/s at 48 kHz, pays for itself, so the limit is met by frames below any
+bit rate a programme has. A frame group past it is left out:
+
+- The first frame group of a programme is always written, once in a stream: the
+  output begins with it, and at its sampling frequency. Past the limit it adds
+  1 536 samples at most.
+- Only a group that is silence can be. A group stays where a sound dependent
+  substream gives the output a channel; with `--core-only` the core alone
+  counts.
+- A concealed syncframe after a sound one can have the end of the sound in it.
+  A group with a sample in its channels that is not zero stays where the limit
+  is used up too, as long as the bytes of the run of sound independent
+  syncframes before it gave 16 samples each for it. 96 bytes are enough for one
+  group of six blocks. Where a dependent substream has sound too and ends after
+  the core, the run pays twice, and a core of 96 bytes behind a used up limit
+  loses the end of the second.
+- Behind silence, before the group or left out there, such a sample keeps no
+  group: with silence put between the two it is not the end of the sound any
+  more, but a piece of it on its own. At 48 kHz that is 5.3 ms, the overlap of
+  its last block, or more with transient pre-noise processing, which reaches
+  further back; it is never more than the 32 ms of the group.
+- The groups after it are what they were without the limit, to the bit. The
+  silence before the first layout is cut to the sample.
+- Where a stream of several programmes begins damaged, a syncframe past the
+  first 4.002 seconds that two of them could count gives nothing for its bytes:
+  the silence at the beginning can then be shorter than the bytes would allow.
+- What is left of the 4.002 seconds goes on where the sampling frequency
+  changes. Under `--programme all` each programme has its own.
+- The JOC sequence counter is taken over the groups left out, so they are no
+  missing part, and `--fill-missing` puts nothing in their place.
+
+The output is then shorter than the stream says. The decode counts the samples
+(`program.silence_left_out`, and `silence_left_out_samples` in the JSON
+report), `delivery.length.exact` is false, and it exits 7:
+
+```text
+integrity: 1000 CRC failures, 1000 E-AC-3 syncframes concealed after CRC failure, 1216512 samples of silence left out, more than the damaged E-AC-3 syncframes have room for
+```
+
+`info`, `verify` and `compare` count every frame, and so does a
+`ProgramDecoder` that was given no `SilenceAllowance`.
+
 `decode --on-crc-error decode` reads the body even when the checksum fails,
 as in 0.19.0. A decode that delivers output with CRC failures reports them and
 exits 7 under either policy. The option applies to E-AC-3 syncframes and
@@ -1282,7 +1331,8 @@ exited 0. The tests are `crates/oadec-cli/tests/cli_rate_change.rs`.
 ## A frame that will not decode
 
 A frame of the independent substream that will not decode keeps its place. A
-frame of silence is written for it, so a decode is as long as its stream and
+frame of silence is written for it, within
+[the limit silence has](#a-frame-with-a-failed-crc), so a decode is as long as its stream and
 what follows the frame is where it belongs in time. The silence is a frame of
 coefficients that are all zero, taken through the transform like any other:
 the frame before it fades out over the block the two share, and the frame

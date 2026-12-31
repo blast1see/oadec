@@ -873,6 +873,58 @@ fn joc_flushes_the_old_configuration_before_stopping() {
     assert!(out.payloads.iter().all(|p| p.0 < 3));
 }
 
+/// The silence left out before a group is told behind the samples of the group
+/// before it, also where the group ends the objects.
+#[test]
+fn r21_p1_silence_left_out_is_told_in_its_place() {
+    let scene = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let sound = |n: usize| &scene[n * 1792..][..1792];
+    let short = [&scene[..2], &[scene[2] & !7, 3], &scene[4..6], &[0, 0]].concat();
+    let channels = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-51-hybrid-coupled.ec3");
+    let header = oadec_eac3::FrameHeader::parse(&channels).unwrap();
+    let start = [sound(0), sound(1), &short.repeat(306)].concat();
+    // 4.002 seconds and 128 samples for each of the frames; the last is left out
+    let kept = (192_096 + 306 * 128) / 1536;
+    for (next, ends) in [(sound(2), false), (&channels[..header.frame_bytes], true)] {
+        let bytes = [&start[..], next].concat();
+        let (end, out) = read(&bytes, &[4096]);
+        let (stats, unit) = match &end {
+            ObjectEnd::Complete(stats) => (stats, None),
+            ObjectEnd::Stopped { stats, change, .. } => (stats, Some(change.unit)),
+            _ => panic!("{end:?}"),
+        };
+        assert_eq!(unit, ends.then_some(2 + kept), "{end:?}");
+        let groups = 2 + kept + u64::from(!ends);
+        assert_eq!(stats.samples, groups * 1536 - 256);
+        // of each frame that it is damaged, and the samples left out
+        assert_eq!(out.errors, stats.errors);
+        assert!(out.errors > (306 - kept) * 1536, "{}", out.errors);
+    }
+    // the last one is left out where another sampling frequency begins
+    let other = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-20-32000.ec3");
+    let (end, out) = read(&[&start[..], &other].concat(), &[4096]);
+    let ObjectEnd::Stopped { stats, change, .. } = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(change.reason, ObjectStopReason::SampleRate);
+    assert_eq!(stats.samples, (2 + kept) * 1536 - 256);
+    assert!(out.errors > (306 - kept) * 1536, "{}", out.errors);
+
+    // before the first object the reader goes on at the other frequency: what
+    // was left out before it is told once, and not of the decoder behind it
+    let first = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-20-48000.ec3");
+    let header = oadec_eac3::FrameHeader::parse(&first).unwrap();
+    let first = &first[..header.frame_bytes];
+    let short = [&first[..2], &[first[2] & !7, 3], &first[4..6], &[0, 0]].concat();
+    // behind silence the reader waits for the first object
+    let bytes = [&short[..], first, &short.repeat(306), first, &other].concat();
+    let options = ObjectStreamOptions::default();
+    let mut out = Capture::default();
+    let end = decode_object_reader(&bytes[..], &options, &mut out);
+    assert!(matches!(end, Err(ObjectError::NoObjects)), "{end:?}");
+    assert!(out.errors > (306 - kept) * 1536, "{}", out.errors);
+}
+
 /// A frame carries one JOC payload (TS 103 420, table 55). Where it carries
 /// two, the objects are those of the first, as `emdf.payload_frequency` says.
 #[test]
@@ -2139,5 +2191,62 @@ fn an_output_whose_last_remark_cannot_be_said_is_partial() {
         let units = if cut == 0 { UNITS } else { UNITS - 1 };
         assert_eq!(lengths[0], 40 * units as u64, "cut {cut}");
         assert_eq!(lengths[0], lengths[1], "cut {cut}");
+    }
+}
+
+/// Silence the limit leaves out is told where it is missing, also behind the
+/// last group, and is no gap: the sequence counter follows on over 1023
+/// frames, one turn of it. The objects are those of the files.
+#[test]
+fn r21_p1_silence_left_out_is_told_and_is_no_gap() {
+    let clean = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let groups = carrier::groups(&clean).unwrap();
+    let at = |n: usize| groups[n][0].0;
+    let mut short = clean[..8].to_vec();
+    short[2] &= !7;
+    short[3] = 3;
+    short[6..].fill(0);
+    let damaged = short.repeat(1023);
+    // 4.002 seconds and 128 samples for each of the frames of 1536
+    let kept = |frames: u64| (192_096 + frames * 128) / 1536;
+    for (name, bytes, sound, unit) in [
+        (
+            "middle",
+            [&clean[..at(2)], &damaged, &clean[at(2)..at(8)]],
+            8,
+            2,
+        ),
+        ("end", [&clean[..at(2)], &damaged, &[]], 2, 2 + kept(1023)),
+    ] {
+        let bytes = bytes.concat();
+        let (ObjectEnd::Complete(stats), out) = read(&bytes, &[343, 8192, 7]) else {
+            panic!("{name}: the damage stopped the reader");
+        };
+        assert_eq!(stats.samples, (sound + kept(1023)) * 1536 - 256, "{name}");
+        assert!(out.gaps.is_empty(), "{name}: {:?}", out.gaps);
+        let of_event = |e: &String| -> u64 {
+            let count = e.split("count: ").nth(1).unwrap();
+            count.split(',').next().unwrap().parse().unwrap()
+        };
+        let told: Vec<_> = (out.events.iter())
+            .filter(|e| e.contains("samples of silence left out"))
+            .collect();
+        let samples: u64 = told.iter().map(|e| of_event(e)).sum();
+        assert_eq!(samples, (1023 - kept(1023)) * 1536, "{name}");
+        let last = told.last().unwrap();
+        assert!(
+            last.contains(&format!("unit: {}", unit.max(2 + kept(1023)))),
+            "{name}: {last}"
+        );
+
+        if name == "end" {
+            continue; // the files are made alike
+        }
+        assert!(out.pcm == damf_pcm(&bytes, "silence"));
+        let opts = oadec_engine::damf::Options::default();
+        let source = Source::memory(name, bytes);
+        let pcm = oadec_engine::eac3_objects::joc_pcm(&source, &opts).unwrap();
+        assert_eq!(pcm.seq_gaps, 0, "{name}");
+        assert_eq!(pcm.objects[0].len() as u64, stats.samples, "{name}");
     }
 }

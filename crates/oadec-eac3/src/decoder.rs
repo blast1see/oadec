@@ -89,6 +89,11 @@ impl<'a> FrameInput<'a> {
         }
     }
 
+    /// The bytes of the frame, without those `bytes` may have behind it.
+    pub(crate) fn frame_len(&self) -> u64 {
+        self.bytes.len().min(self.header.frame_bytes) as u64
+    }
+
     /// Whether the frame's own header does not read ([`Self::lost`]).
     #[must_use]
     pub fn is_lost(&self) -> bool {
@@ -199,9 +204,9 @@ pub struct Decoder {
     ecpl: ecpl::Synth,
     /// A parsed frame whose last block still needs the next frame's first
     /// enhanced coupling block (clause E.3.5.5.1), whether it is silence
-    /// standing in for a frame that would not decode, and the decorrelation
-    /// it was taken under.
-    hold: Option<(Frame, Option<Concealment>, Told)>,
+    /// standing in for a frame that would not decode, the decorrelation it
+    /// was taken under, and whether it has samples ([`Options::samples`]).
+    hold: Option<(Frame, Option<Concealment>, Told, bool)>,
     /// Set by the first frame that uses enhanced coupling and never cleared
     /// except by `reset`: once the decoder holds a frame it must hold every
     /// frame, so that `decode` yields at most one frame per call.
@@ -591,6 +596,7 @@ impl Decoder {
     /// the frame that is now final.
     fn take(&mut self, frame: Frame, concealed: Option<Concealment>) -> Result<Option<Decoded>> {
         let told = self.told;
+        let heard = self.opts.samples;
         let ready = if self.holding {
             // a block of another layout is no neighbour
             let layout = |f: &Frame| (f.header.acmod, f.header.lfeon);
@@ -600,17 +606,17 @@ impl Decoder {
                 .filter(|(held, ..)| layout(held) == layout(&frame))
                 .and_then(|_| first_ecpl(&frame));
             self.hold
-                .replace((frame, concealed, told))
-                .map(|(held, was, then)| (held, next, was, then))
+                .replace((frame, concealed, told, heard))
+                .map(|(held, was, then, heard)| (held, next, was, then, heard))
         } else if frame.blocks.iter().any(|b| b.ecpl.is_some()) {
             self.holding = true;
-            self.hold = Some((frame, concealed, told));
+            self.hold = Some((frame, concealed, told, heard));
             None
         } else {
-            Some((frame, None, concealed, told))
+            Some((frame, None, concealed, told, heard))
         };
-        if let Some((frame, next, concealed, then)) = ready {
-            self.render(frame, next, concealed, then)?;
+        if let Some((frame, next, concealed, then, heard)) = ready {
+            self.render(frame, next, concealed, then, heard)?;
         }
         Ok(self.release(false))
     }
@@ -620,10 +626,17 @@ impl Decoder {
     /// is lost: both the enhanced coupling lookahead and the transient
     /// pre-noise buffer drain through it.
     pub fn flush(&mut self) -> Result<Option<Decoded>> {
-        if let Some((held, concealed, then)) = self.hold.take() {
-            self.render(held, None, concealed, then)?;
+        if let Some((held, concealed, then, heard)) = self.hold.take() {
+            self.render(held, None, concealed, then, heard)?;
         }
         Ok(self.release(true))
+    }
+
+    /// Makes the samples of every frame given from here on
+    /// ([`Options::samples`]). The ones before come out without, in the calls
+    /// they would.
+    pub(crate) fn listen(&mut self) {
+        self.opts.samples = true;
     }
 
     /// The next frame whose samples are final.
@@ -643,6 +656,7 @@ impl Decoder {
         next: Option<[f64; N]>,
         concealed: Option<Concealment>,
         (mode, scope): Told,
+        heard: bool,
     ) -> Result<()> {
         // the decorrelation the frame was taken under
         self.apply(mode, scope);
@@ -659,7 +673,7 @@ impl Decoder {
         // frame nobody listens to is counted as.
         let samples = frame.blocks.len() * N;
         let mut seams = Vec::new();
-        let pcm = if self.opts.samples {
+        let pcm = if heard {
             if frame.blocks.iter().any(|b| b.ecpl.is_some()) {
                 self.synthesize_ecpl(&mut frame.blocks, next);
             } else {
