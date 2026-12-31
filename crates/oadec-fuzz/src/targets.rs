@@ -10,7 +10,9 @@ use oadec_emdf::container::{self, Container};
 use oadec_emdf::joc::{Joc, SparseReading};
 use oadec_emdf::oamd::Oamd;
 use oadec_joc::{BANDS, Complex, JocDecoder, SteepReading};
-use oadec_spatial::inspect::{CheckError, Class, Report, check_adm, check_damf};
+use oadec_spatial::inspect::{
+    self, CheckError, Class, Report, check_adm, check_damf, read_updates,
+};
 use oadec_truehd::{
     AccessUnit, Decoder, ExtractStats, Extractor, ParserState, SampleBuffer, Segment, StreamConfig,
     Unit,
@@ -1378,6 +1380,46 @@ pub fn master_damf(data: &[u8]) {
         };
         check_damf(file(header), file(metadata), audio.map(file))
     });
+    // the reader of `compare --metadata`: one answer however it is read, and
+    // no number past its limits
+    let read = |size| {
+        let file = |bytes| InPieces {
+            file: std::io::Cursor::new(bytes),
+            size,
+        };
+        let mut all = Vec::new();
+        let set = read_updates(
+            file(header),
+            file(metadata),
+            audio.map(file),
+            |elements, update| {
+                let of_bed = elements.bed.iter().any(|(id, _)| *id == update.id);
+                assert!(of_bed || elements.objects.contains(&update.id));
+                all.push(update);
+                Ok(())
+            },
+        );
+        (set, all)
+    };
+    let (set, all) = read(usize::MAX);
+    assert_eq!(format!("{:?}", (&set, &all)), format!("{:?}", read(7)));
+    if let Ok(set) = set {
+        assert!((1..=inspect::MAX_RATE).contains(&set.sample_rate));
+        let names: std::collections::BTreeSet<_> =
+            set.elements.bed.iter().map(|(_, name)| name).collect();
+        assert!(names.len() == set.elements.bed.len() && names.iter().all(|n| !n.is_empty()));
+        let ids = set.elements.bed.iter().map(|(id, _)| id);
+        let ids: Vec<_> = ids.chain(&set.elements.objects).collect();
+        let apart: std::collections::BTreeSet<_> = ids.iter().collect();
+        assert_eq!(apart.len(), ids.len(), "an id is of one element");
+    }
+    for update in all {
+        let place = update.pos.into_iter().flatten().chain(update.size);
+        assert!(place.into_iter().all(|x| x.abs() <= inspect::MAX_PLACE));
+        // neither infinity up nor what is no number
+        assert!(update.gain.is_none_or(|db| db <= inspect::MAX_GAIN_DB));
+        assert!(update.sample + u64::from(update.ramp.unwrap_or(0)) < inspect::MAX_SAMPLE);
+    }
 }
 
 /// An ADM BWF file.

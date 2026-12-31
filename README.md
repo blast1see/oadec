@@ -235,7 +235,7 @@ The documents below are in `docs/` of the [repository](https://github.com/blast1
 - [Sample outputs](docs/output.md), [streaming](docs/streaming.md) and [rendering](docs/render.md)
 - [Conformance rules](docs/conformance-rules.md) and [exit codes](docs/exit-codes.md)
 - [Matroska input](docs/matroska.md)
-- [Checking a finished master](docs/master-check.md)
+- [Checking a finished master](docs/master-check.md) and [comparing object metadata](docs/compare-metadata.md)
 - Format notes for [TrueHD](docs/truehd.md), [object metadata](docs/oamd.md), [E-AC-3](docs/eac3.md) and [JOC](docs/joc.md)
 - [Dolby tool usage](docs/dolby-tools.md) and the [conformance matrix](docs/audit/conformance-matrix.md)
 - [Testing tools](docs/testing-tools.md) and [performance](docs/performance.md)

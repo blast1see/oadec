@@ -357,6 +357,7 @@ what the format is.
 | `decode -o -` | as `decode` | as `decode`, and a change of the channels or the sampling frequency (below) | as `decode`, and an object format, `--format caf` or `w64`, `--split-mono`, a terminal on standard output, or `--report -` (below) |
 | `master-check` | no error; there can be warnings ([`master-check.md`](master-check.md)) | the parts of the master contradict each other, or one is missing | could not be read, is no DAMF set or ADM BWF file, or has something the reader does not take |
 | `compare` | matches and clean | differs, or a fault above | could not be read, holds no stream, or an option that does not apply (below) |
+| `compare --metadata` | the object metadata is equal and both sides are clean | it differs, an object, a bed channel or the length among it, or a fault above on either side | a side could not be read, is an ADM BWF file, holds no object metadata or metadata the reader does not take, the sampling frequencies differ, or `--map` or `--offset` does not fit ([`compare-metadata.md`](compare-metadata.md)) |
 | `thd-demux`, `repair`, `eac3-joc-config`, `eac3-joc-offset`, `eac3-ecpl-inject` | the stream was written; one that ends inside a unit as a partial file with a warning (`repair` copies the cut unit, and its file is whole) | — | could not be read or written, or holds nothing the command works on: no TrueHD access unit (for `thd-demux` also a file in which no major sync holds), no whole syncframe, no frame with coupling to inject into; the file that was there stays |
 
 ## A decode to standard output

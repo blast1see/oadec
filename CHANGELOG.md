@@ -8,6 +8,16 @@ Semantic Versioning.
 
 ### Added
 
+- **`oadec compare A --metadata B`** says where, and by how much, the object
+  metadata of two files differs: streams, Matroska tracks or DAMF sets. It holds
+  the position, gain, size and activity in force at every sample against each
+  other, ramps included, and gives each element's largest difference, its place,
+  the mean and the share of time. It names a constant shift, where that at least
+  halves the mean difference, or a better mapping of the objects, and applies
+  neither; `--offset` and `--map` do. `--json` has a schema. A set with a number
+  no programme has, or with two values of an element at one sample, is refused;
+  a set without audio that goes on past the end of the other side differs in
+  length. See `docs/compare-metadata.md`.
 - `oadec-mp4`, a reader for one TrueHD, AC-3 or E-AC-3 track of an MP4 file,
   plain or fragmented, from a file or a pipe. It is a library so far: no
   command uses it. `docs/mp4.md` says what it reads and what it refuses.

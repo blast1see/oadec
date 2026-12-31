@@ -23,6 +23,7 @@ mod au_eac3;
 mod author;
 mod catalog;
 mod compare;
+mod compare_metadata;
 mod eac3_fields;
 mod ecpl_inject;
 mod events;
@@ -665,15 +666,16 @@ enum Command {
         json: bool,
     },
     /// Decode and compare sample by sample with a reference PCM file (TrueHD: integer
-    /// formats; E-AC-3: 32-bit float, judged on the SNR because decoders dither).
+    /// formats; E-AC-3: 32-bit float, judged on the SNR because decoders dither), or,
+    /// with --metadata, the object metadata of two files.
     Compare {
-        /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
+        /// With --metadata also the .atmos file of a DAMF set. Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
         /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
         /// either from standard input.
         file: PathBuf,
         /// Reference PCM file (headerless, interleaved).
-        #[arg(short, long)]
-        reference: PathBuf,
+        #[arg(short, long, required_unless_present = "metadata")]
+        reference: Option<PathBuf>,
         /// TrueHD: presentation to decode; 2 when absent.
         #[arg(short, long)]
         presentation: Option<usize>,
@@ -719,6 +721,8 @@ enum Command {
         /// names the ones it does (exit 2). A TrueHD stream refuses it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=7))]
         programme: Option<u8>,
+        #[command(flatten)]
+        objects: compare_metadata::Args,
     },
     /// Print the side information of one E-AC-3 frame, block by block.
     #[command(hide = true)]
@@ -2412,6 +2416,9 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 ExitCode::from(EXIT_NONCONFORMANT)
             }
         }),
+        Command::Compare { file, objects, .. } if objects.metadata.is_some() => {
+            compare_metadata::run(&file, &objects, out, err).and_then(|equal| exit_of(equal, err))
+        }
         Command::Compare {
             file,
             reference,
@@ -2427,7 +2434,9 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             ecpl_spec,
             worst,
             programme,
+            ..
         } => {
+            let reference = reference.context("--reference names a file")?;
             let equal = stream_named(&file).and_then(|source| {
                 let ac3 = eac3::is_eac3(&source).unwrap_or(false);
                 // An option that reads as applied while changing nothing is a
