@@ -1087,7 +1087,7 @@ independent scorers agreed.
 | 5.1.2 | 36 of 36 | No longer experimental |
 | 7.1.2 | 36 of 36 | No longer experimental |
 | 5.1.4 | 36 of 36 | No longer experimental |
-| 9.1.6 | 28 of 36 | Remains experimental |
+| 9.1.6 | 28 of 36 | Remained experimental then; it passed [in round 14](#the-truehd-exam-of-round-14) |
 
 The lowest speaker score across the five passing layouts was 49.9 dB in
 5.1.4. In 9.1.6, eight windows had a speaker below 25 dB. The reference
@@ -1109,7 +1109,7 @@ independent scorers agreed.
 | 5.1.2 | 20 of 20 | No longer experimental |
 | 7.1.2 | 20 of 20 | No longer experimental |
 | 5.1.4 | 20 of 20 | No longer experimental |
-| 9.1.6 | 15 of 20 | Remains experimental |
+| 9.1.6 | 15 of 20 | Remained experimental then; it passed [in round 14](#the-e-ac-3-joc-exam-of-round-14) |
 
 The lowest speaker score across the four passing layouts was 63.3 dB.
 In 9.1.6, five windows had a speaker below 25 dB. Four titles asked for
