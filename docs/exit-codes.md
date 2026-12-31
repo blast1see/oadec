@@ -367,7 +367,7 @@ what the format is.
 | Command | 0 | 7 | 2 |
 |---|---|---|---|
 | `verify` | clean | non-conformant; with `--decode`, also a failed lossless check word or a presentation whose decode stopped | could not be read, or holds no stream |
-| `info` | the stream was read | — | could not be read, or holds no stream |
+| `info` | the stream was read | its Matroska or MP4 file is cut or damaged behind the first byte of the track | could not be read, or holds no stream |
 | `emdf`, `oamd` | clean | non-conformant: a fault `verify` finds in the stream, or one in the metadata they read | could not be read, or holds no stream |
 | `decode` (PCM, WAV, CAF, W64, DAMF, ADM, objects) | clean | a fault above, a TrueHD access unit or a frame of AC-3 or E-AC-3 concealed among them | fatal decode failure (a TrueHD one only with `--on-error stop`, or before the first output sample), no access unit or whole syncframe in the file, a configuration change before any output, a DVD-Audio (FBB) stream whose second channel group runs at another rate, an object output asked of an FBB stream or of a TrueHD stream whose first major sync declares no 16-channel presentation, a TrueHD stream whose first Object Audio Metadata places its elements in other columns than its major sync (an object output, `docs/oamd.md`), or an option that does not apply (below) |
 | `decode --format damf\|adm` with a declared loss | -- | 4 (above) | -- |

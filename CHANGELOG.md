@@ -12,13 +12,12 @@ Semantic Versioning.
   that names them all needs an arm for it.
 - `oadec_engine::spool::Spool::push` returns `io::Result<u64>`, the place of the
   record, where it returned `io::Result<()>`.
-- `oadec_eac3::ProgramFrame` has the new fields `silence_left_out`,
-  `groups_left_out` and `departed_left_out`, and `ProgramStats` has
-  `silence_left_out`: code that builds one by its fields, or takes it apart
+- `oadec_eac3::ProgramStats` has the new fields `silence_left_out` and
+  `first_error_beside_layout`, and `oadec_engine::eac3_objects::TapOptions` has
+  `leading_channels`: code that builds one by its fields, or takes it apart
   without `..`, needs them.
-- `oadec_eac3::ProgramStats` has the new field `first_error_beside_layout`, and
-  `oadec_engine::eac3_objects::TapOptions` has `leading_channels`: a literal
-  that names every field needs them.
+- `oadec_engine::oamd::OamdSummary` has a private field: it can no longer be
+  built by its fields, or taken apart without `..`, outside the crate.
 
 ### Added
 
@@ -47,6 +46,11 @@ Semantic Versioning.
   schema. A set with a number no programme has, or with two values of an
   element at one sample, is refused; a set without audio that goes on past the
   end of the other side differs in length. See `docs/compare-metadata.md`.
+- `oadec_spatial::inspect::read_updates` and `updates` read the events of a DAMF
+  set as typed updates (`Elements`, `Set`, `Update`, and the bounds `MAX_RATE`,
+  `MAX_SAMPLE`, `MAX_GAIN_DB` and `MAX_PLACE`).
+- `oadec_render::Renderer::use_player_steps` and `set_player_warp`: the steps of
+  the `player` render below, for a program that renders by itself.
 - **An MP4 file as input.** `decode`, `info`, `verify`, `emdf`, `oamd`,
   `compare` and the other commands that take a TrueHD, AC-3 or E-AC-3 track of a
   Matroska file take one of an MP4 file too, plain or fragmented, from a file or
@@ -54,7 +58,8 @@ Semantic Versioning.
   content. The edit list is reported and not applied to the sound, an encrypted
   track is refused, and what is wrong with the file is in every report once.
   `docs/mp4.md` says what is read and what is not. The reader is a crate of its
-  own, `oadec-mp4`.
+  own, `oadec-mp4`. In a JSON report the `default` and `uid` of such a track are
+  null, and its `container` has the `format` `MP4` and fields of its own.
 - The adaptive hybrid transform of E-AC-3 is held to a second reading of the
   standard, written without sight of the decoder: the pointers, gains, codes and
   coefficients of 25 305 real frames agree, but for the choices `docs/eac3.md`
@@ -81,7 +86,9 @@ Semantic Versioning.
   `Spool::push` gave.
 - `oadec_eac3::SilenceAllowance` and `ProgramDecoder::with_silence_allowance`: a
   limit on the silence for damaged frames. A `ProgramDecoder` has none unless it
-  is given one. `oadec_engine` has `StreamEnd::silence_left_out_samples`.
+  is given one. What was left out before a group is in `silence_left_out`,
+  `groups_left_out` and `departed_left_out` of its `ProgramFrame`, and
+  `oadec_engine` has `StreamEnd::silence_left_out_samples`.
 
 ### Changed
 
@@ -115,9 +122,9 @@ Semantic Versioning.
   same. A temporary file that cannot be made, written or read ends the run with
   exit code 2 and leaves no output.
 - `oadec_engine::api::Pcm::findings` and `Objects::findings` have what is wrong
-  with the Matroska file the stream was read from, as the exit code of `decode`
-  has. A program that adds it by itself with `MkvTrack::note` counts it twice:
-  leave that call out for these two.
+  with the Matroska or MP4 file the stream was read from, as the exit code of
+  `decode` has. A program that adds it by itself with `ContainerTrack::note`
+  counts it twice: leave that call out for these two.
 - `oadec_engine::source::MkvTrack` is another name of `ContainerTrack`.
 
 ### Fixed

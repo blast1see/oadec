@@ -53,12 +53,12 @@ Extract the archive and open a terminal in its folder. In the examples, write
 `.\oadec.exe` in PowerShell or `./oadec` on Linux and macOS, unless the program
 is on your PATH.
 
-**1. Find the audio track.** `oadec` reads the track out of an MKV file itself:
-`oadec info film.mkv --tracks` lists what there is, and every command below
-takes `film.mkv` in place of `film.thd`, with `--track N` where the file has
-more than one track to choose from. To keep the track as a file of its own,
-list the tracks with MKVToolNix, then extract the audio track by its ID
-(here 1):
+**1. Find the audio track.** `oadec` reads the track out of an MKV or MP4 file
+itself: `oadec info film.mkv --tracks` lists what there is, and every command
+below takes `film.mkv` in place of `film.thd`, with `--track N` where the file
+has more than one track to choose from. To keep the track as a file of its own,
+list the tracks with MKVToolNix, then extract the audio track by its ID (here
+1):
 
 ```text
 mkvmerge -i film.mkv

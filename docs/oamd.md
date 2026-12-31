@@ -487,7 +487,7 @@ can, and never part of the decision whether an update is an event.
 | Position, extended precision | `object_render_info` 6+6+1+4 bits or a 3-bit differential; `ext_prec_pos` steps in element 5 | yes, `oamd.rs:619-640`, steps `oamd.rs:984-992`; the bit order of `ext_prec_pos_presence` measured (above) | `ObjectState.pos`, `program.rs:299` | `pos`, exact (`damf.rs:503`) | cartesian X/Y, Z omitted at 0 (`adm.rs:851-860`) | what sounds alone comes back at its place, 296 of 296 (`dolby-tools.md`, *A matrix of round trips*) | nothing is lost | nothing to report |
 | Distance | `b_object_distance_specified`, at infinity or `distance_factor` (table 15) | yes, `oamd.rs:641-648` | kept beside (`Extras.distance`, `program.rs:415`), not in the state | no key known | `absoluteDistance` shall not be used | not measured of a bitstream; the ADM field changed nothing in round 10 (`dolby-tools.md`); no stream of the library or of the 269 encodes carries one | profile limit; BS.2076 has `absoluteDistance`, outside the profile, and no public source turns a `distance_factor` into metres | `distance-dropped` (unrepresentable), `program.rs:817`, per event and per change |
 | Divergence | element 5 `object_divergence`, tables 41/42 | yes, `oamd.rs:938-973`; mode 3 (reserved, table 40) reads as 0 and is kept in `reserved_divergence` (above) | kept beside (`Extras.divergence`) | no key known | `objectDivergence` shall not be used | not measured of a bitstream; the ADM field changed nothing in round 10 (`dolby-tools.md`) | profile limit; BS.2076 has `objectDivergence` | `divergence-dropped` (unrepresentable), `program.rs:826` |
-| Trim configurations | trim element, `global_trim_mode == 2`, nine configurations | yes, `oamd.rs:845-877` | kept beside (`Timeline.trim`, `program.rs:479`) | trim keys accepted, encoder output unchanged in every layout tried (`02-damf-key-probe.json`) | no field | `atmos_info` reports auto trims whatever the set says in the layouts tried then; of the nested `trimMode` form it reports the set (round 10) | a format limit as far as measured; round 7 (M8.3) found the nested `trimMode` form read, and `--trim-mode stream` writes the trims, balances and disabled configurations in it, of E-AC-3 and, since round 10, of TrueHD (below); since round 10 the default, `--trim-mode none` writes none | `trim-config-dropped` (unrepresentable), once per change, `program.rs:716-732`; with `--trim-mode stream` (the default since round 10), only what the output does not carry, of mode 1 or 2 (below) |
+| Trim configurations | trim element, `global_trim_mode == 2`, nine configurations | yes, `oamd.rs:845-877` | kept beside (`Timeline.trim`, `program.rs:479`) | trim keys accepted, encoder output unchanged in every layout tried (`02-damf-key-probe.json`) | no field | `atmos_info` reports auto trims whatever the set says in the layouts tried then; of the nested `trimMode` form it reports the set (round 10) | a format limit as far as measured; round 7 (M8.3) found the nested `trimMode` form read, and `--trim-mode stream` writes the trims, balances and disabled configurations in it, of E-AC-3 and, since round 10, of TrueHD (below); since round 10 the default, `--trim-mode none` writes none | `trim-config-dropped` (unrepresentable), once per change, `program.rs:846-862`; with `--trim-mode stream` (the default since round 10), only what the output does not carry, of mode 1 or 2 (below) |
 | Trim bypass | `b_disable_trim_per_obj`, or `global_trim_mode == 1` | yes, `oamd.rs:879-887` | `trim_bypass`, `program.rs:697-703` | `trimBypass`, exact (`damf.rs:486-493`, `damf.rs:518-525`), but on the one authored scene asked the encoders did not read it: `trimBypass: true` on every object leaves the E-AC-3 JOC stream byte-identical to the control and the TrueHD stream without a per-object disable (round 5, `p3.json`) | no field in the profile's `axml`; Dolby's ADM reader takes it from `dbmd`, whose bytes oadec copies from a fixed conversion and does not set (field names in Dolby's own tool messages; the byte layout not measured) | read by neither encoder on that scene (DAMF column); other scenes and rates not tried | profile limit in ADM; in DAMF a limit of what the encoders read | `trim-bypass-dropped` (profile reduction): objects `adm.rs:973`, the first state of a bed channel `adm.rs:535` |
 | Gain | `object_gain`: 0 dB, mute, 6-bit dB, or the previous object's | yes, `oamd.rs:521-531` | `gain`, exact | `gain` in dB | as Dolby's converters write it, ten decimals of the float32 factor (`adm.rs:844`) | the encoders drop it; the Conversion Tool carries -6 dB as `0.5011872053` (`adm-remediation-dolby.json`) | nothing lost by oadec | nothing to report |
 | Gain ramp | `ramp_duration` (table 25) or 11 bits | yes | `ramp`, exact | `rampLength`, exact | 250 samples after the first block (profile table 11), or the source with `--adm-interpolation real` (outside the profile) | Dolby's converters write 0 then 250 (`adm-dolby-reference.json`, S1) | profile limit | `ramp-replaced` (profile reduction) with the source lengths, `adm.rs:833` |
@@ -597,14 +597,14 @@ configurations in the loss ledger.
 A configuration left with nothing to write is written as the default, that
 is not at all, and a set with none writes no block. The writer and the
 timeline name the same set (`program::written_trim`, at most the nine of
-`TRIM_CONFIGS`, `program.rs:617-652`).
+`TRIM_CONFIGS`, `program.rs:699-734`).
 
 **First payload.** The header is written when the sink opens, so the set is
 the one the first payload declares. A stream whose configurations change
 part way keeps the first set in the header; the payloads after it are
 counted against it.
 
-**What is counted with `--trim-mode stream`** (`program.rs:847-857`). The
+**What is counted with `--trim-mode stream`** (`program.rs:846-856`). The
 timeline compares what each payload declares (`program::declared_trim`: mode
 2's configurations, mode 1's nine disabled, nothing for modes 0 and 3) with
 what the header carries (`carries_declared`), each time the declaration changes
@@ -619,7 +619,7 @@ one; `A`, `B`, mode 0, `B` count three. A mode-0 payload under a header that
 writes no block has lost nothing. This rule is that of `--trim-mode stream`,
 the default of DAMF since round 10. With `--trim-mode none`, and in ADM, the
 count is the one before round 8, once per change of a mode-2 set
-(`program.rs:858-863`).
+(`program.rs:857-862`).
 
 The E-AC-3 object output opens its sink with the first payload it decodes and
 writes its set. The TrueHD object output, since round 10, writes the set of

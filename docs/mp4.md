@@ -28,8 +28,8 @@ A track of an MP4 file is read by the commands that read
 [one of a Matroska file](matroska.md#which-command), from a file and from a
 pipe, and refused by those that refuse it. An MP4 file is told by its first
 eight bytes and never by its name. A file whose first box is an `mdat` of
-183 MiB can begin with the very bytes of a raw E-AC-3 stream with a `bsid` of 12
-to 14, which no stream was seen to have, and such an input is taken for the
+183 MiB can begin with the very bytes of a raw E-AC-3 stream with a `bsid` of 12,
+which no stream was seen to have, and such an input is taken for the
 file. What that page says of the commands holds here too; what is different is
 below.
 
