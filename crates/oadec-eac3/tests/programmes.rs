@@ -1711,6 +1711,114 @@ fn r21_p1_a_small_core_pays_for_one_end_of_a_sound() {
     assert_eq!(last[0].groups_left_out, 1);
 }
 
+/// The groups of a decode, without their samples.
+fn places(r: &Run) -> Vec<(u64, u64, u64, u64, usize)> {
+    let place = |g: &ProgramFrame| {
+        let silence = (g.leading_silence, g.silence_left_out);
+        (g.index, g.offset, silence.0, silence.1, g.parts.len())
+    };
+    r.groups.iter().map(place).collect()
+}
+
+/// A decoder that makes no samples makes them from the first damage on that
+/// takes from the allowance, and leaves out what one that makes all of them
+/// does: the end of a sound is one in both, or in neither.
+#[test]
+fn r21_p1_a_decoder_without_samples_leaves_the_same_out() {
+    let without = Options {
+        samples: false,
+        ..Options::default()
+    };
+    let limit = Some(oadec_eac3::SilenceAllowance::new(false));
+    let has_samples = |g: &ProgramFrame| -> Vec<bool> {
+        let channels = g.parts.iter().flat_map(|part| &part.decoded.pcm);
+        channels.map(|channel| !channel.is_empty()).collect()
+    };
+    for name in ["eac3-71-tones.ec3", "eac3-71-coupled.ec3"] {
+        let sound = fixture_groups(name);
+        let core = &sound[0][0];
+        let short = eight_bytes_of(core);
+        let mut holds = short.clone();
+        repair::fix_crcs(&mut holds).expect("a whole syncframe");
+        let many = |frame: &[u8]| vec![vec![frame.to_vec()]; 200];
+        let end = |damaged: &[u8]| {
+            // the end of a sound where the allowance is used up
+            let groups = [&sound[4..6], &[vec![damaged.to_vec()]], &sound[6..8]];
+            groups.concat()
+        };
+        // damaged frames of no known programme, and a sound before them
+        let mut unknown = short.clone();
+        unknown[2] |= 1 << 3;
+        let unknown = [&sound[..2], &[vec![unknown]], &many(&short)[..]].concat();
+        for (what, before, all) in [
+            (
+                "withheld",
+                2,
+                [&sound[..2], &many(&short), &end(&short)].concat(),
+            ),
+            (
+                "failed",
+                2,
+                [&sound[..2], &many(&holds), &end(&holds)].concat(),
+            ),
+            ("first", 0, [many(&short), end(&short)].concat()),
+            (
+                "unknown",
+                2,
+                [&unknown[..], &[vec![holds.clone()]], &end(&short)].concat(),
+            ),
+        ] {
+            for layout in [LayoutPolicy::Fixed, LayoutPolicy::Follow] {
+                let what = format!("{name}, {what}, {layout:?}");
+                let config = ProgramConfig {
+                    layout,
+                    ..ProgramConfig::default()
+                };
+                let decode = |opts| {
+                    let dec = ProgramDecoder::with_config(opts, config);
+                    drive(dec.with_silence_allowance(limit), &flatten(&all))
+                };
+                let (want, got) = (decode(Options::default()), decode(without));
+                assert!(want.stats.silence_left_out > 0, "{what}");
+                assert_eq!(places(&got), places(&want), "{what}");
+                assert_eq!(got.stats.silence_left_out, want.stats.silence_left_out);
+                for (n, g) in got.groups.iter().enumerate() {
+                    let has = has_samples(g);
+                    assert!(has.iter().all(|&has| has == (n >= before)), "{what}, {n}");
+                }
+            }
+        }
+    }
+
+    // where nothing is taken from the 4.002 seconds, or nothing is limited,
+    // there are none; a decoder that goes on with less has them at once
+    let mut sound = scene();
+    sound.truncate(8);
+    let mut damaged = sound.clone();
+    damaged[3] = vec![failing_its_crc(&sound[3][0])];
+    let short = eight_bytes_of(&sound[0][0]);
+    let mut silent = sound.clone();
+    silent.insert(4, vec![short.clone()]);
+    let mut used = ProgramDecoder::new(without).with_silence_allowance(limit);
+    for frame in [&sound[0][0], &short] {
+        used.push(frame, &header(frame)).expect("a push");
+    }
+    used.finish().expect("an end");
+    while used.pop().is_some() {}
+    for (what, groups, allowance, want) in [
+        ("sound", &sound, limit, false),
+        ("paid for", &damaged, limit, false),
+        ("no limit", &silent, None, false),
+        ("used", &sound, used.silence_allowance(), true),
+    ] {
+        let dec = ProgramDecoder::new(without).with_silence_allowance(allowance);
+        let r = drive(dec, &flatten(groups));
+        assert_eq!(r.groups.len(), groups.len(), "{what}");
+        let has = |g| has_samples(g).iter().all(|&has| has == want);
+        assert!(r.groups.iter().all(has), "{what}");
+    }
+}
+
 /// What the limit costs where a stream of two programmes begins damaged. A
 /// frame behind the first four seconds that either could count gives nothing
 /// for its bytes, here 1792 each, though only one does count it.

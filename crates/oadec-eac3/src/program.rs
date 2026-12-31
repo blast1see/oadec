@@ -864,6 +864,11 @@ impl SilenceAllowance {
         }
     }
 
+    /// Whether silence has taken from the 4.002 seconds.
+    fn is_touched(&self) -> bool {
+        self.reserve < Self::new(self.core_only).reserve
+    }
+
     fn sample(rate: u32) -> u64 {
         Self::SECOND.div_ceil(u64::from(rate.max(1)))
     }
@@ -1398,14 +1403,18 @@ impl ProgramDecoder {
     /// have the end of the audio before it in it. Where a sample of the group
     /// is not zero it is delivered even with the allowance used up, as long
     /// as the sound independent frames before it had
-    /// [`SilenceAllowance::SAMPLES_PER_BYTE`] for it. A decoder that makes no
-    /// samples ([`Options::samples`]) knows of no such audio.
+    /// [`SilenceAllowance::SAMPLES_PER_BYTE`] for it and there is no silence,
+    /// delivered or left out, between the two. That is asked of the
+    /// samples, so a decoder that makes none ([`Options::samples`]) makes
+    /// them from the first damage on that takes from the 4.002 seconds.
     /// The groups after one left out are what they are without the limit, and
     /// [`ProgramFrame::silence_left_out`] and
     /// [`ProgramStats::silence_left_out`] say how much is missing.
     #[must_use]
     pub fn with_silence_allowance(mut self, allowance: Option<SilenceAllowance>) -> Self {
         self.silence = allowance;
+        // the groups before another rate may have used it up
+        self.opts.samples |= allowance.is_some_and(|allowance| allowance.is_touched());
         self
     }
 
@@ -1879,12 +1888,17 @@ impl ProgramDecoder {
             self.stats.other_program_frames += 1;
             return Ok(());
         }
-        if self.conceals_crc(input) {
+        let withheld = self.conceals_crc(input);
+        if withheld {
             self.note_withheld(input);
         }
         let slot = self.slot_for(key);
         if !dependent {
             self.close_open_group()?;
+            self.listen(self.prefix_silence, self.prefix_bytes)?;
+            if withheld {
+                self.listen(header.samples() as u64, input.frame_len())?;
+            }
             self.open = Some(GroupSlot {
                 index: self.next_group,
                 offset: input.offset,
@@ -1935,6 +1949,27 @@ impl ProgramDecoder {
             scope
         };
         self.feed(slot, group, input, scope)
+    }
+
+    /// Makes samples from here on, if silence of `samples` takes more from the
+    /// allowance than `bytes` give: once it is used up, the samples say which
+    /// group has the end of a sound in it.
+    ///
+    /// The frames before have none, and need none. The allowance is whole here,
+    /// so it has room for the groups a frame before can end in: a substream
+    /// that stops is reset after [`MAX_PENDING_GROUPS`] of them. Only silence
+    /// before a group can use it up at once, and no sound ends behind that.
+    ///
+    /// # Errors
+    ///
+    /// From the frames the decoders hold.
+    fn listen(&mut self, samples: u64, bytes: u64) -> Result<()> {
+        let pays = bytes * SilenceAllowance::SAMPLES_PER_BYTE >= samples;
+        if self.opts.samples || self.silence.is_none() || pays {
+            return Ok(());
+        }
+        self.opts.samples = true;
+        self.subs.iter_mut().try_for_each(|sub| sub.dec.listen())
     }
 
     /// Decodes a frame of the programme's substream in `slot`, of `group`,
@@ -2000,6 +2035,8 @@ impl ProgramDecoder {
                     // it: a group without one has no audio, and a group left
                     // out makes everything after it early. A frame of silence
                     // stands in for the frame, in its group and in its turn.
+                    self.listen(header.samples() as u64, input.frame_len())?;
+                    let sub = &mut self.subs[slot];
                     let out = sub.dec.conceal_input(input)?;
                     if counting && (held || !sub.dec.holds_a_frame()) {
                         tally(&mut self.decorrelated, sub.dec.decorrelation_status());
@@ -2280,6 +2317,8 @@ impl ProgramDecoder {
         let core = &parts[0].decoded;
         let first = !std::mem::replace(&mut allowance.begun, true);
         let rate = *self.rate.get_or_insert(core.header.sample_rate);
+        // silence between a sound and the group: before it, or left out there
+        let apart = g.leading_silence > 0 || self.left_out.samples > 0;
         allowance.earn(g.leading_bytes);
         let leading = allowance.spend(g.leading_silence, rate);
         self.left_out.samples += g.leading_silence - leading;
@@ -2315,12 +2354,13 @@ impl ProgramDecoder {
             allowance.spend(samples, rate);
             return true;
         }
-        // what a concealed frame has of the sound before it
+        // what a concealed frame has of the sound right before it; behind
+        // silence that is no end of the sound, but a piece of it on its own
         let has_sound = |&(part, coded): &(usize, usize)| {
             let pcm = &parts[part].decoded.pcm[coded];
             pcm.iter().any(|&sample| sample != 0.0)
         };
-        if self.sound_run >= samples && delivered.iter().any(has_sound) {
+        if !apart && self.sound_run >= samples && delivered.iter().any(has_sound) {
             self.sound_run -= samples;
             return true;
         }
@@ -3553,12 +3593,45 @@ mod tests {
             let mut dec = r21_p1_limited(0, false, LayoutPolicy::Fixed);
             assert!(r21_p1_group(&mut dec, bytes, &[true, true, true]).is_some());
             assert!(r21_p1_group(&mut dec, 0, &[false, false, true]).is_some());
-            assert!(r21_p1_group(&mut dec, 0, &[false]).is_none());
             let third = r21_p1_group(&mut dec, 0, &[false, false, false]).is_some();
             assert!(third, "{bytes} bytes");
             assert!(r21_p1_group(&mut dec, 0, &[false, true]).is_some());
             let fourth = r21_p1_group(&mut dec, 0, &[false, false]).is_some();
             assert_eq!(fourth, last, "{bytes} bytes");
+        }
+    }
+
+    /// Silence between a sound and the damaged frame after it: that one keeps
+    /// no group, whether the silence is delivered, cut or left out.
+    #[test]
+    fn r21_p1_a_sound_does_not_end_behind_silence() {
+        for (reserve, leading, kept) in [
+            (0, 0, true),
+            // delivered whole, and cut to nothing
+            (1536, 1536, false),
+            (0, 1536, false),
+        ] {
+            let mut dec = r21_p1_limited(reserve, false, LayoutPolicy::Fixed);
+            assert!(r21_p1_group(&mut dec, 2000, &[true]).is_some());
+            let end = silence(StreamType::Independent);
+            let end = Decoded {
+                concealed: true,
+                ..end
+            };
+            let end = r21_p1_group_of(&mut dec, 0, leading, vec![end]);
+            assert_eq!(end.is_some(), kept, "{leading} samples, {reserve}");
+        }
+        // the end of the dependent substream's sound, with and without a
+        // group left out before it
+        for (left_out, kept) in [(false, true), (true, false)] {
+            let mut dec = r21_p1_limited(0, false, LayoutPolicy::Fixed);
+            assert!(r21_p1_group(&mut dec, 2000, &[true, true]).is_some());
+            assert!(r21_p1_group(&mut dec, 0, &[false, true]).is_some());
+            if left_out {
+                assert!(r21_p1_group(&mut dec, 0, &[false]).is_none());
+            }
+            let end = r21_p1_group(&mut dec, 0, &[false, false]);
+            assert_eq!(end.is_some(), kept, "left out: {left_out}");
         }
     }
 

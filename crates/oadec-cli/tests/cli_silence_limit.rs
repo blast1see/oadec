@@ -445,8 +445,9 @@ fn r21_p1_the_objects_leave_the_same_out_and_see_no_gap() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A decode of the metadata alone makes no samples, and has the time line of
-/// the one that does: a group that stays for the end of a sound stays there.
+/// A decode of the metadata alone makes no samples before the first damage,
+/// and has the time line of the one that makes them all: a group that stays
+/// for the end of a sound stays there, and behind silence none does.
 #[test]
 fn r21_p1_the_metadata_alone_leaves_out_what_the_samples_do() {
     let dir = temp("metadata-alone");
@@ -462,14 +463,28 @@ fn r21_p1_the_metadata_alone_leaves_out_what_the_samples_do() {
     // more than is held of a pipe, which can be read once behind that
     bytes.extend(sound.concat());
     assert!(bytes.len() > 64 << 10);
+    // damaged frames of no known programme: silence before the next group,
+    // which has the end of the first sound in it
+    let mut unknown = short.clone();
+    unknown[2] |= 1 << 3;
+    let mut holds = short.clone();
+    oadec_eac3::repair::fix_crcs(&mut holds).unwrap();
+    let apart = [
+        &sound[0][..],
+        &unknown,
+        &short.repeat(200),
+        &holds,
+        &sound[1..5].concat(),
+    ];
     let named = dir.join("in.ec3");
-    std::fs::write(&named, &bytes).unwrap();
-    for input in [named.to_str().unwrap(), "-"] {
+    let streams = [bytes, apart.concat()];
+    for (bytes, input) in (streams.iter()).flat_map(|b| [(b, named.to_str().unwrap()), (b, "-")]) {
+        std::fs::write(&named, bytes).unwrap();
         let mut metadata = Vec::new();
         for extra in [&[][..], &["--metadata-only"]] {
             let args = ["decode", input, "--json", "--format", "damf"];
             let args = [&args[..], &["-o", base.to_str().unwrap()], extra].concat();
-            let out = run(&args, (input == "-").then_some(&bytes), 7);
+            let out = run(&args, (input == "-").then_some(bytes), 7);
             let report = decoded(&out);
             metadata.push((
                 report["silence_left_out_samples"].clone(),

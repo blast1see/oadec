@@ -1135,6 +1135,9 @@ bit rate a programme has. A frame group past it is left out:
   group of six blocks. Where a dependent substream has sound too and ends after
   the core, the run pays twice, and a core of 96 bytes behind a used up limit
   loses the end of the second.
+- Behind silence, before the group or left out there, such a sample keeps no
+  group: with silence put between the two it is not the end of the sound any
+  more, but a piece of it on its own, 32 ms at most at 48 kHz.
 - The groups after it are what they were without the limit, to the bit. The
   silence before the first layout is cut to the sample.
 - Where a stream of several programmes begins damaged, a syncframe past the

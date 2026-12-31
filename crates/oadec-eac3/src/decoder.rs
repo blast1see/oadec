@@ -631,6 +631,17 @@ impl Decoder {
         Ok(self.release(true))
     }
 
+    /// Makes the samples of every frame from here on ([`Options::samples`]).
+    /// The frames still held come out without, in the calls they would.
+    pub(crate) fn listen(&mut self) -> Result<()> {
+        if let Some((held, concealed, then)) = self.hold.take() {
+            self.render(held, None, concealed, then)?;
+        }
+        self.post.settle();
+        self.opts.samples = true;
+        Ok(())
+    }
+
     /// The next frame whose samples are final.
     fn release(&mut self, drain: bool) -> Option<Decoded> {
         let (mut meta, pcm) = self.post.pop(drain)?;
