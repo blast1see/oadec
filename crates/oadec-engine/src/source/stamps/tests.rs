@@ -482,8 +482,11 @@ fn what_is_no_syncframe_is_not_held_for_ever() {
 /// also where each sync word lies in two blocks.
 #[test]
 fn a_syncframe_behind_other_bytes_is_told_of_at_once() {
-    let frames = syncframes("authored-scene.ec3")[..4].concat();
+    // the first frame has the two bytes of a sync word inside it as well
+    let frames = syncframes("authored-scene.ec3")[1..5].concat();
     let long = frames.len() / 4;
+    let words = frames.windows(2).filter(|pair| *pair == [0x0b, 0x77]);
+    assert_eq!(words.count(), 4);
     for early in [0, 1] {
         let stream = [&[0; 640], &frames[..]].concat();
         let mut stamps = Stamps::of_ac3();
