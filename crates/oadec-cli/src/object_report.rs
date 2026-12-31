@@ -172,12 +172,18 @@ impl Asked<'_> {
                         .flatten()
                         .filter_map(|part| part.as_str().map(PathBuf::from))
                         .collect();
-                    made.extend(loss_report.map(Path::to_path_buf));
+                    // of a split output, every set has a loss report
+                    let sets = report["object_output"]["sets"].as_array();
+                    let sets = sets.map_or(1, Vec::len);
+                    made.extend(loss_report.into_iter().flat_map(|first| {
+                        (1..=sets).map(move |k| crate::samples::part_name(first, k))
+                    }));
                     let complete = report["delivery"]["status"] == "complete";
-                    let named_now = guard_of_the_name(source, path, complete)?;
+                    // the report is written over neither of the two, nor kept
+                    // beside its name under the name of one
+                    let input = input.and(guard_of_the_name(source, path, complete)?);
                     input
                         .check_sidecar(path)
-                        .and_then(|()| named_now.check_sidecar(path))
                         .map_err(anyhow::Error::from)
                         .and_then(|()| crate::events::distinct(path, &made))
                         .with_context(|| format!("writing {}", path.display()))?;
@@ -192,14 +198,20 @@ impl Asked<'_> {
     }
 }
 
+/// Whether a name that cannot be looked at for `why` has no file: it is gone,
+/// or its folder is, or the folder is a file by now, which Unix tells apart.
+fn is_gone(why: io::ErrorKind) -> bool {
+    matches!(why, io::ErrorKind::NotFound | io::ErrorKind::NotADirectory)
+}
+
 /// The guard of the file that has the name of `source` now: it can be another
-/// than the one that was read. A name that is gone has nothing to guard; one
-/// that cannot be looked at fails the report `path` of an output that is
-/// `complete` or not.
+/// than the one that was read. A name that is gone, with its folder or not,
+/// has nothing to guard; one that cannot be looked at fails the report `path`
+/// of an output that is `complete` or not.
 fn guard_of_the_name(source: &Source, path: &Path, complete: bool) -> Result<OutputGuard> {
     let error = match source.output_guard() {
         Ok(guard) => return Ok(guard),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(OutputGuard::default()),
+        Err(e) if is_gone(e.kind()) => return Ok(OutputGuard::default()),
         Err(e) => e,
     };
     let error = anyhow::Error::new(error)
@@ -219,7 +231,7 @@ fn reading(source: &Source, error: anyhow::Error) -> anyhow::Error {
     let names = [format!("opening {name}"), format!("reading {name}")];
     let named = error.chain().any(|cause| {
         let cause = cause.to_string();
-        names.iter().any(|name| cause.starts_with(name))
+        names.contains(&cause)
     });
     if named {
         return error;
@@ -260,8 +272,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use oadec_engine::eac3_objects::{self, JocCompat};
-    use oadec_engine::integrity::{OutputFile, WrittenOutput};
-    use oadec_engine::output::OutputGuard;
+    use oadec_engine::integrity::{OutputFile, Reason, WrittenOutput};
+    use oadec_engine::output::{Cut, OutputGuard};
 
     use crate::mkv;
 
@@ -357,6 +369,7 @@ mod tests {
         source: Source,
         input: OutputGuard,
         data: Value,
+        losses: Option<PathBuf>,
         findings: Findings,
     }
 
@@ -376,12 +389,18 @@ mod tests {
                 source,
                 input,
                 data,
+                losses: None,
                 findings,
             }
         }
 
         /// One of the file `audio`, which nothing decoded.
         fn made(source: Source, audio: &Path) -> Self {
+            Self::made_of(source, audio, None)
+        }
+
+        /// [`Delivered::made`] of an output that is `cut`.
+        fn made_of(source: Source, audio: &Path, cut: Option<Reason>) -> Self {
             let file = OutputFile {
                 asked: audio.to_path_buf(),
                 path: audio.to_path_buf(),
@@ -393,13 +412,14 @@ mod tests {
                     files: vec![file],
                     samples: 48_000,
                     rate: 48_000,
-                    cut: None,
+                    cut,
                 },
             );
             Self {
                 input: source.output_guard().unwrap(),
                 source,
                 data: json!({"parts": [audio]}),
+                losses: None,
                 findings: Findings::default(),
             }
         }
@@ -409,11 +429,23 @@ mod tests {
                 &self.source,
                 self.input.clone(),
                 Some(self.data.clone()),
-                None,
+                self.losses.as_deref(),
                 self.findings.clone(),
                 &mut Vec::new(),
             )
         }
+    }
+
+    /// The findings of an output that lacks what its form cannot carry.
+    fn lossy() -> Findings {
+        let mut lost = oadec_spatial::LossLedger::default();
+        let kind = oadec_spatial::LossKind::ALL
+            .into_iter()
+            .find(|kind| kind.class() == oadec_spatial::LossClass::DeclaredLoss);
+        lost.note(kind.unwrap(), 0, 0);
+        let mut lossy = Findings::default();
+        lossy.note_losses(&lost);
+        lossy
     }
 
     fn asked(path: &Path) -> Asked<'_> {
@@ -482,13 +514,7 @@ mod tests {
     /// and an earlier report makes room for the new one.
     #[test]
     fn r21_p11_a_source_that_is_gone_leaves_the_verdict() {
-        let mut lost = oadec_spatial::LossLedger::default();
-        let kind = oadec_spatial::LossKind::ALL
-            .into_iter()
-            .find(|kind| kind.class() == oadec_spatial::LossClass::DeclaredLoss);
-        lost.note(kind.unwrap(), 0, 0);
-        let mut lossy = Findings::default();
-        lossy.note_losses(&lost);
+        let lossy = lossy();
         let mut faulty = Findings::default();
         faulty.note(1, "frames concealed");
         for (findings, code) in [(Findings::default(), 0), (lossy, 4), (faulty, 7)] {
@@ -531,19 +557,20 @@ mod tests {
     }
 
     /// Windows gives a file the creation time of the one that had its name a
-    /// moment before, by which the two are told apart: `path` gets its own.
+    /// moment before, and one time to files made in one moment, by which they
+    /// are told apart: `path` gets one of its own, of `hours` ago.
     #[cfg(windows)]
-    fn another(path: &Path) {
+    fn another(path: &Path, hours: u64) {
         use std::os::windows::fs::FileTimesExt as _;
-        let hour = std::time::Duration::from_secs(3600);
-        let created = std::time::SystemTime::now() - hour;
+        let ago = std::time::Duration::from_secs(3600 * hours);
+        let created = std::time::SystemTime::now() - ago;
         let times = std::fs::FileTimes::new().set_created(created);
         let file = std::fs::File::options().write(true).open(path).unwrap();
         file.set_times(times).unwrap();
     }
 
     #[cfg(not(windows))]
-    fn another(_: &Path) {}
+    fn another(_: &Path, _: u64) {}
 
     /// The report is written over none of these, under whatever name: the
     /// stream that was read, a file that has its name since, the sound.
@@ -565,7 +592,7 @@ mod tests {
             let done = Delivered::made(Source::file(&input), &audio);
             std::fs::rename(&input, dir.at("moved")).unwrap();
             if replaced {
-                another(&dir.file("in.ec3", b"another stream"));
+                another(&dir.file("in.ec3", b"another stream"), 1);
             }
             std::fs::hard_link(dir.at(alias), &report).unwrap();
             let before = dir.files();
@@ -596,6 +623,99 @@ mod tests {
         }
     }
 
+    /// A report whose name another program holds is kept beside it, under no
+    /// name of a source: neither of the stream that was read, wherever it is
+    /// by then, nor of a file that has its name since. The names of partial
+    /// output are the only ones an input may have.
+    #[test]
+    #[cfg(windows)]
+    fn r21_p11_a_report_beside_its_name_keeps_the_sources() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const BESIDE: [&str; 2] = ["report.partial.json", "report.partial-2.json"];
+        for (was, moved) in [(0, 1), (1, 0)] {
+            let dir = Dir::new();
+            let input = dir.file(BESIDE[was], b"the stream");
+            let audio = dir.file("audio.wav", b"delivered audio");
+            let report = dir.file(REPORT, b"an earlier report");
+            let done = Delivered::made(Source::file(&input), &audio);
+            std::fs::rename(&input, dir.at(BESIDE[moved])).unwrap();
+            another(&dir.file(BESIDE[was], b"another stream"), 1);
+            another(&report, 2);
+            let mut before = dir.files();
+            let mut options = std::fs::File::options();
+            let held = options.read(true).share_mode(0x1 | 0x2).open(&report);
+            let said = said(done.finish(asked(&report)));
+            drop(held.unwrap());
+            assert!(said.contains("report.partial-3.json"), "{said}");
+            let third = dir.at("report.partial-3.json");
+            let written: Value = serde_json::from_slice(&std::fs::read(&third).unwrap()).unwrap();
+            assert_eq!(written["exit_code"], 0);
+            std::fs::remove_file(third).unwrap();
+            before.sort();
+            assert_eq!(dir.files(), before, "{}", BESIDE[was]);
+        }
+    }
+
+    /// A folder that is a file by then has no source in it any more.
+    #[test]
+    fn r21_p11_a_source_whose_folder_is_a_file_is_gone() {
+        let dir = Dir::new();
+        let folder = dir.at("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let input = dir.file("folder/in.ec3", b"the stream");
+        let audio = dir.file("audio.wav", b"delivered audio");
+        let report = dir.at(REPORT);
+        let done = Delivered::made(Source::file(&input), &audio);
+        std::fs::remove_file(&input).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+        std::fs::write(&folder, b"a file").unwrap();
+        assert_eq!(done.finish(asked(&report)).unwrap(), Verdict::Clean);
+        assert!(report.exists());
+        // as Unix says it, on every system
+        assert!(is_gone(io::ErrorKind::NotADirectory));
+        assert!(!is_gone(io::ErrorKind::PermissionDenied));
+    }
+
+    /// The loss report of every set of a split output is a file of the run.
+    #[test]
+    fn r21_p11_a_late_report_keeps_the_loss_report_of_every_set() {
+        let two = json!({"sets": [{}, {}]});
+        for (name, output) in [
+            ("loss.json", json!({})),
+            ("loss.json", two.clone()),
+            ("loss.002.json", two),
+        ] {
+            let dir = Dir::new();
+            let audio = dir.file("audio.wav", b"delivered audio");
+            let report = dir.at(REPORT);
+            let mut done = Delivered::made(Source::memory("test", &[][..]), &audio);
+            done.data["object_output"] = output;
+            done.losses = Some(dir.at("loss.json"));
+            dir.file("loss.json", b"losses of the first set");
+            dir.file("loss.002.json", b"losses of the second set");
+            std::fs::hard_link(dir.at(name), &report).unwrap();
+            let before = dir.files();
+            let said = said(done.finish(asked(&report)));
+            assert!(said.contains("shares a destination with"), "{name}: {said}");
+            assert_eq!(dir.files(), before, "{name}");
+        }
+    }
+
+    /// A report that has no folder to be written to is refused before the
+    /// stream is decoded.
+    #[test]
+    fn r21_p11_a_report_that_cannot_be_written_stops_the_run_before_the_sound() {
+        let dir = Dir::new();
+        let source = Source::memory("in.mlp", fixture("authored-scene.mlp"));
+        let report = dir.at("absent").join(REPORT);
+        for (base, opts) in &forms() {
+            let base = &dir.at(base);
+            let said = said(truehd(&source, base, opts, asked(&report), &mut Vec::new()));
+            assert!(said.starts_with(&format!("writing {}: ", report.display())));
+            assert!(dir.files().is_empty());
+        }
+    }
+
     /// Makes `path`, which has no file, a name that cannot be opened and is
     /// not a missing one, for as long as what comes back is held.
     #[cfg(windows)]
@@ -617,15 +737,22 @@ mod tests {
     #[test]
     #[cfg(any(unix, windows))]
     fn r21_p11_a_source_that_cannot_be_looked_at_is_no_missing_one() {
-        for complete in [true, false] {
+        let mut faulty = Findings::default();
+        faulty.note(1, "frames concealed");
+        let cut = Some(Reason::Cut(Cut::Input));
+        // by the record of the delivery, not by the verdict
+        for (findings, cut, complete) in [
+            (Findings::default(), None, true),
+            (lossy(), None, true),
+            (faulty, None, false),
+            (Findings::default(), cut, false),
+        ] {
             let dir = Dir::new();
             let input = dir.file("in.ec3", b"the stream");
             let audio = dir.file("audio.wav", b"delivered audio");
             let report = dir.file(REPORT, b"an earlier report");
-            let mut done = Delivered::made(Source::file(&input), &audio);
-            if !complete {
-                done.findings.note(1, "frames concealed");
-            }
+            let mut done = Delivered::made_of(Source::file(&input), &audio, cut);
+            done.findings = findings;
             std::fs::rename(&input, dir.at("moved")).unwrap();
             let _held = closed(&input);
             let error = done.finish(asked(&report)).unwrap_err();
@@ -677,10 +804,12 @@ mod tests {
                 format!("{named}: a bad sector")
             );
         }
-        assert_eq!(
-            said(system().context("opening other.thd")),
-            "reading in.thd: opening other.thd: a bad sector"
-        );
+        for other in ["opening other.thd", "opening in.thd.bak"] {
+            assert_eq!(
+                said(system().context(other)),
+                format!("reading in.thd: {other}: a bad sector")
+            );
+        }
     }
 
     /// Standard error of a run, on which something happens once the output
