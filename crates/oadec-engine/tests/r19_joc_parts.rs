@@ -14,7 +14,10 @@ use oadec_engine::api::{
     ObjectOptions, Objects, OnCrcError, PcmBytes, PcmOptions, Source, VerifyOptions, Warp,
     decode_objects, decode_objects_with, decode_pcm, is_ac3_family, verify, verify_from,
 };
-use oadec_engine::eac3_objects::{DECODER_DELAY, JocCompat, joc_pcm};
+use oadec_engine::eac3_objects::{
+    DECODER_DELAY, JocCompat, JocPcm, JocTap, TapOptions, TapSlot, joc_pcm, joc_pcm_tapped,
+    tap_to_dir,
+};
 use oadec_engine::integrity::Verdict;
 use oadec_engine::object_stream::{
     ObjectBlock, ObjectColumn, ObjectConfig, ObjectEnd, ObjectError, ObjectEvent, ObjectFinding,
@@ -3323,4 +3326,140 @@ fn r21_p10_the_first_problem_is_no_change_of_channels_that_are_heard() {
     let set = render("first-problem-both", &both);
     assert!(others_told(&set) > 0, "{}", set.said);
     set.says(&format!("{FIRST}group 18: the programme changed from"));
+}
+
+/// What a tap is told of every slot of the stream: its frame, whether that has
+/// a payload, how loud its downmix and its objects are, and the matrix of the
+/// first object that has one.
+#[derive(Default)]
+struct Slots(Vec<(u64, bool, f64, f64, Vec<f64>)>);
+
+impl JocTap for Slots {
+    fn slot(&mut self, slot: &TapSlot<'_>) {
+        if slot.flush {
+            return;
+        }
+        let loud = |of: &[[oadec_joc::Complex; 64]]| -> f64 {
+            of.iter().flatten().map(|c| c.re.abs() + c.im.abs()).sum()
+        };
+        let matrix = slot.matrix(0).unwrap().iter().flatten().copied();
+        self.0.push((
+            slot.frame,
+            slot.payload.is_some(),
+            loud(slot.downmix),
+            loud(slot.objects),
+            matrix.collect(),
+        ));
+    }
+}
+
+fn tapped(source: &Source, leading_channels: bool) -> anyhow::Result<(JocPcm, Slots)> {
+    let measure = TapOptions {
+        leading_channels,
+        ..TapOptions::default()
+    };
+    let mut slots = Slots::default();
+    let pcm = joc_pcm_tapped(source, &options(), measure, &mut slots)?;
+    Ok((pcm, slots))
+}
+
+/// A tap takes a stream that begins with channels alone from its first frame
+/// on where it is asked to: those frames have their downmix and no object, and
+/// the objects go on from there as in a render, with their own matrix at once.
+#[test]
+fn r21_p10_a_tap_can_begin_with_channels_alone() {
+    let bytes = stream(&runs(&[(Flat, 4), (Back, 12), (Flat, 3)]));
+    let source = Source::memory("tap", bytes.clone());
+    let refused = tapped(&source, false).err().expect("refused").to_string();
+    assert_eq!(refused, "the first frame carries no JOC payload");
+    let (pcm, slots) = tapped(&source, true).unwrap();
+    // the objects end the dump, as they do where they begin the stream
+    assert_eq!((pcm.frames, pcm.splices, pcm.seq_gaps), (16, 0, 0));
+    assert_eq!(slots.0.len(), 16 * 24);
+    let (before, behind) = slots.0.split_at(4 * 24);
+    for (frame, payload, downmix, objects, matrix) in &before[24..] {
+        assert!(!payload && *downmix > 0.0 && *objects == 0.0, "{frame}");
+        assert!(matrix.iter().all(|m| *m == 0.0), "{frame}");
+    }
+    let full = &slots.0[10 * 24].4;
+    assert!(full.iter().any(|m| *m != 0.0));
+    // past the slots the matrices are held back by
+    for (frame, payload, _, _, matrix) in &behind[8..] {
+        assert!(*payload && matrix == full, "{frame}");
+    }
+    // and what is of the objects alone is what a stream of them has
+    let whole = joc_pcm(&Source::memory("whole", stream(&[Back; 16])), &options()).unwrap();
+    assert_eq!(pcm.objects.len(), whole.objects.len());
+    let from = 6 * FRAME;
+    for (a, b) in pcm.objects.iter().zip(&whole.objects) {
+        assert_eq!(a.len(), b.len());
+        assert!(a[..3 * FRAME].iter().all(|v| *v == 0.0));
+        let far = a[from..].iter().zip(&b[from..]);
+        assert!(far.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) < 1e-9);
+    }
+    assert!(pcm.core == whole.core, "the core is that of the frames");
+    // a stream that is read once is taken as well
+    let (once, _) = tapped(&piped("tap", &bytes), true).unwrap();
+    assert!(once.objects == pcm.objects && once.core == pcm.core);
+}
+
+/// The channels ahead of the objects can be fewer than those these are made
+/// of, and damage can come before them.
+#[test]
+fn r21_p10_a_tap_of_leading_channels_has_those_of_the_objects() {
+    let (objects, five) = (carrier::fixture(DEPENDENT), carrier::fixture(FIVE));
+    let bytes = [&five[..], &objects].concat();
+    let (pcm, slots) = tapped(&Source::memory("tap-fewer", bytes), true).unwrap();
+    let alone = joc_pcm(&Source::memory("tap-alone", objects), &options()).unwrap();
+    assert_eq!(pcm.channels, alone.channels);
+    assert_eq!(pcm.core.len(), 8);
+    let names: Vec<_> = pcm.channels.iter().map(|c| c.name()).collect();
+    for (core, name) in pcm.core.iter().zip(&names) {
+        let silent = core[..11 * FRAME].iter().all(|v| *v == 0.0);
+        let own = ["L", "C", "R", "Ls", "Rs", "LFE"].contains(name);
+        assert_eq!(silent, !own, "{name} of {names:?}");
+    }
+    assert_eq!(slots.0.iter().filter(|slot| slot.1).count(), 24 * 24);
+    let hurt = stream(&runs(&[(Damaged, 1), (Flat, 3), (Back, 4)]));
+    let (pcm, slots) = tapped(&Source::memory("tap-hurt", hurt), true).unwrap();
+    // the damaged frame is silence ahead of the first slot
+    assert_eq!((pcm.frames, slots.0.len()), (8, 7 * 24));
+    assert_eq!(pcm.objects[0].len(), 8 * FRAME - DECODER_DELAY);
+}
+
+/// Asked or not, a stream that begins with objects gives the same dump, and
+/// one that has none is refused; the index says where channels were asked for.
+#[test]
+fn r21_p10_leading_channels_change_no_other_tap() {
+    let root = std::env::temp_dir().join(format!("oadec-r21-p10-tap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dump = |name: &str, parts: &[Part], leading_channels: bool| {
+        let dir = root.join(name);
+        let measure = TapOptions {
+            leading_channels,
+            ..TapOptions::default()
+        };
+        let source = Source::memory(name, stream(parts));
+        tap_to_dir(&source, &dir, &options(), measure)?;
+        let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+        let index: serde_json::Value = serde_json::from_slice(&read("index.json")).unwrap();
+        let planes = ["downmix", "matrix", "objects", "pcm_objects", "pcm_core"];
+        anyhow::Ok((index, planes.map(|plane| read(&format!("{plane}.f64")))))
+    };
+    let parts = runs(&[(Whole, 4), (Missing, 1), (Whole, 2), (Flat, 2)]);
+    let (off, plain) = dump("off", &parts, false).unwrap();
+    let (mut on, asked) = dump("on", &parts, true).unwrap();
+    assert!(plain == asked);
+    assert_eq!(off.get("leading_channels"), None);
+    assert_eq!(off.get("frames_before_objects"), None);
+    let fields = on.as_object_mut().unwrap();
+    assert_eq!(fields.remove("leading_channels"), Some(true.into()));
+    assert_eq!(fields.remove("frames_before_objects"), Some(0.into()));
+    assert_eq!(on, off);
+    let (index, _) = dump("flat", &runs(&[(Flat, 3), (Whole, 2)]), true).unwrap();
+    assert_eq!(index["frames_before_objects"], 3);
+    assert_eq!(index["first_frame_read"], false);
+    let none = dump("none", &[Flat; 4], true).unwrap_err().to_string();
+    assert_eq!(none, "the first frame carries no JOC payload");
+    std::fs::remove_dir_all(&root).unwrap();
 }

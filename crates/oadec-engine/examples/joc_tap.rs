@@ -3,7 +3,7 @@
 //! `tools/joc_discontinuity.py`).
 //!
 //! ```text
-//! cargo run --release -p oadec-engine --example joc_tap -- <stream.ec3> <dir> [--joc-compat standard|dolby] [--splice reset-ramp|mute-keep-own] [--gap ignore|reset-ramp] [--reset-banks] [--first-frame-own] [--clip-gain-own] [--no-dither]
+//! cargo run --release -p oadec-engine --example joc_tap -- <stream.ec3> <dir> [--joc-compat standard|dolby] [--splice reset-ramp|mute-keep-own] [--gap ignore|reset-ramp] [--reset-banks] [--first-frame-own] [--clip-gain-own] [--leading-channels] [--no-dither]
 //! ```
 //!
 //! `<dir>` must not hold files. It gets little-endian f64 planes and an
@@ -42,8 +42,11 @@
 //! frame's clip gain at its own value instead of 1. A first frame whose JOC
 //! payload is refused gives the last two nothing to act on; `index.json` says
 //! whether each acted (`first_frame_applied`, `clip_gain_start_applied`) and
-//! names every rule it ran with (`first_frame`, `splice`, `gap`). The
-//! switches are read by `eac3_objects::tap_args`.
+//! names every rule it ran with (`first_frame`, `splice`, `gap`).
+//! `--leading-channels` takes a stream that begins with channels alone, which
+//! is refused without it, from its first frame on, as a render does
+//! (`TapOptions::leading_channels`). The switches are read by
+//! `eac3_objects::tap_args`.
 //!
 //! Slots run from the first slot of the first frame; an object sample `i` is
 //! synthesis output sample `i + object_delay`.
@@ -57,7 +60,7 @@ use oadec_engine::source::Source;
 
 const USAGE: &str = "usage: joc_tap <stream.ec3> <dir> [--joc-compat standard|dolby] \
      [--splice reset-ramp|mute-keep-own] [--gap ignore|reset-ramp] [--reset-banks] \
-     [--first-frame-own] [--clip-gain-own] [--no-dither]";
+     [--first-frame-own] [--clip-gain-own] [--leading-channels] [--no-dither]";
 
 fn run(stream: &Path, dir: &Path, measure: TapOptions, dither: bool) -> anyhow::Result<()> {
     let mut opts = Options::default();

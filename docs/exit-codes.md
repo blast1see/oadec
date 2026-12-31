@@ -525,6 +525,7 @@ output; [`output.md`](output.md#damf-metadata-only) has its list.
 | `--drop-decoder-delay` (`decode`) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output and `--render` |
 | `--no-clip-gain`, `--flat-quadrature`, `--sparse-as-printed`, `--steep-as-printed`, and the hidden `--joc-lag`, `--joc-low-band`, `--joc-low-fir`, `--joc-phase` | the object decode of an E-AC-3 stream: `--format damf` or `adm`, and `--render` | a TrueHD stream, and the channel decode of an E-AC-3 one |
 | `--joc-tap` (hidden) | the object decode of an E-AC-3 stream to `--format damf` or `adm` | a TrueHD stream, a sample output, `--render`, `--metadata-only` and `--on-layout-change split` |
+| `--joc-tap-leading-channels` (hidden) | `--joc-tap`; it changes only the dump of a stream that begins with channels alone | a decode without `--joc-tap` |
 | `--joc-compat` (`decode`) | the object decode of an E-AC-3 stream, `--render` too; elsewhere it changes nothing (above) | `--metadata-only`, of either codec |
 | `--aht-coupling-fill` (`decode`) | an AC-3 or E-AC-3 stream decoded with dither; elsewhere it changes nothing (above) | `--metadata-only`, of either codec |
 | `-p`, `--presentation` (`decode` to samples, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, which has programmes (`--programme`) and no presentations (`--core-only` writes the channels of an independent substream alone) |

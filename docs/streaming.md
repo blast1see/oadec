@@ -344,7 +344,10 @@ sample. A library caller that never tells `DamfWriter` of its frames is not
 held to it: its events wait until the set is closed.
 
 `--joc-tap` (hidden, a measurement of the JOC decode) runs a second decode of
-the stream, so with it standard input is still taken whole.
+the stream, so with it standard input is still taken whole. A stream that
+begins with channels alone is refused by it; with `--joc-tap-leading-channels`
+(hidden) it begins at the first frame, as the reader below does under
+`leading_channels`.
 
 ## A render from standard input
 

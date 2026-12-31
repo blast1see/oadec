@@ -610,6 +610,11 @@ enum Command {
         /// unchanged.
         #[arg(long, hide = true, value_name = "DIR")]
         joc_tap: Option<PathBuf>,
+        /// JOC measurement: under --joc-tap, take a stream that begins with
+        /// channels alone from its first frame on, as a render does. Without
+        /// this the tap refuses such a stream.
+        #[arg(long, hide = true, requires = "joc_tap")]
+        joc_tap_leading_channels: bool,
         /// PCM/WAV/CAF/W64: what to do when the channels or the sampling
         /// frequency change in the middle of the stream. stop: end the output
         /// at the unit that changed (exit 7), which is what a decode to standard
@@ -1674,6 +1679,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             joc_phase,
             joc_low_fir,
             joc_tap,
+            joc_tap_leading_channels,
             on_layout_change,
             json,
             report,
@@ -2330,12 +2336,11 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                                     // one is the decode it always was.
                                     if let Some(dir) = &joc_tap {
                                         use std::io::Write as _;
-                                        eac3_objects::tap_to_dir(
-                                            &source,
-                                            dir,
-                                            &options,
-                                            eac3_objects::TapOptions::compat(joc_compat),
-                                        )?;
+                                        let measure = eac3_objects::TapOptions {
+                                            leading_channels: joc_tap_leading_channels,
+                                            ..eac3_objects::TapOptions::compat(joc_compat)
+                                        };
+                                        eac3_objects::tap_to_dir(&source, dir, &options, measure)?;
                                         writeln!(err, "joc tap: {}", dir.display())?;
                                     }
                                     Ok(verdict)

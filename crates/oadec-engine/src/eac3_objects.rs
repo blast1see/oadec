@@ -57,7 +57,7 @@ use crate::source::{Walk, Watcher};
 mod ahead;
 mod tap;
 pub(crate) use ahead::Leading;
-use ahead::{Asking, Begins, First, look_ahead, own_channels};
+use ahead::{Asking, Begins, First, first_behind_channels, look_ahead, own_channels};
 pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
 pub use tap::{
     ClipGainStart, JocTap, TapOptions, TapSlot, TapStart, check_tap_dir, tap_args, tap_to_dir,
@@ -1459,11 +1459,24 @@ impl Pipeline {
     }
 
     fn feed_group(&mut self, frame: &ProgramFrame, joc: Option<&Joc>) {
+        self.feed_group_tapped(frame, joc, None, |_| ());
+    }
+
+    /// [`Self::feed_group`], telling `tap` what every time slot held, and
+    /// `fed` the channels the group is fed as.
+    fn feed_group_tapped(
+        &mut self,
+        frame: &ProgramFrame,
+        joc: Option<&Joc>,
+        tap: Option<&mut dyn JocTap>,
+        fed: impl FnOnce(&[&[f32]]),
+    ) {
         self.left_out(frame.groups_left_out);
         let same = self.is_laid_out(frame);
         if same && !(self.flat && frame.layout_changed) {
             let channels: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
-            return self.frame(&channels, joc);
+            fed(&channels);
+            return self.frame_tapped(&channels, joc, tap);
         }
         let silence = vec![0.0; frame.samples()];
         // the channels of the programme alone would be a part of these: the
@@ -1481,7 +1494,8 @@ impl Pipeline {
         let channels: Vec<&[f32]> = (self.chans.iter())
             .map(|loc| of(*loc).unwrap_or(&silence))
             .collect();
-        self.frame(&channels, joc);
+        fed(&channels);
+        self.frame_tapped(&channels, joc, tap);
     }
 
     /// A frame group that is missing before `frame`, of silence: the matrices
@@ -2475,7 +2489,23 @@ fn joc_pcm_with(
     let mut leading_samples = 0usize;
     let mut leading_frames = 0;
 
-    let mut watch = JocWatch::new(false);
+    let sparse = if opts.sparse_as_printed {
+        SparseReading::AsPrinted
+    } else {
+        SparseReading::Measured
+    };
+    // the objects behind the channels alone the stream begins with, where
+    // those are asked for
+    let (mut first, again) = if measure.leading_channels {
+        first_behind_channels(source, policy, opts, sparse)?
+    } else {
+        (None, None)
+    };
+    let source = again.as_ref().unwrap_or(source);
+    let begins_alone = first.is_some();
+    let mut watch = JocWatch::new(begins_alone);
+    watch.behind_channels(first.as_deref().map(First::found));
+    let mut began = false;
     let mut over = false;
     let mut handle = |frame: &ProgramFrame| -> Result<()> {
         if over {
@@ -2487,26 +2517,25 @@ fn joc_pcm_with(
         let carrier = &frame.metadata_part().decoded;
         let payloads = frame_payloads(
             frame.metadata_skip_fields(),
-            if opts.sparse_as_printed {
-                SparseReading::AsPrinted
-            } else {
-                SparseReading::Measured
-            },
-            false,
+            sparse,
+            begins_alone && !frame.unresolved_crc && declares_joc(carrier),
         );
-        // the objects are of one layout, and end where it changes
-        over = watch.take(frame, &payloads).2.is_some();
+        // the objects are of one layout, and end where it changes; the
+        // channels behind them are not followed, whatever came before them
+        let (_, change, stop) = watch.take(frame, &payloads);
+        over = stop.is_some() || began && change == Some(JocChange::Ends);
+        began |= payloads.joc_header().is_some() && !payloads.oamd.is_empty();
         if over {
             return Ok(());
         }
         core_samples += frame.leading_silence as usize;
         if pipeline.is_none() {
-            let Some(header) = payloads
-                .joc
-                .as_ref()
-                .map(Joc::header)
-                .or(payloads.joc_reserved)
-            else {
+            let alone = first
+                .take_if(|_| JocSeen::with(frame, &payloads).is_channels())
+                .map(|first| (first.header, first.channels));
+            let flat = alone.is_some();
+            let own = || Some((payloads.joc_header()?, frame.layout.channels.clone()));
+            let Some((header, made_of)) = alone.or_else(own) else {
                 if carrier.crc_concealed
                     || frame.unresolved_crc
                     || payloads.joc_refused
@@ -2519,7 +2548,7 @@ fn joc_pcm_with(
                 bail!("the first frame carries no JOC payload");
             };
             leading_samples = core_samples;
-            channels.clone_from(&frame.layout.channels);
+            channels = made_of;
             lfe_element = channels.contains(&ChannelLoc::Lfe);
             // every object the payload declares, and the LFE as a bed
             let program = Program {
@@ -2549,6 +2578,7 @@ fn joc_pcm_with(
             dmx_config = header.dmx_config;
             core = vec![Vec::new(); channels.len()];
             let pl = pipeline.as_mut().expect("created above");
+            pl.flat = flat;
             pl.reset_banks = measure.reset_banks;
             pl.joc.set_first_frame(measure.first_frame);
             pl.splice = measure.splice;
@@ -2567,15 +2597,18 @@ fn joc_pcm_with(
             }
         }
         let pl = pipeline.as_mut().expect("created above");
-        pl.left_out(frame.groups_left_out);
-        let pcm: Vec<&[f32]> = (0..frame.channels()).map(|i| frame.channel(i)).collect();
-        for (to, from) in core.iter_mut().zip(&pcm) {
-            to.extend(from.iter().map(|&v| f64::from(v)));
+        if change == Some(JocChange::Starts) {
+            pl.objects_begin();
         }
-        pl.frame_tapped(
-            &pcm,
+        pl.feed_group_tapped(
+            frame,
             payloads.joc.as_ref(),
             tap.as_mut().map(|t| &mut **t as &mut dyn JocTap),
+            |pcm| {
+                for (to, from) in core.iter_mut().zip(pcm) {
+                    to.extend(from.iter().map(|&v| f64::from(v)));
+                }
+            },
         );
         core_samples += frame.samples();
         Ok(())
