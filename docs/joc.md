@@ -634,7 +634,13 @@ that the decoder relies on. Clause numbers refer to that document.
   the standard's three rules: a measurement is told what it measures. The measuring example `examples/joc_tap.rs`
   takes `--joc-compat` and, one rule at a time, `--splice
   reset-ramp|mute-keep-own` and `--gap ignore|reset-ramp`, and records in its
-  dump what each frame codes of each object; `tools/joc_discontinuity.py`
+  dump what each frame codes of each object. With `--leading-channels`
+  (`TapOptions::leading_channels`, and `--joc-tap-leading-channels` beside
+  `--joc-tap`) it takes a stream that begins with channels alone, which it
+  refuses otherwise, from its first frame: no object has a matrix up to the
+  first payload, and the objects come in with their own matrix at once, as in
+  a render, whatever the three rules are. `index.json` then has
+  `frames_before_objects`; `tools/joc_discontinuity.py`
   rebuilds the objects around an event under each candidate rule from a dump
   of the decode, and refuses what that dump cannot give: a frame that never
   reaches its steep switch, an object absent from the frames it rebuilds, a

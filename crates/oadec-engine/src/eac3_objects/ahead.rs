@@ -144,11 +144,40 @@ impl Asking {
         let leading = self.groups > 0 || frame.leading_silence > 0;
         self.groups += 1;
         self.opening = Opening::of(frame, &programme_payloads(frame, sparse), leading);
-        (self.opening == Opening::Channels).then(|| {
-            let looked = Source::once(source.name(), Growing::new(source.open()?))?;
-            begins(&looked, policy, opts, sparse)
-        })
+        (self.opening == Opening::Channels).then(|| look_into(source, policy, opts, sparse))
     }
+}
+
+/// How `source`, which can be read again, begins.
+fn look_into(
+    source: &Source,
+    policy: OnCrcError,
+    opts: &Options,
+    sparse: SparseReading,
+) -> Result<Begins> {
+    let looked = Source::once(source.name(), Growing::new(source.open()?))?;
+    begins(&looked, policy, opts, sparse)
+}
+
+/// The first objects of `source` where it begins with channels alone, and
+/// what is to be read in its place if it can be read once.
+pub(super) fn first_behind_channels(
+    source: &Source,
+    policy: OnCrcError,
+    opts: &Options,
+    sparse: SparseReading,
+) -> Result<(Option<Box<First>>, Option<Source>)> {
+    let (begins, again) = if source.is_once() {
+        let (begins, whole) = look_ahead(source, policy, opts, sparse)?;
+        (begins, Some(whole))
+    } else {
+        (look_into(source, policy, opts, sparse)?, None)
+    };
+    let first = match begins {
+        Begins::Before(first) => Some(first),
+        Begins::Otherwise | Begins::Alone | Begins::Unknown => None,
+    };
+    Ok((first, again))
 }
 
 /// Reads `source`, which can be read once, up to its first objects if it

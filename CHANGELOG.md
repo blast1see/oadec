@@ -16,6 +16,9 @@ Semantic Versioning.
   `groups_left_out` and `departed_left_out`, and `ProgramStats` has
   `silence_left_out`: code that builds one by its fields, or takes it apart
   without `..`, needs them.
+- `oadec_eac3::ProgramStats` has the new field `first_error_beside_layout`, and
+  `oadec_engine::eac3_objects::TapOptions` has `leading_channels`: a literal
+  that names every field needs them.
 
 ### Added
 
@@ -64,6 +67,11 @@ Semantic Versioning.
   output nor the exit code changes. `oadec_mkv::TrackReader::read_stamped` tells
   of each block as it begins, and `ContainerTrack::timestamps` gives what was
   found.
+- `TapOptions::leading_channels` (the hidden `--joc-tap-leading-channels`, and
+  `--leading-channels` of `examples/joc_tap.rs`): the tap of the JOC objects
+  takes a stream that begins with channels alone from its first frame, where it
+  refuses one otherwise. `oadec_eac3::program::layout_change_message` is the
+  text of a change of channels.
 - `oadec_truehd::extract::Framer` finds the access units of a stream in bytes
   that are somebody else's, as an `Extractor` does in its own.
 - `oadec_engine::output::OutputGuard::and` puts two guards together: an output is
@@ -114,6 +122,13 @@ Semantic Versioning.
 
 ### Fixed
 
+- The first problem an object decode or a render names is one its verdict rests
+  on. A change of channels that was heard whole is not counted, and was named
+  all the same in place of what was wrong.
+- The help of a command that reads no track of a file (`rules`, `master-check`,
+  `thd-demux` and the like) no longer lists `--track`, which it refuses as
+  before. That of `--no-bed-conform` and `--all-events` says that they are of
+  ADM too, and that of `--render` how bed channels are trimmed on 9.1.6.
 - A decode of JOC objects to files names the source when it cannot open it to
   guard it against being written over.
 - A TrueHD Atmos stream whose first Object Audio Metadata payload is broken (it

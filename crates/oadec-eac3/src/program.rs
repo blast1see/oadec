@@ -722,7 +722,12 @@ pub struct ProgramStats {
     /// carries, because it was more than the allowance holds
     /// ([`SilenceAllowance`]).
     pub silence_left_out: u64,
+    /// What went wrong first, a group counted in [`Self::layout_changes`]
+    /// among it.
     pub first_error: Option<String>,
+    /// [`Self::first_error`] with the groups of [`Self::layout_changes`] left
+    /// aside: what is named where those are heard whole, and so are no fault.
+    pub first_error_beside_layout: Option<String>,
 }
 
 impl ProgramStats {
@@ -743,10 +748,29 @@ impl ProgramStats {
     }
 
     fn note(&mut self, message: String) {
-        if self.first_error.is_none() {
-            self.first_error = Some(message);
+        if self.first_error_beside_layout.is_none() {
+            self.first_error.get_or_insert_with(|| message.clone());
+            self.first_error_beside_layout = Some(message);
         }
     }
+
+    /// Counts a group of other channels than those of the programme.
+    fn note_layout_change(&mut self, message: impl FnOnce() -> String) {
+        self.layout_changes += 1;
+        self.first_error.get_or_insert_with(message);
+    }
+}
+
+/// What is said of group `index`, whose channels are `now`, in a programme of
+/// the channels `programme`.
+#[must_use]
+pub fn layout_change_message(index: u64, programme: &[ChannelLoc], now: &[ChannelLoc]) -> String {
+    let names = |of: &[ChannelLoc]| of.iter().map(|c| c.name()).collect::<Vec<_>>();
+    format!(
+        "group {index}: the programme changed from {:?} to {:?}",
+        names(programme),
+        names(now)
+    )
 }
 
 /// Counts one rendered frame of which the decorrelation says `status`.
@@ -2521,17 +2545,9 @@ impl ProgramDecoder {
             // the WAVE header from it and only patches the length afterwards --
             // so a group that carries a different set of channels is reported
             // and silence-filled, never acted on.
-            self.stats.layout_changes += 1;
-            self.stats.note(format!(
-                "group {}: the programme changed from {:?} to {:?}",
-                g.index,
-                programme
-                    .channels
-                    .iter()
-                    .map(|c| c.name())
-                    .collect::<Vec<_>>(),
-                layout.channels.iter().map(|c| c.name()).collect::<Vec<_>>()
-            ));
+            self.stats.note_layout_change(|| {
+                layout_change_message(g.index, &programme.channels, &layout.channels)
+            });
             layout_changed = true;
             let samples = parts[0].decoded.header.samples();
             filled = programme

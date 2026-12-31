@@ -238,4 +238,6 @@ fn the_command_is_not_in_the_help() {
     let own = oadec(&["repair", "--help"]);
     assert_eq!(own.status.code(), Some(0));
     assert!(text(&own.stdout).contains("lossless checks"));
+    // it reads no track, and refuses one
+    assert!(!text(&own.stdout).contains("--track"));
 }

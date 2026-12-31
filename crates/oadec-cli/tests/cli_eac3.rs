@@ -2957,6 +2957,44 @@ fn joc_compat_reaches_the_tap() {
     std::fs::remove_dir_all(&work).unwrap();
 }
 
+/// A tap of a stream that begins with channels alone is refused, unless they
+/// are asked for, and asked for without a tap they are a wrong command.
+#[test]
+fn r21_p10_a_tap_begins_with_channels_where_it_is_asked_to() {
+    let work = temp("tap-leading");
+    let read = |name: &str| std::fs::read(fixture("../../../oadec-eac3/tests/fixtures").join(name));
+    let mut bytes = read("eac3-51-hybrid-coupled.ec3").unwrap();
+    let ahead = bytes.len() / FrameHeader::parse(&bytes).unwrap().frame_bytes;
+    bytes.extend(read("joc-512-tones.ec3").unwrap());
+    let stream = work.join("stream.ec3");
+    std::fs::write(&stream, bytes).unwrap();
+    let dump = work.join("dump");
+    let tap = ["--joc-tap", dump.to_str().unwrap()];
+    let run = |flags: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_oadec"))
+            .args(["decode", stream.to_str().unwrap(), "--format", "damf"])
+            .args(flags)
+            .arg("-o")
+            .arg(work.join("out"))
+            .output()
+            .expect("run oadec");
+        (out.status.code(), stderr(&out))
+    };
+    let (code, err) = run(&tap);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("carries no JOC payload"), "{err}");
+    assert!(!dump.exists());
+    // the set has no place for the channels, and says so
+    let (code, err) = run(&[&tap[..], &["--joc-tap-leading-channels"]].concat());
+    assert_eq!(code, Some(7), "{err}");
+    let index = std::fs::read(dump.join("index.json")).unwrap();
+    let index: Value = serde_json::from_slice(&index).unwrap();
+    assert_eq!(index["frames_before_objects"], ahead);
+    let (code, err) = run(&["--joc-tap-leading-channels"]);
+    assert_eq!(code, Some(2), "{err}");
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
 /// `oadec au` on an AC-3 stream prints one frame field by field and what it
 /// breaks under the rule verify files it under. Frame 1 of the AC-3 fixture
 /// is given a `dialnorm` of 0, which clause 4.4.2.8 of TS 102 366 reserves;
