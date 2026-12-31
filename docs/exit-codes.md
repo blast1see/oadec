@@ -287,7 +287,10 @@ has no report, the document says why:
 `--events`, and only a decode has a `delivery`. An output that was finished
 before the failure is in it: a report that cannot be written does not take
 back the audio. A file named with `--report` is written by a run that has a
-report, and is left as it was by one that has none.
+report, and is left as it was by one that has none. An input that is gone by
+the time of the report changes neither the report nor the exit code; one whose
+name is there and cannot be looked at (its permissions, say) fails the report
+with exit 2, and the error names both files.
 
 **Exit 2 with nothing on standard output is a command line that was refused
 before any work was done**, and the reason is on standard error alone. This
