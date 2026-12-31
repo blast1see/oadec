@@ -2022,13 +2022,18 @@ fn r21_p8b_a_joc_gap_has_its_place() {
     let (groups, all) = (at.len() as u64, at.len() as u64 * 1536 - 256);
     assert_eq!(out.gaps, [(groups, all, all)]);
 
-    // damaged groups before the first of the programme
+    // damaged groups before the first of the programme, and more of them than
+    // are held until it comes, which are silence ahead of a group; the last of
+    // them is among the bytes left out
     let scene = fixture_of_other_objects();
     let groups = carrier::groups(&scene).unwrap();
     let mut core = scene[..groups[0][0].1.frame_bytes].to_vec();
     *core.last_mut().unwrap() ^= 1;
     let (_, out) = read(&[&core.repeat(5)[..], &JUNK, &scene].concat(), &[4096]);
     assert_eq!(out.gaps, [(4, 0, 4 * 1536)]);
+    let (_, out) = read(&[&core.repeat(70)[..], &JUNK, &scene].concat(), &[4096]);
+    assert_eq!(out.gaps, [(0, 0, 69 * 1536)]);
+    assert_eq!(out.payloads[0].2, 69 * 1536);
 
     // silence without end, of which the most is left out
     let mut short = scene[..8].to_vec();

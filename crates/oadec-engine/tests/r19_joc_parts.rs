@@ -2995,11 +2995,16 @@ fn r21_p8b_a_receiver_plays_the_channels_a_stream_begins_with() {
 
 /// Payloads that are damaged begin no objects where channels alone go on behind
 /// them: those play on, and the first objects that are whole come in behind.
+/// Where metadata beside the damage has a place for the objects they have come
+/// in with it, silent, and the channels come back.
 #[test]
 fn r21_p8b_damaged_payloads_among_the_channels_end_nothing() {
-    let parts = runs(&[(Flat, 3), (WrongSize, 1), (Flat, 3), (Back, 6)]);
-    let player = plays_as_rendered("p8b-among", &stream(&parts));
-    assert_eq!(player.begins.last(), Some(&(7, 7 * FRAME as u64)));
+    let at = |unit: u64| (unit, unit * FRAME as u64);
+    for (objects, begins) in [(Back, vec![at(7)]), (Whole, vec![at(3), at(7)])] {
+        let parts = runs(&[(Flat, 3), (WrongSize, 1), (Flat, 3), (objects, 6)]);
+        let player = plays_as_rendered("p8b-among", &stream(&parts));
+        assert_eq!(player.begins, begins);
+    }
 }
 
 /// The channels before the objects can be others than those the objects are
