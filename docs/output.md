@@ -493,8 +493,10 @@ A file redirected to standard input is protected as a named input is.
 Audio files, reports and HRIR inputs are checked against each other before
 an event log or an output is opened. The check covers the names a decode may
 generate, later parts and channel files included. On Windows an alternate
-data stream counts as its base file, and one of the input is refused under
-every name the input has by then. A shell that empties a file for `>`
+data stream counts as its base file, for the input too: the file an input
+stream is in, and every other stream of it, are refused as the input is, under
+every name the file has by then. A stream redirected to standard input is
+protected by itself alone. A shell that empties a file for `>`
 does so before oadec starts, which no check can undo.
 
 With `-p all --split-mono`, the first decoded frame gives each

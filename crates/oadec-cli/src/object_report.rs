@@ -667,6 +667,27 @@ mod tests {
         }
     }
 
+    /// Round 22: where a data stream was read, its file is kept as well,
+    /// whatever its name is by then.
+    #[cfg(windows)]
+    #[test]
+    fn r22_p1_a_late_report_keeps_the_file_of_the_stream_that_was_read() {
+        for name in ["moved", "moved:other"] {
+            let dir = Dir::new();
+            dir.file("carrier", b"the file");
+            let input = dir.file("carrier:in", b"the stream");
+            let audio = dir.file("audio.wav", b"delivered audio");
+            let report = dir.at(name);
+            let done = Delivered::made(Source::file(&input), &audio);
+            std::fs::rename(dir.at("carrier"), dir.at("moved")).unwrap();
+            let said = said(done.finish(asked(&report)));
+            assert!(said.contains("is the input file"), "{name}: {said}");
+            assert_eq!(std::fs::read(dir.at("moved:in")).unwrap(), b"the stream");
+            assert_eq!(std::fs::read(dir.at("moved")).unwrap(), b"the file");
+            assert!(!dir.at("moved:other").exists());
+        }
+    }
+
     /// A report whose name another program holds is kept beside it, under no
     /// name of a source: neither of the stream that was read, wherever it is
     /// by then, nor of a file that has its name since. The names of partial

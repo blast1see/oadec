@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::decode::{Order, Session};
-use crate::source::{Source, Walk, Watcher};
+use crate::source::{Reader, Source, Walk, Watcher};
 use crate::{input, scan};
 
 /// The lossless check words one presentation's decode evaluated.
@@ -844,13 +844,22 @@ pub(crate) fn spawn_stream_check_of(source: &Source, followed: bool) -> Result<S
     ))
 }
 
-/// The stream of `source`, opened here, for one walk over it that tells the
-/// watcher what a walk over `source` tells it.
+/// The stream of `source`, opened here ([`read_by`]).
 fn opened(source: &Source) -> Result<Source> {
     let reader = source
         .open()
         .with_context(|| format!("opening {}", source.name()))?;
-    let total = source.size().unwrap_or(0);
+    read_by(source, reader)
+}
+
+/// The stream of `source` as `reader` gives it, for one walk over it that
+/// tells the watcher what a walk over `source` tells it.
+fn read_by(source: &Source, reader: Reader) -> Result<Source> {
+    let total = match &reader {
+        Reader::File(file) => file.metadata().map(|m| m.len()),
+        _ => source.size(),
+    };
+    let total = total.unwrap_or(0);
     let once = Source::once(source.name(), reader)
         .with_context(|| format!("reading {}", source.name()))?;
     Ok(match source.watcher() {
@@ -1903,6 +1912,11 @@ impl Report {
     }
 }
 
+// Here and not in `tests`, whose folder is not there (see `oadec-cli`).
+#[cfg(test)]
+#[path = "../../oadec-mkv/tests/common/mod.rs"]
+mod mkv;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2640,6 +2654,105 @@ mod tests {
         std::fs::remove_dir_all(&dir).expect("removed");
         let e = spawn_stream_check_of(&Source::file(&path), false).expect_err("no file");
         assert_eq!(e.to_string(), format!("opening {}", path.display()));
+    }
+
+    /// Round 22: the watcher of the checks is told the size of the file they
+    /// read, and not that of one that has its name since.
+    #[test]
+    fn r22_p1_the_size_told_is_that_of_the_file_that_is_read() {
+        let dir = std::env::temp_dir().join(format!("oadec-r22-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("in.thd");
+        let (_, bytes) = truehd_streams().swap_remove(0);
+        for replaced in [false, true] {
+            std::fs::write(&path, &bytes).expect("written");
+            let told = Arc::new(Told::default());
+            let source = Source::file(&path).watched(Arc::clone(&told) as Arc<dyn Watcher>);
+            let reader = source.open().expect("opened");
+            std::fs::remove_file(&path).expect("deleted");
+            if replaced {
+                std::fs::write(&path, b"another file").expect("written");
+            }
+            let source = read_by(&source, reader).expect("read");
+            delivery_check(&source, false, &|| true).expect("checked");
+            let walks = told.walks.lock().expect("no panic");
+            let total = bytes.len() as u64;
+            assert!(walks.iter().all(|w| *w == ("reading", total, total)));
+            assert!(!walks.is_empty());
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    /// Round 22: an input that opens and cannot be read is named, and an
+    /// object output stops there: no folder is made for it.
+    #[test]
+    fn r22_p1_an_input_that_cannot_be_read_is_named_before_the_decode() {
+        let dir = std::env::temp_dir().join(format!("oadec-r22-unread-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("in.thd");
+        // Windows reads nothing another handle has locked, and opens no
+        // folder; elsewhere a folder opens, and gives no bytes
+        let locked = cfg!(windows).then(|| {
+            std::fs::write(&path, [0; 64]).expect("written");
+            let file = std::fs::File::open(&path).expect("opened");
+            file.lock().expect("locked");
+            file
+        });
+        if locked.is_none() {
+            std::fs::create_dir(&path).expect("a folder");
+        }
+        let source = Source::file(&path);
+        let named = format!("reading {}", path.display());
+        let e = spawn_stream_check_of(&source, false).expect_err("not read");
+        assert_eq!(e.to_string(), named);
+        let out = dir.join("out");
+        let opts = crate::damf::Options::default();
+        let e = crate::damf::write(&source, &out.join("film"), &opts, &mut io::sink())
+            .expect_err("not read");
+        assert_eq!(e.to_string(), named);
+        assert!(!out.exists());
+        drop(locked);
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    /// Round 22: so do the checks of a track of a Matroska file.
+    #[test]
+    fn r22_p1_the_checks_read_the_track_that_was_there_when_they_began() {
+        let dir = std::env::temp_dir().join(format!("oadec-r22-track-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("in.mkv");
+        for name in STREAMS.iter().filter(|n| !n.ends_with(".ec3")) {
+            let mut bytes = Vec::new();
+            io::Read::read_to_end(&mut fixture(name).open().expect("opened"), &mut bytes)
+                .expect("read");
+            let clusters: Vec<_> = mkv::frames(&bytes, true)
+                .chunks(50)
+                .map(|frames| {
+                    let block = |f: &&[u8]| mkv::simple(1, 0, mkv::Lacing::None, &[f]);
+                    mkv::cluster(0, &frames.iter().map(block).collect::<Vec<_>>())
+                })
+                .collect();
+            let file = mkv::file(&[mkv::track(1, mkv::AUDIO, "A_TRUEHD", &[])], &clusters);
+            for replaced in [false, true] {
+                std::fs::write(&path, &file).expect("written");
+                let told = Arc::new(Told::default());
+                let source = Source::named(&path, None).expect("a track");
+                let source = source.watched(Arc::clone(&told) as Arc<dyn Watcher>);
+                let stays = delivery_check(&source, false, &|| true).expect("checked");
+                let check = spawn_stream_check_of(&source, false).expect("opened");
+                std::fs::remove_file(&path).expect("deleted");
+                if replaced {
+                    std::fs::write(&path, b"another file").expect("written");
+                }
+                let gone = join_delivery_check(check).expect("checked");
+                assert_eq!(said(&gone.verdict), said(&stays.verdict), "{name}");
+                assert_eq!(gone.diagnostics, stays.diagnostics, "{name}");
+                let walks = told.walks.lock().expect("no panic");
+                let total = file.len() as u64;
+                assert_eq!(*walks, [("reading", total, total); 2], "{name}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
     }
 
     /// A tee dropped before it read the end of the stream (the pass failed)

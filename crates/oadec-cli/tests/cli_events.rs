@@ -1096,6 +1096,31 @@ fn r15_p4_windows_streams_reserve_the_base_file() {
     status(&run(&["decode", path(&input), "-o", path(&free)]), 0);
 }
 
+/// Round 22: a stream that is read keeps its file, which would take it along.
+#[cfg(windows)]
+#[test]
+fn r22_p1_the_file_of_an_input_stream_is_kept() {
+    let dir = Dir::new();
+    let carrier = dir.0.join("carrier.bin");
+    let input = dir.0.join("carrier.bin:in");
+    fs::write(&carrier, b"the file").unwrap();
+    fs::copy(PCM, &input).unwrap();
+    let apart = dir.0.join("apart.wav");
+    let before = fs::read(&input).unwrap();
+    for args in [
+        vec!["-o", path(&carrier)],
+        vec!["-o", path(&apart), "--report", path(&carrier)],
+    ] {
+        let out = run(&[&["decode", path(&input)], &args[..]].concat());
+        status(&out, 2);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(said.contains("is the input file"), "{said}");
+        assert!(fs::read(&input).unwrap() == before);
+        assert_eq!(fs::read(&carrier).unwrap(), b"the file");
+    }
+    status(&run(&["decode", path(&input), "-o", path(&apart)]), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn r15_p4_parent_aliases_and_special_outputs() {

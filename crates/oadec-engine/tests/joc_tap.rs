@@ -246,6 +246,9 @@ fn a_dump_that_fails_leaves_nothing_behind() {
     std::fs::write(there.join("kept"), b"kept").unwrap();
     assert!(tap_to_dir(&source, &there, &Options::default(), TapOptions::default()).is_err());
     assert_eq!(std::fs::read(there.join("kept")).unwrap(), b"kept");
+    // which is said before the stream is looked for
+    let e = tap_to_dir(&gone, &there, &Options::default(), TapOptions::default()).unwrap_err();
+    assert!(!e.to_string().starts_with("opening"), "{e}");
     std::fs::remove_dir_all(&root).unwrap();
 }
 
