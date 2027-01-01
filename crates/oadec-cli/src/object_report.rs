@@ -623,6 +623,50 @@ mod tests {
         }
     }
 
+    /// Round 22: a report that is named as a data stream of the file that was
+    /// read, by whatever name it has by then, or of the sound is not written
+    /// on Windows. Elsewhere the name is that of a file.
+    #[test]
+    fn r22_p1_a_late_report_is_no_data_stream_of_the_source_or_the_sound() {
+        for file in ["moved", "linked", "in.ec3", "audio.wav", "sound"] {
+            for there in [false, true] {
+                let dir = Dir::new();
+                let input = dir.file("in.ec3", b"the stream");
+                let audio = dir.file("audio.wav", b"delivered audio");
+                let report = dir.at(&format!("{file}:ads"));
+                let done = Delivered::made(Source::file(&input), &audio);
+                std::fs::rename(&input, dir.at("moved")).unwrap();
+                another(&dir.file("in.ec3", b"another stream"), 1);
+                another(&audio, 2);
+                std::fs::hard_link(dir.at("moved"), dir.at("linked")).unwrap();
+                std::fs::hard_link(&audio, dir.at("sound")).unwrap();
+                if there {
+                    std::fs::write(&report, b"an earlier stream").unwrap();
+                }
+                let before = dir.files();
+                let result = done.finish(asked(&report));
+                if cfg!(windows) {
+                    let said = said(result);
+                    assert!(said.starts_with(&format!("writing {}: ", report.display())));
+                    let why = if matches!(file, "audio.wav" | "sound") {
+                        "shares a destination with"
+                    } else {
+                        "is the input file"
+                    };
+                    assert!(said.contains(why), "{file} {there}: {said}");
+                    let stream = std::fs::read(&report).ok();
+                    assert_eq!(stream, there.then(|| b"an earlier stream".to_vec()));
+                    assert_eq!(dir.files(), before, "{file} {there}");
+                } else {
+                    assert_eq!(result.unwrap(), Verdict::Clean, "{file} {there}");
+                    let written = std::fs::read(&report).unwrap();
+                    let written: Value = serde_json::from_slice(&written).unwrap();
+                    assert_eq!(written["exit_code"], 0);
+                }
+            }
+        }
+    }
+
     /// A report whose name another program holds is kept beside it, under no
     /// name of a source: neither of the stream that was read, wherever it is
     /// by then, nor of a file that has its name since. The names of partial
