@@ -1991,4 +1991,15 @@ fn r22_p6_a_group_left_out_counts_its_change_of_layout() {
         );
         assert_eq!(whole.first_error, limited.first_error);
     }
+    // where each has its own, one left out has too, whatever was before it
+    let mut whole_core = eight_bytes_of(&clean[0]);
+    repair::fix_crcs(&mut whole_core).expect("a whole syncframe");
+    let both = silence(&clean, 2, vec![silent_mono(&clean[0], true), whole_core]);
+    let own = ProgramConfig {
+        layout: LayoutPolicy::Follow,
+        ..ProgramConfig::default()
+    };
+    let own = limited(&both, own, false).stats;
+    assert!(own.silence_left_out > 0);
+    assert_eq!(own.layout_changes, 0);
 }

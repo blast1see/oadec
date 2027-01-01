@@ -17822,6 +17822,12 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-eac3/src/program.rs',
      '            layout.keep_order(programme);\n',
      '            layout.keep_order(&ProgramLayout::default());\n'),
+    ('r22-p6-a-group-left-out-is-no-fault-where-each-has-its-own',
+     'crates/oadec-eac3/src/program.rs',
+     '        if self.config.layout == LayoutPolicy::Fixed\n'
+     '            && let Some(programme)',
+     '        if true\n'
+     '            && let Some(programme)'),
 ]
 
 
