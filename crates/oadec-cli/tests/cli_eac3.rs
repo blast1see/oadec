@@ -1993,7 +1993,7 @@ fn the_core_level_under_each_clip_gain_is_said_where_the_samples_are_made() {
     };
     let gain = lines.iter().find(|line| line.starts_with("JOC clip gain:"));
     let gain = gain.unwrap().clone();
-    assert_eq!(of_the_gains(&["verify", "-"]), [gain.clone()]);
+    assert_eq!(of_the_gains(&["verify", "-"]), std::slice::from_ref(&gain));
     assert_eq!(
         of_the_gains(&["verify", "--decode", "-"]),
         [gain, level[0].clone()]
