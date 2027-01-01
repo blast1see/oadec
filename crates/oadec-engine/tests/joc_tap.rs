@@ -231,10 +231,24 @@ fn a_dump_that_fails_leaves_nothing_behind() {
     assert!(tap_to_dir(&source, &there, &Options::default(), TapOptions::default()).is_err());
     assert_eq!(std::fs::read_dir(&there).unwrap().count(), 0);
 
+    // a stream that is gone by then is named, and no directory is made for it
+    let gone = Source::file(&root.join("gone.ec3"));
+    let e = tap_to_dir(&gone, &made, &Options::default(), TapOptions::default()).unwrap_err();
+    assert_eq!(e.to_string(), format!("opening {}", gone.name()));
+    assert!(
+        e.chain()
+            .nth(1)
+            .is_some_and(|why| why.is::<std::io::Error>())
+    );
+    assert!(!made.exists());
+
     // and files that were there are not a dump's to write over or remove
     std::fs::write(there.join("kept"), b"kept").unwrap();
     assert!(tap_to_dir(&source, &there, &Options::default(), TapOptions::default()).is_err());
     assert_eq!(std::fs::read(there.join("kept")).unwrap(), b"kept");
+    // which is said before the stream is looked for
+    let e = tap_to_dir(&gone, &there, &Options::default(), TapOptions::default()).unwrap_err();
+    assert!(!e.to_string().starts_with("opening"), "{e}");
     std::fs::remove_dir_all(&root).unwrap();
 }
 

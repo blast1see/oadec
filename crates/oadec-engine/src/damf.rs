@@ -2611,7 +2611,8 @@ pub fn write(
     // once: the checks are handed the bytes the decode's pass reads.
     let streamed = source.is_once();
     let check = (!streamed && !opts.metadata_only)
-        .then(|| crate::verify::spawn_stream_check_of(source, opts.split));
+        .then(|| crate::verify::spawn_stream_check_of(source, opts.split))
+        .transpose()?;
     let dir = base
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
