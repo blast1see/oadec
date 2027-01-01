@@ -78,7 +78,8 @@ def main() -> int:
     ord1 = objs[0].ordinal
     tr1, tr2 = objs[0].track, objs[1].track
     zobj = next((o for o in scene.objects if any(e.z_present and e.pos[2] != 0.0 for e in o.events[1:])), None)
-    inactive = next(((o, i) for o in scene.objects for i, e in enumerate(o.events) if not e.active), None)
+    # not block 0: the writer may have made it up, and the ledger has no state to hold that one to
+    inactive = next(((o, i) for o in scene.objects for i, e in enumerate(o.events) if i > 0 and not e.active), None)
 
     def M(path):
         return os.path.join(a.work, path)
@@ -160,8 +161,9 @@ def main() -> int:
             "pcm identical pairs -2 and pairing matrix not as declared", ignore={"pcm_identical", "matrix_confirmed", "pcm_first_diff"})
     control("M-A5", f"interior block 1 of {ac1} deleted",
             lambda: (mutate.delete_block(a.adm, M("a5.wav"), ac1, 1), M("a5.wav"))[1],
-            lambda s, r: (s["tiling"]["gaps"] == base["tiling"]["gaps"] + 1 and s["defect_classes"].get("unexplained_missing", 0) == 1, {"gaps": s["tiling"]["gaps"], "defects": s["defect_classes"]}),
-            "tiling gap +1 and unexplained_missing == 1", ignore={"ledger_classes", "defect_classes", "defect_fields", "tiling", "loss", "trajectory_max_e", "trajectory_mean_e"})
+            lambda s, r: (s["tiling"]["gaps"] == base["tiling"]["gaps"] + 1 and s["defect_classes"].get("unexplained_missing", 0) == 1 and s["timecode_mismatches"] == base["timecode_mismatches"] + 1,
+                          {"gaps": s["tiling"]["gaps"], "defects": s["defect_classes"], "re_encode_mismatches": s["timecode_mismatches"]}),
+            "tiling gap +1, unexplained_missing == 1 and the duration in front of the gap no longer reaches the next block (re-encode mismatch +1)", ignore={"timecode_mismatches", "ledger_classes", "defect_classes", "defect_fields", "tiling", "loss", "trajectory_max_e", "trajectory_mean_e"})
     control("M-A6", f"interpolationLength of block 1 of {ac1} := 1536 samples (the real ramp)",
             lambda: (mutate.set_interpolation(a.adm, M("a6.wav"), {ac1: {1: 1536}}, fs), M("a6.wav"))[1],
             lambda s, r: (s["loss"].get("ramp", 0) == base["loss"].get("ramp", 0) - 1
@@ -195,10 +197,10 @@ def main() -> int:
         io, ii = inactive
         control("M-A10", f"importance of inactive block {ii} of {io.channel_format} 0 -> 5",
                 lambda: (mutate.edit_blocks(a.adm, M("a10.wav"), io.channel_format, lambda k, b: b.replace("<importance>0</importance>", "<importance>5</importance>") if k == ii else None), M("a10.wav"))[1],
-                lambda s, r: (s["defect_fields"].get("active", 0) >= 1, s["defect_fields"]), "ledger.value_mismatch{active}",
-                ignore={"ledger_classes", "defect_classes", "defect_fields"})
+                lambda s, r: ("profile-gain-on-active" in s["adm_findings"], s["adm_findings"]),
+                "profile finding profile-gain-on-active (the gain of 0 alone still reads as inactive, so the ledger stays as it was)", ignore={"adm_findings"})
     else:
-        results.append({"id": "M-A10", "description": "inactive block importance 0 -> 5", "fired": None, "metric": "N/T: no inactive block in this file"})
+        results.append({"id": "M-A10", "description": "inactive block importance 0 -> 5", "fired": None, "metric": "N/T: no inactive block behind the first in this file"})
 
     def a11():
         def fn(k, block):
@@ -224,8 +226,8 @@ def main() -> int:
             "exactly one pair not identical, first_diff == 1000", ignore={"pcm_identical", "pcm_first_diff"})
 
     # ---- DAMF controls
-    control("M-D1", "DAMF: the samplePos line of the second event of the first object deleted",
-            lambda: (mutate.damf_edit_text(a.damf, M("d1"), lambda t: _drop_nth_samplepos(t, objs[0].ordinal, scene_damf_id(a.damf, objs[0].ordinal), 1)), M("d1"))[1],
+    control("M-D1", "DAMF: the samplePos line of the first event deleted (a later event inherits it, as in Dolby's files)",
+            lambda: (mutate.damf_edit_text(a.damf, M("d1"), _drop_first_samplepos), M("d1"))[1],
             lambda s, r: ("damf-no-samplepos" in s["damf_findings"], s["damf_findings"]), "damf finding damf-no-samplepos",
             ignore={"damf_findings", "ledger_classes", "defect_classes", "defect_fields", "loss", "trajectory_max_e", "trajectory_mean_e", "pcm_identical", "pcm_pairs", "matrix_confirmed"})
     control("M-D2", "DAMF: pos removed from the first event of the first object",
@@ -259,14 +261,9 @@ def scene_damf_id(damf_base: str, ordinal: int) -> int:
     return _damf.read_atmos(damf_base + ".atmos").object_ids[ordinal - 1]
 
 
-def _drop_nth_samplepos(text: str, _ordinal: int, element_id: int, n: int) -> str:
+def _drop_first_samplepos(text: str) -> str:
     header, events = mutate._split_metadata(text)
-    k = -1
-    for ev in events:
-        if ev[0] == element_id:
-            k += 1
-            if k == n:
-                ev[2] = [l for l in ev[2] if not re.match(r"^\s*samplePos:", l)]
+    events[0][2] = [l for l in events[0][2] if not re.match(r"^\s*samplePos:", l)]
     return mutate._join(header, events)
 
 
