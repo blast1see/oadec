@@ -345,12 +345,21 @@ fn frames_that_sound_at_one_time_are_counted_once() {
 
 /// `blocks` with their timestamps in milliseconds, read to the end.
 fn timed(blocks: &[(Option<i64>, &[u8])]) -> Timestamps {
-    let mut stamps = Stamps::of_ac3();
-    stamps.count_in(1_000_000);
+    timed_in(Stamps::of_ac3(), blocks)
+}
+
+/// [`timed`], of a track whose units `stamps` follows.
+fn timed_in(stamps: Stamps, blocks: &[(Option<i64>, &[u8])]) -> Timestamps {
+    ticked(stamps, 1_000_000, blocks)
+}
+
+/// The same with a step of `tick_ns`, in which the timestamps count.
+fn ticked(mut stamps: Stamps, tick_ns: i64, blocks: &[(Option<i64>, &[u8])]) -> Timestamps {
+    stamps.count_in(tick_ns.unsigned_abs());
     let mut at = 0;
-    for &(ms, bytes) in blocks {
+    for &(ticks, bytes) in blocks {
         stamps.mark(Mark {
-            timestamp_ns: ms.map(|ms| ms * 1_000_000),
+            timestamp_ns: ticks.map(|ticks| ticks * tick_ns),
             ..mark(at)
         });
         stamps.read(bytes);
@@ -488,6 +497,86 @@ fn a_first_timestamp_inside_a_frame_makes_nothing_up() {
         assert_eq!(steps_of(&found), (gap(96), 0));
         assert_eq!(found.drift_ns, Some(0));
     }
+}
+
+/// The same of a TrueHD track: what is missing between its first timestamp and
+/// the first unit that begins with a block is a gap, and the first timestamp
+/// makes nothing up where it is inside a unit.
+#[test]
+fn a_truehd_track_is_measured_from_its_first_timestamp() {
+    let stream = first_of("authored-scene.mlp", 20_000);
+    let mut extractor = Extractor::new();
+    extractor.push(&stream);
+    let units: Vec<Vec<u8>> = std::iter::from_fn(|| extractor.next_unit().unwrap())
+        .map(|unit| unit.bytes)
+        .collect();
+    // 5 ms each, of which the first begins with a major sync
+    let of: Vec<Vec<u8>> = units
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .map(|six| six.concat())
+        .collect();
+    let [a, b, c, d] = [0, 1, 2, 3].map(|k| of[k].as_slice());
+    let timed = |blocks: &[_]| timed_in(Stamps::of_truehd(), blocks);
+    let junk = [0; 100].as_slice();
+    // behind bytes that are none
+    let found = timed(&[
+        (None, junk),
+        (Some(0), junk),
+        (Some(500), a),
+        (Some(505), b),
+    ]);
+    assert_eq!(steps_of(&found), (vec![(0, 500)], 0));
+    assert_eq!((found.first_ns, found.drift_ns), (Some(0), Some(0)));
+    // in the block of the first unit
+    let first = [junk, a].concat();
+    let found = timed(&[(Some(0), &first), (Some(505), b), (Some(510), c)]);
+    assert_eq!(steps_of(&found), (vec![(5, 500)], 0));
+    // units without a major sync before them, which no decoder can begin with
+    let found = timed(&[(Some(0), b), (Some(5), c), (Some(10), a), (Some(15), b)]);
+    assert_eq!(steps_of(&found), (vec![(0, 10)], 0));
+    // behind units, whose sound is before it
+    let found = timed(&[(None, a), (Some(5), junk), (Some(100), a), (Some(105), b)]);
+    assert_eq!(steps_of(&found), (vec![(5, 95)], 0));
+    // a track that is whole but for that one timestamp
+    let found = timed(&[(None, a), (Some(5), b), (Some(10), c), (Some(15), d)]);
+    assert_eq!(steps_of(&found), (vec![], 0));
+    assert_eq!((found.first_ns, found.drift_ns), (Some(5_000_000), Some(0)));
+    // inside a unit, as the time of that or of the next
+    let (half, rest) = b.split_at(units[6].len() / 2);
+    let begun = [a, half].concat();
+    for late in [0, 500] {
+        for first in [5, 6] {
+            let found = timed(&[
+                (None, &begun),
+                (Some(first), rest),
+                (Some(10 + late), c),
+                (Some(15 + late), d),
+            ]);
+            let gap = if late == 0 { vec![] } else { vec![(10, late)] };
+            let (steps, overlaps) = steps_of(&found);
+            assert_eq!((steps.len(), overlaps), (gap.len(), 0), "{first}");
+            for (step, want) in steps.iter().zip(&gap) {
+                assert!(step.0 == want.0 && (step.1 - want.1).abs() <= 1, "{step:?}");
+            }
+        }
+    }
+    // and where the timestamps are finer than a unit is long
+    let fine = |blocks: &[_]| ticked(Stamps::of_truehd(), 100_000, blocks);
+    for first in [50, 58] {
+        let found = fine(&[
+            (None, &begun),
+            (Some(first), rest),
+            (Some(100), c),
+            (Some(150), d),
+        ]);
+        assert_eq!(steps_of(&found), (vec![], 0), "{first}");
+    }
+    let first = [junk, a].concat();
+    let found = fine(&[(Some(0), &first), (Some(45), b), (Some(95), c)]);
+    assert_eq!(steps_of(&found), (vec![(5, 0)], 1));
+    assert_eq!(found.overlaps_ns, 500_000);
 }
 
 /// The header of an E-AC-3 syncframe of two channels, six blocks and `bytes`

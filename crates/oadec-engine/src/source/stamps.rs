@@ -25,15 +25,19 @@ const STEPS: usize = 256;
 const WAITING: usize = 32;
 /// More bytes than the longest unit has.
 const UNIT: usize = 1 << 13;
-/// The same of blocks that begin like a syncframe. They wait for the end of
-/// the longest one and for the sync word behind it: more than there are of the
-/// shortest, whose header alone has eight bytes.
+/// The same of blocks that begin like a syncframe, and of those in an access
+/// unit that has begun. They wait for the end of the longest one and for the
+/// sync word behind it: more than there are of the shortest, whose header alone
+/// has eight bytes.
 const ALIKE: usize = UNIT / 8;
 /// How many bytes without a sync word come before the splitter is asked again
 /// what they are.
 const LOOK: usize = READ_BYTES / 8;
 
 const SECOND: u32 = 1_000_000_000;
+/// So many steps in a row, each shorter than a unit and all on one straight
+/// line, are a clock that is off.
+const EVEN: usize = 8;
 /// The longest drift, in nanoseconds, that no line of a run says.
 const SAID_DRIFT: u64 = 10_000_000;
 
@@ -116,6 +120,8 @@ struct Sound {
     before: i64,
     samples: u64,
     rate: u32,
+    /// The samples of the last unit.
+    unit: u64,
 }
 
 impl Sound {
@@ -125,6 +131,7 @@ impl Sound {
             self.before = self.ns();
             (self.samples, self.rate) = (0, rate);
         }
+        self.unit = samples;
         self.samples = self.samples.saturating_add(samples);
         let rate = u64::from(rate);
         if self.samples >= rate {
@@ -140,6 +147,12 @@ impl Sound {
         let part = self.samples * u64::from(SECOND);
         let part = part.checked_div(self.rate.into()).unwrap_or(0);
         self.before.saturating_add_unsigned(part)
+    }
+
+    /// The time of the last unit.
+    fn unit_ns(&self) -> u64 {
+        let long = self.unit.saturating_mul(SECOND.into());
+        long.checked_div(self.rate.into()).unwrap_or(0)
     }
 }
 
@@ -160,7 +173,6 @@ impl Stamps {
     pub fn of_ac3() -> Self {
         Self::new(Units::Ac3(Ac3 {
             splitter: Splitter::new(READ_BYTES),
-            start: None,
             before: 0,
             last: 0,
             half: false,
@@ -179,10 +191,13 @@ impl Stamps {
             sound: Sound::default(),
             next: None,
             marks: VecDeque::new(),
+            start: None,
             from: None,
             first: None,
             at: None,
+            sound_at: 0,
             left: None,
+            run: Run::default(),
             found: Timestamps::of("units"),
         };
         Self { units, line }
@@ -249,11 +264,13 @@ impl Stamps {
             };
         }
         found.sound_ns = Some(line.sound.ns());
-        let mut last = line.at;
+        let (mut last, mut run) = (line.at, line.run.clone());
+        // nothing is behind it that says it is a stray one
         if let Some(step) = line.left {
-            found.step(step);
+            run.step(step, line.sound_at, line.sound.unit_ns(), &mut found);
             last = Some(step.line());
         }
+        run.end(&mut found);
         // one timestamp is where it is, and runs nowhere
         if let (2.., Some(first), Some(last)) = (found.blocks, line.first, last) {
             let ran = last.saturating_sub(first);
@@ -273,6 +290,9 @@ struct Line {
     next: Option<Mark>,
     /// The blocks that may begin with a unit.
     marks: VecDeque<Mark>,
+    /// The first block with a timestamp, until the units are followed past the
+    /// place in the track where it begins: that place, and the timestamp.
+    start: Option<(u64, i64)>,
     /// Between which two the first of the next is, where the first timestamp
     /// is of a block before the first stamp.
     from: Option<(i64, i64)>,
@@ -280,9 +300,12 @@ struct Line {
     /// goes on from the one before it.
     first: Option<i64>,
     at: Option<i64>,
+    /// The sound before the last of these.
+    sound_at: i64,
     /// A stamp that left the line; what follows it says whether the sound did
     /// or the stamp alone.
     left: Option<Step>,
+    run: Run,
     /// What is counted up to here, and why that is no measurement.
     found: Timestamps,
 }
@@ -293,6 +316,7 @@ impl Line {
         let mark = self.next.take()?;
         if self.found.first_ns.is_none() {
             self.found.first_ns = mark.timestamp_ns;
+            self.start = mark.timestamp_ns.map(|ns| (mark.track_offset, ns));
         }
         self.found.last_ns = mark.timestamp_ns.or(self.found.last_ns);
         Some(mark)
@@ -301,7 +325,7 @@ impl Line {
     /// The block `mark` waits for a unit, with up to `most` of them. Where one
     /// has `begun` and is still to end, the block begins in it.
     fn wait(&mut self, mark: Mark, most: usize, begun: bool) {
-        if self.marks.len() == most {
+        if self.marks.len() >= most {
             self.found.unmatched_blocks += 1;
             if begun {
                 return;
@@ -327,6 +351,19 @@ impl Line {
         }
     }
 
+    /// The units are followed up to the byte `done` of the track. The last one
+    /// ends there with the sound `before` it, or what lies there is none.
+    fn reach(&mut self, done: u64, before: Option<i64>) {
+        if let Some((_, ns)) = self.start.take_if(|(at, _)| *at < done) {
+            // what is missing from there to the first stamp is a gap. In
+            // a unit it may be the time of that or of what is behind it
+            let to = |sound: i64| ns.saturating_sub(sound);
+            let sound = self.sound.ns();
+            self.from = Some((to(sound), to(before.unwrap_or(sound))));
+        }
+        self.pass(done);
+    }
+
     /// A unit begins at the byte `at` of the track.
     fn begin(&mut self, at: u64) {
         self.pass(at);
@@ -349,15 +386,22 @@ impl Line {
         let tick_ns = self.found.tick_ns;
         let on = |line: i64| here.abs_diff(line) <= tick_ns;
         if let Some(step) = self.left.take() {
-            if on(line) {
+            // one that leaves it again the same way bears the step out as well:
+            // there can be one at each of two blocks. One that turns back does
+            // not, and is held against the line the sound was on
+            let further = (here > step.line()) == (step.length_ns > 0);
+            if on(line) || !on(step.line()) && !further {
                 self.found.stray_timestamps += 1;
             } else {
-                self.found.step(step);
+                let unit_ns = self.sound.unit_ns();
+                self.run.step(step, self.sound_at, unit_ns, &mut self.found);
                 line = step.line();
+                self.sound_at = step.sound_ns;
             }
         }
         if on(line) {
             line = here;
+            self.sound_at = sound_ns;
         } else {
             self.left = Some(Step {
                 track_offset: mark.track_offset,
@@ -368,6 +412,72 @@ impl Line {
             });
         }
         self.at = Some(line);
+    }
+}
+
+/// Steps that may be a clock that is off by more than a step of the timestamps
+/// from one block to the next. No unit is missing at a step that is shorter than
+/// one; where many of those lie on a straight line, the timestamps run away from
+/// the sound evenly, and that is drift.
+#[derive(Debug, Clone, Default)]
+struct Run {
+    /// The sound before the stamp it begins behind, and where that one lies
+    /// beside it.
+    from: (i64, i64),
+    /// How steep a line through there can be that no stamp at a step is further
+    /// from than rounding.
+    least: f64,
+    most: f64,
+    count: usize,
+    /// The steps, as long as they are too few.
+    held: Vec<Step>,
+}
+
+impl Run {
+    /// The next step, which has the stamp behind `sound_ns` of sound before it.
+    fn step(&mut self, step: Step, sound_ns: i64, unit_ns: u64, found: &mut Timestamps) {
+        let to = (step.sound_ns, step.line());
+        if step.length_ns.unsigned_abs() >= unit_ns {
+            if self.count < EVEN {
+                self.end(found);
+            }
+            // the drift goes on from behind it
+            self.from = to;
+            found.step(step);
+            return;
+        }
+        let from = (sound_ns, step.line().saturating_sub(step.length_ns));
+        if self.count == 0 || !self.passes(from, found.tick_ns) || !self.passes(to, found.tick_ns) {
+            self.end(found);
+            self.from = from;
+            (self.least, self.most) = (f64::NEG_INFINITY, f64::INFINITY);
+            self.passes(to, found.tick_ns);
+        }
+        self.count += 1;
+        if self.count < EVEN {
+            self.held.push(step);
+        } else {
+            self.held.clear();
+        }
+    }
+
+    /// Whether a line goes past the stamp at `to` as well.
+    fn passes(&mut self, to: (i64, i64), tick_ns: u64) -> bool {
+        let sound = to.0.saturating_sub(self.from.0) as f64;
+        let off = to.1.saturating_sub(self.from.1) as f64;
+        if sound > 0.0 {
+            // the sound is rounded too
+            let tick = tick_ns as f64 + 1.0;
+            self.least = self.least.max((off - tick) / sound);
+            self.most = self.most.min((off + tick) / sound);
+        }
+        self.least <= self.most
+    }
+
+    /// It goes on no further: too few steps are each what it is.
+    fn end(&mut self, found: &mut Timestamps) {
+        self.held.drain(..).for_each(|step| found.step(step));
+        self.count = 0;
     }
 }
 
@@ -388,9 +498,6 @@ enum Units {
 #[derive(Debug)]
 struct Ac3 {
     splitter: Splitter,
-    /// The first block with a timestamp, until the splitter is past the place
-    /// in the track where it begins: that place, and the timestamp.
-    start: Option<(u64, i64)>,
     /// The sound before the unit the splitter is in, or, behind bytes that are
     /// none, all there is.
     before: i64,
@@ -415,11 +522,7 @@ impl Ac3 {
         // a frame begins with a sync word, so a block that does not is none's.
         // The others wait, also in a frame that has begun: with a header that
         // is wrong it is none, and they are the frames
-        let silent = line.found.first_ns.is_none();
         if let Some(mark) = line.enter() {
-            if silent {
-                self.start = mark.timestamp_ns.map(|ns| (mark.track_offset, ns));
-            }
             self.half = bytes == [0x0b];
             if self.half || bytes.starts_with(&[0x0b, 0x77]) {
                 line.wait(mark, ALIKE, false);
@@ -465,13 +568,7 @@ impl Ac3 {
                 Split::Lost(_) => continue,
                 Split::Wait | Split::End => break,
             };
-            if let Some((_, ns)) = self.start.take_if(|(at, _)| *at < done) {
-                // what is missing from there to the first stamp is a gap. In
-                // a unit it may be the time of that or of what is behind it
-                let to = |sound: i64| ns.saturating_sub(sound);
-                line.from = Some((to(line.sound.ns()), to(self.before)));
-            }
-            line.pass(done);
+            line.reach(done, Some(self.before));
         }
     }
 }
@@ -496,7 +593,10 @@ impl TrueHd {
     fn read(&mut self, mut bytes: &[u8], line: &mut Line) {
         if let Some(mark) = line.enter() {
             let begun = self.framer.is_locked() && !self.held.is_empty();
-            line.wait(mark, WAITING, begun);
+            // a unit that has begun can turn out to be none, and the blocks in
+            // it to be units: they go on waiting until that is found
+            let many = begun || line.marks.len() > WAITING;
+            line.wait(mark, if many { ALIKE } else { WAITING }, begun);
         }
         while !self.held.is_empty() {
             let (before, n) = (self.held.len(), bytes.len().min(UNIT));
@@ -531,7 +631,12 @@ impl TrueHd {
         while at.pos < bytes.len()
             && let Ok(Some(unit)) = self.framer.next_frame(&mut at, at_end)
         {
-            let start = unit.range.start;
+            let (start, end) = (unit.range.start, unit.range.end);
+            let first = line.start.is_some();
+            if first {
+                line.reach(self.at + start as u64, None);
+            }
+            let before = first.then(|| line.sound.ns());
             if unit.has_major_sync {
                 let sync = self.framer.major_sync();
                 self.time = sync.and_then(|of| of.samples_per_au().zip(of.sampling_frequency()));
@@ -539,6 +644,9 @@ impl TrueHd {
             line.begin(self.at + start as u64);
             if let Some((samples, rate)) = self.time {
                 line.sound.add(samples.into(), rate);
+            }
+            if first {
+                line.reach(self.at + end as u64, before);
             }
         }
         let done = at.pos;
