@@ -257,8 +257,12 @@ bytes, and they are far longer. A frame that breaks the limit is damage of its
 block, so a track is never more than nine times what the file holds of it.
 
 `Tracks` has to come before the first cluster in a pipe. In a file it may be
-anywhere a `SeekHead` leads to. `Cues`, `Tags`, `Chapters` and `Attachments`
-are passed over unread.
+anywhere in the `Segment` a `SeekHead` leads to. A `Segment` of unknown size
+ends where another file begins, so for a place behind the first cluster the
+elements up to there are gone over first. What a `SeekHead` names in the next
+file, or behind damage that hides where this one ends, is not read. The same
+goes for `Info`. `Cues`, `Tags`, `Chapters` and `Attachments` are passed over
+unread.
 
 ### An element that is there twice
 

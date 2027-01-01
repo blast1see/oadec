@@ -734,6 +734,87 @@ fn a_list_of_tracks_in_the_next_file_is_not_looked_for() {
     }
 }
 
+/// Nor where a cluster of the file comes first, of whatever size: what is
+/// behind the end of the `Segment` is not taken for its own, the list of tracks
+/// and the scale of the timestamps alike. What is before that end is, also in
+/// a `Segment` of unknown size.
+#[test]
+fn a_cluster_does_not_open_the_way_into_the_next_file() {
+    let sound = [uint(TIMESTAMP, 0), plain(b"sound")].concat();
+    let group = el(BLOCK_GROUP, &el(BLOCK, &block(1, 0, Lacing::None, &[b"s"])));
+    let open = el_unknown(CLUSTER, &sound);
+    let media = [
+        el(CLUSTER, &sound),
+        open.clone(),
+        [&open[..], &group, &el(VOID, &[0; 9])].concat(),
+        // more than is read ahead, in one cluster and in many
+        el(
+            CLUSTER,
+            &[sound.clone(), el(VOID, &vec![0; 200_000])].concat(),
+        ),
+        [open, el(CUES, &vec![0; 70_000])].concat().repeat(3),
+    ];
+    let tracks = el(TRACKS, &ac3());
+    let next = segment(&[info(7_000_000), tracks.clone(), cluster(0, &[plain(b"x")])]);
+    let place = |id: u32| {
+        let found = next.windows(4).position(|of| of == id.to_be_bytes());
+        found.unwrap() as u64
+    };
+    let front = el(SEEK_HEAD, &seek(TRACKS, 0)).len() as u64;
+    // alone, and with the next file behind it
+    let files = |body: &[&[u8]]| {
+        let own = [ebml(), el_unknown(SEGMENT, &body.concat())].concat();
+        [own.clone(), [own, next.clone()].concat()].map(Cursor::new)
+    };
+    for (k, media) in media.iter().enumerate() {
+        let behind = front + media.len() as u64;
+        let seeks = el(SEEK_HEAD, &seek(TRACKS, behind + place(TRACKS)));
+        for file in files(&[&seeks, media]) {
+            let error = Demux::probe_seekable(file).unwrap_err();
+            assert_eq!(fault(&error), Fault::NoTracks, "{k}");
+        }
+        let seeks = el(SEEK_HEAD, &seek(TRACKS, behind));
+        for file in files(&[&seeks, media, &tracks]) {
+            assert!(Demux::probe_seekable(file).is_ok(), "{k}");
+        }
+        // the scale, which a pipe does without
+        let behind = behind + tracks.len() as u64;
+        let seeks = el(SEEK_HEAD, &seek(INFO, behind + place(INFO)));
+        for file in files(&[&seeks, &tracks, media]) {
+            assert!(read(file.get_ref(), 1).clean, "{k}");
+            let demux = Demux::probe_seekable(file).unwrap();
+            assert_eq!(demux.timestamp_scale_ns(), None, "{k}");
+        }
+        let seeks = el(SEEK_HEAD, &seek(INFO, behind));
+        for file in files(&[&seeks, &tracks, media, &info(3_000_000)]) {
+            let demux = Demux::probe_seekable(file).unwrap();
+            assert_eq!(demux.timestamp_scale_ns(), Some(3_000_000), "{k}");
+        }
+    }
+}
+
+/// Where damage hides how far a `Segment` of unknown size goes, nothing behind
+/// it is known to be of the file.
+#[test]
+fn what_is_behind_damage_is_not_known_to_be_of_the_file() {
+    let front = el(SEEK_HEAD, &seek(TRACKS, 0)).len() as u64;
+    let sound = el_unknown(CLUSTER, &plain(b"sound"));
+    for (broken, found) in [
+        (vec![], true),
+        // no id, an unknown size where there is none, and one past the end
+        (vec![0; 300], false),
+        (el_unknown(CUES, &[0; 300]), false),
+        (el_sized(CUES, 1 << 40, &[0; 300])[..200].to_vec(), true),
+    ] {
+        let at = front + (sound.len() + broken.len()) as u64;
+        let seeks = el(SEEK_HEAD, &seek(TRACKS, at));
+        let body = [seeks, sound.clone(), broken, el(TRACKS, &ac3())];
+        let file = [ebml(), el_unknown(SEGMENT, &body.concat())].concat();
+        let demux = Demux::probe_seekable(Cursor::new(&file));
+        assert_eq!(demux.is_ok(), found, "{at}");
+    }
+}
+
 /// A loop is no matter where `Tracks` stands before the clusters, and an
 /// index is passed over: it is not even looked into.
 #[test]

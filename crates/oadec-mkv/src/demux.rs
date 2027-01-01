@@ -114,6 +114,7 @@ impl<R: Read> Demux<R> {
             tracks: None,
             timestamp_scale: None,
             places: Vec::new(),
+            own: 0,
         };
         head.read(&mut input)?;
         Ok(Self {
@@ -179,6 +180,8 @@ struct Head {
     timestamp_scale: Option<u64>,
     /// Never more than [`limits::SEEKS`], and no place twice.
     places: Vec<Place>,
+    /// Everything before this is in the `Segment`.
+    own: u64,
 }
 
 impl Head {
@@ -207,11 +210,8 @@ impl Head {
                     clusters = true;
                     break;
                 }
-                // the next file: what a `SeekHead` names there is not of this
-                Some(Home::Root) if end.is_none() => {
-                    self.segment.end = Some(header.at);
-                    break;
-                }
+                // the next file
+                Some(Home::Root) if end.is_none() => break,
                 Some(Home::Segment | Home::Anywhere) | None => {}
                 Some(_) => return Err(Error::damaged(header.at, Fault::Misplaced)),
             }
@@ -224,6 +224,7 @@ impl Head {
         }
         if input.seekable() {
             let back = input.offset();
+            self.own = back;
             self.follow(input)?;
             input.jump(back)
         } else if self.tracks.is_none() && clusters {
@@ -322,7 +323,7 @@ impl Head {
             && (self.tracks.is_none() || self.timestamp_scale.is_none())
         {
             next += 1;
-            if !input.holds(place.at) || self.segment.end.is_some_and(|end| place.at >= end) {
+            if !input.holds(place.at) || !self.has(input, place.at)? {
                 continue;
             }
             input.jump(place.at)?;
@@ -342,5 +343,38 @@ impl Head {
             }
         }
         Ok(())
+    }
+
+    /// Whether the byte `at` is in the `Segment`. One of unknown size goes on
+    /// up to the next file, so the elements before the byte are gone over from
+    /// where the head was read to. Where one of them is damaged it is not known how
+    /// far the `Segment` goes, and the byte is not taken for one of its own.
+    fn has<R: Read>(&mut self, input: &mut Input<R>, at: u64) -> Result<bool, Error> {
+        if self.segment.end.is_none() && self.own <= at {
+            input.jump(self.own)?;
+        }
+        while self.segment.end.is_none() && self.own <= at {
+            let header = match input.header(None) {
+                Ok(Some(header)) => header,
+                Err(error @ Error::Io { .. }) => return Err(error),
+                _ => return Ok(false),
+            };
+            match header.end {
+                _ if home(header.id) == Some(Home::Root) => self.segment.end = Some(header.at),
+                Some(end) => {
+                    self.own = end;
+                    if end <= at {
+                        input.skip_to(end)?;
+                    }
+                }
+                // what is in it is gone over as well
+                None if header.id == id::CLUSTER => {
+                    input.enter(&header);
+                    self.own = header.data;
+                }
+                None => return Ok(false),
+            }
+        }
+        Ok(self.segment.end.is_none_or(|end| at < end))
     }
 }
