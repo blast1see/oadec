@@ -6,6 +6,60 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- The example `object_render` plays the channels an E-AC-3 stream has before its
+  first JOC objects, where it refused such a stream.
+- A render from standard input that begins with more than 64 MiB in which no
+  frame is found, and then has channels alone before its first JOC objects, is
+  written with exit code 7. It was refused with 2.
+
+### Fixed
+
+- `--render` keeps the objects of an E-AC-3 stream where metadata of another
+  programme comes before them or behind a first payload without an update. They
+  were silent to the end of the stream. DAMF and ADM output had lost the
+  metadata of the whole stream in the second case.
+- Where JOC objects begin again behind a part of channels alone, a render no
+  longer plays the end of the objects before from places they had left.
+- A render from standard input says so where channels alone behind 64 MiB of
+  damage are silent.
+- An object output or a render of a TrueHD file is judged by the file it began
+  with. The checks beside the decode opened the input by its name at a time of
+  their own: one deleted or replaced by then left whole sound with exit 2 and no
+  report, or the verdict of another file. They now open it before the decode
+  begins. Peak memory grows by about 8 MiB, whatever the length.
+- On Windows, a report or an output named as a data stream of the input
+  (`moved.thd:name`) is refused under every name the input has by then, a
+  read-only input too. Where the input is a data stream itself
+  (`carrier.bin:in`), its file and the other streams of it are refused: writing
+  over the file took the input with it. A dot or a space before the colon is
+  taken as part of the name, as Windows takes it.
+- In a Matroska file of unknown size a `SeekHead` no longer leads to the tracks,
+  or the timestamp scale, of the file behind it where a cluster came first. It
+  leads only to a place where an element begins: not into another element, and
+  not behind damage or an element longer than the file.
+- The timestamps report tells a stray timestamp from a gap by the one behind it,
+  and a clock that is off by more than a step a block as drift and not as many
+  gaps. A gap before the first unit of the sound is not taken for drift where
+  such a clock comes behind it.
+- TrueHD: what is missing between the first timestamp and the first unit that
+  begins with a block is reported as a gap.
+- A list of very many missing parts is told in constant time.
+- `object_stream`: a JOC or OAMD payload that is broken before the objects of an
+  E-AC-3 stream begin is told as `Damaged` and counted in `errors`, also where
+  the stream is then refused. So are damage of a substream that is not the
+  metadata carrier, a dependent frame that does not decode and, behind channels
+  alone, a JOC payload that is declared and missing. Nothing was said of them.
+- `object_stream`: groups of channels alone that are delivered as silence,
+  behind damage before the first objects, are told once as `Damaged`, with their
+  number, where the objects come in.
+- `object_stream`: a first payload of another programme no longer makes the
+  reader call the sound ones behind it `Damaged`.
+- The example `object_render` no longer falls silent where an E-AC-3 stream has
+  metadata with an object more or less before its own first update.
+- The hidden `--joc-tap` names the input when it is gone before its pass.
+
 ## [0.24.0] - 2027-01-01
 
 ### Breaking
