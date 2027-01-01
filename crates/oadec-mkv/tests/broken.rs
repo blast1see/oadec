@@ -6,7 +6,9 @@
 mod common;
 mod harness;
 
+use std::cell::Cell;
 use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -655,19 +657,27 @@ fn a_cut_behind_a_seek_head_is_met_at_the_end_of_the_track() {
 }
 
 /// An input that says it is as long as an offset can be, and has an element
-/// at its very end.
+/// at its very end, behind others as long as one can be.
 #[test]
 fn an_offset_that_would_run_over_is_no_place() {
     struct Endless {
         head: Vec<u8>,
         at: u64,
+        reached: Rc<Cell<bool>>,
     }
+    const LAST: u64 = u64::MAX - 5;
     impl Read for Endless {
         fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
             let from = (self.at as usize).min(self.head.len());
-            let far: &[u8] = &[0x15, 0x49, 0xa9, 0x66, 1, 0, 0, 0, 0, 0, 0, 1];
-            let bytes = if self.at > 1 << 40 {
-                far
+            let far = if self.at >= LAST {
+                self.reached.set(true);
+                vec![0x15, 0x49, 0xa9, 0x66, 1, 0, 0, 0, 0, 0, 0, 1]
+            } else {
+                let size = (LAST - self.at).saturating_sub(9).min((1 << 56) - 2);
+                [&[0xec][..], &(1 << 56 | size).to_be_bytes(), &[0; 3]].concat()
+            };
+            let bytes = if self.at >= self.head.len() as u64 {
+                &far
             } else {
                 &self.head[from..]
             };
@@ -689,13 +699,20 @@ fn an_offset_that_would_run_over_is_no_place() {
     }
     let segment = (ebml().len() + 5) as u64;
     let body = [
-        el(SEEK_HEAD, &seek(INFO, u64::MAX - 5 - segment)),
+        el(SEEK_HEAD, &seek(INFO, LAST - segment)),
         el(TRACKS, &ac3()),
         cluster(0, &[plain(b"sound")]),
     ];
     let head = [ebml(), el_unknown(SEGMENT, &body.concat())].concat();
-    let demux = Demux::probe_seekable(Endless { head, at: 0 }).unwrap();
+    let reached = Rc::new(Cell::new(false));
+    let input = Endless {
+        head,
+        at: 0,
+        reached: reached.clone(),
+    };
+    let demux = Demux::probe_seekable(input).unwrap();
     assert_eq!(demux.timestamp_scale_ns(), None);
+    assert!(reached.get());
 }
 
 /// A file without a list of tracks is told from one that has it at its end.
@@ -801,10 +818,11 @@ fn what_is_behind_damage_is_not_known_to_be_of_the_file() {
     let sound = el_unknown(CLUSTER, &plain(b"sound"));
     for (broken, found) in [
         (vec![], true),
-        // no id, an unknown size where there is none, and one past the end
+        // no id, an unknown size where there is none, and one past the end of
+        // the file
         (vec![0; 300], false),
         (el_unknown(CUES, &[0; 300]), false),
-        (el_sized(CUES, 1 << 40, &[0; 300])[..200].to_vec(), true),
+        (el_sized(CUES, 1 << 40, &[0; 300])[..200].to_vec(), false),
     ] {
         let at = front + (sound.len() + broken.len()) as u64;
         let seeks = el(SEEK_HEAD, &seek(TRACKS, at));
@@ -813,6 +831,127 @@ fn what_is_behind_damage_is_not_known_to_be_of_the_file() {
         let demux = Demux::probe_seekable(Cursor::new(&file));
         assert_eq!(demux.is_ok(), found, "{at}");
     }
+}
+
+/// An element that says it is longer than the file does not open the way into
+/// the next one, and neither does one that a `SeekHead` names itself.
+#[test]
+fn an_element_that_is_cut_hides_the_next_file() {
+    let tracks = el(TRACKS, &ac3());
+    let next = segment(&[info(7_000_000), tracks.clone(), cluster(0, &[plain(b"x")])]);
+    let place = |id: u32| {
+        let found = next.windows(4).position(|of| of == id.to_be_bytes());
+        found.unwrap() as u64
+    };
+    let sound = cluster(0, &[plain(b"sound")]);
+    let of = |body: &[&[u8]]| {
+        let own = [ebml(), el_unknown(SEGMENT, &body.concat())].concat();
+        [own, next.clone()].concat()
+    };
+    let front = el(SEEK_HEAD, &seek(TRACKS, 0)).len() as u64;
+    let long = &el_sized(CUES, 1 << 40, &[0; 300])[..200];
+    let behind = front + (sound.len() + long.len()) as u64;
+    let file = of(&[
+        &el(SEEK_HEAD, &seek(TRACKS, behind + place(TRACKS))),
+        &sound,
+        long,
+    ]);
+    let error = Demux::probe_seekable(Cursor::new(&file)).unwrap_err();
+    assert_eq!(fault(&error), Fault::NoTracks);
+    // the scale alone: a pipe goes without it, and a file says the same
+    let behind = behind + tracks.len() as u64;
+    let file = of(&[
+        &el(SEEK_HEAD, &seek(INFO, behind + place(INFO))),
+        &tracks,
+        &sound,
+        long,
+    ]);
+    let pipe = Demux::probe(&file[..]).unwrap();
+    let demux = Demux::probe_seekable(Cursor::new(&file)).unwrap();
+    assert_eq!(demux.timestamp_scale_ns(), None);
+    assert_eq!(pipe.timestamp_scale_ns(), None);
+    // the cut one is visited first
+    let cut = &el_sized(INFO, 1 << 40, &[0; 60])[..40];
+    let two = |at: u64, next: u64| el(SEEK_HEAD, &[seek(INFO, at), seek(TRACKS, next)].concat());
+    let front = two(0, 0).len() as u64 + sound.len() as u64;
+    let file = of(&[
+        &two(front, front + cut.len() as u64 + place(TRACKS)),
+        &sound,
+        cut,
+    ]);
+    let error = Demux::probe_seekable(Cursor::new(&file)).unwrap_err();
+    assert_eq!(fault(&error), Fault::NoTracks);
+}
+
+/// What is inside another element is none of the `Segment` where its size is
+/// not known: a file and a pipe find the same, and nothing of the next file is
+/// taken for a part of this one.
+#[test]
+fn a_place_inside_an_element_is_no_place() {
+    let front = el(SEEK_HEAD, &seek(TRACKS, 0)).len() as u64;
+    let next = segment(&[el(TRACKS, &ac3()), cluster(0, &[plain(b"x")])]);
+    let sound = cluster(0, &[plain(b"sound")]);
+    let whole = el(TRACKS, &ac3());
+    // all of it there, and the last of it in the next file
+    for inside in [whole.clone(), el_sized(TRACKS, next.len() as u64, &[])] {
+        let void = el(VOID, &inside);
+        let at = (void.len() - inside.len()) as u64;
+        let of = |at: u64, body: &[&[u8]]| {
+            let seeks = el(SEEK_HEAD, &seek(TRACKS, front + at));
+            let own = [
+                ebml(),
+                el_unknown(SEGMENT, &[&seeks, &body.concat()[..]].concat()),
+            ];
+            [own.concat(), next.clone()].concat()
+        };
+        let file = of(at, &[&void]);
+        let pipe = Demux::probe(&file[..]).unwrap_err();
+        let error = Demux::probe_seekable(Cursor::new(&file)).unwrap_err();
+        assert_eq!(error.to_string(), pipe.to_string());
+        assert_eq!(fault(&error), Fault::NoTracks);
+        // a cluster ends what a pipe can look for
+        let behind = at + sound.len() as u64;
+        for file in [of(at, &[&void, &sound]), of(behind, &[&sound, &void])] {
+            let error = Demux::probe_seekable(Cursor::new(&file)).unwrap_err();
+            assert_eq!(fault(&error), Fault::NoTracks);
+        }
+    }
+}
+
+/// Nor is what comes behind the header of the next file, before its `Segment`.
+#[test]
+fn a_place_behind_the_next_header_is_no_place() {
+    let sound = cluster(0, &[plain(b"sound")]);
+    let front = el(SEEK_HEAD, &seek(TRACKS, 0)).len() as u64;
+    for sound in [&sound[..], &[]] {
+        let at = front + (sound.len() + ebml().len()) as u64;
+        let body = [&el(SEEK_HEAD, &seek(TRACKS, at)), sound].concat();
+        let own = [ebml(), el_unknown(SEGMENT, &body)].concat();
+        let file = [own, ebml(), el(TRACKS, &ac3())].concat();
+        let error = Demux::probe_seekable(Cursor::new(&file)).unwrap_err();
+        assert_eq!(fault(&error), Fault::NoTracks);
+    }
+}
+
+/// Places are visited as they come, also where a later one is before the last.
+#[test]
+fn a_place_before_the_last_one_is_found() {
+    let two = |info: u64, tracks: u64| {
+        let both = [seek(INFO, info), seek(TRACKS, tracks)].concat();
+        el(SEEK_HEAD, &both)
+    };
+    let sound = el_unknown(CLUSTER, &[uint(TIMESTAMP, 0), plain(b"sound")].concat());
+    let tracks = el(TRACKS, &ac3());
+    let front = (two(0, 0).len() + sound.len()) as u64;
+    let body = [
+        two(front + tracks.len() as u64, front),
+        sound,
+        tracks,
+        info(3_000_000),
+    ];
+    let file = [ebml(), el_unknown(SEGMENT, &body.concat())].concat();
+    let demux = Demux::probe_seekable(Cursor::new(&file)).unwrap();
+    assert_eq!(demux.timestamp_scale_ns(), Some(3_000_000));
 }
 
 /// A loop is no matter where `Tracks` stands before the clusters, and an

@@ -114,7 +114,6 @@ impl<R: Read> Demux<R> {
             tracks: None,
             timestamp_scale: None,
             places: Vec::new(),
-            own: 0,
         };
         head.read(&mut input)?;
         Ok(Self {
@@ -180,8 +179,6 @@ struct Head {
     timestamp_scale: Option<u64>,
     /// Never more than [`limits::SEEKS`], and no place twice.
     places: Vec<Place>,
-    /// Everything before this is in the `Segment`.
-    own: u64,
 }
 
 impl Head {
@@ -224,7 +221,6 @@ impl Head {
         }
         if input.seekable() {
             let back = input.offset();
-            self.own = back;
             self.follow(input)?;
             input.jump(back)
         } else if self.tracks.is_none() && clusters {
@@ -316,14 +312,20 @@ impl Head {
     }
 
     /// Visits the places until the tracks and the timestamp scale are known.
-    /// What is there counts, and not what was promised.
+    /// What is there counts, and not what was promised. The head was read up to
+    /// where the input is: in a `Segment` of unknown size all that begins before
+    /// that is known.
     fn follow<R: Read>(&mut self, input: &mut Input<R>) -> Result<(), Error> {
-        let mut next = 0;
+        let back = input.offset();
+        let (mut next, mut own) = (0, back);
         while let Some(&place) = self.places.get(next)
             && (self.tracks.is_none() || self.timestamp_scale.is_none())
         {
             next += 1;
-            if !input.holds(place.at) || !self.has(input, place.at)? {
+            if place.at < own {
+                own = back;
+            }
+            if !input.holds(place.at) || !self.has(input, &mut own, place.at)? {
                 continue;
             }
             input.jump(place.at)?;
@@ -345,36 +347,33 @@ impl Head {
         Ok(())
     }
 
-    /// Whether the byte `at` is in the `Segment`. One of unknown size goes on
-    /// up to the next file, so the elements before the byte are gone over from
-    /// where the head was read to. Where one of them is damaged it is not known how
-    /// far the `Segment` goes, and the byte is not taken for one of its own.
-    fn has<R: Read>(&mut self, input: &mut Input<R>, at: u64) -> Result<bool, Error> {
-        if self.segment.end.is_none() && self.own <= at {
-            input.jump(self.own)?;
+    /// Whether the place `at` is one of the `Segment`. One of unknown size goes
+    /// on up to the next file, so the elements are gone over from `own`, where
+    /// one of them begins, and one has to begin at `at` too: what is inside
+    /// another is not looked for, and where one is damaged or longer than the
+    /// file it is not known how far the `Segment` goes.
+    fn has<R: Read>(&self, input: &mut Input<R>, own: &mut u64, at: u64) -> Result<bool, Error> {
+        if let Some(end) = self.segment.end {
+            return Ok(at < end);
         }
-        while self.segment.end.is_none() && self.own <= at {
+        if at < *own {
+            return Ok(false);
+        }
+        input.jump(*own)?;
+        loop {
             let header = match input.header(None) {
-                Ok(Some(header)) => header,
+                Ok(Some(header)) if home(header.id) != Some(Home::Root) => header,
                 Err(error @ Error::Io { .. }) => return Err(error),
                 _ => return Ok(false),
             };
             match header.end {
-                _ if home(header.id) == Some(Home::Root) => self.segment.end = Some(header.at),
-                Some(end) => {
-                    self.own = end;
-                    if end <= at {
-                        input.skip_to(end)?;
-                    }
-                }
+                _ if header.at == at => return Ok(true),
+                Some(end) if end <= at => input.skip_to(end)?,
                 // what is in it is gone over as well
-                None if header.id == id::CLUSTER => {
-                    input.enter(&header);
-                    self.own = header.data;
-                }
-                None => return Ok(false),
+                None if header.id == id::CLUSTER => input.enter(&header),
+                _ => return Ok(false),
             }
+            *own = input.offset();
         }
-        Ok(self.segment.end.is_none_or(|end| at < end))
     }
 }

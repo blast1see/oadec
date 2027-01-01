@@ -280,9 +280,10 @@ block, so a track is never more than nine times what the file holds of it.
 anywhere in the `Segment` a `SeekHead` leads to. A `Segment` of unknown size
 ends where another file begins, so for a place behind the first cluster the
 elements up to there are gone over first. What a `SeekHead` names in the next
-file, or behind damage that hides where this one ends, is not read. The same
-goes for `Info`. `Cues`, `Tags`, `Chapters` and `Attachments` are passed over
-unread.
+file, or behind damage or an element longer than the file, which hide where this
+one ends, is not read. Neither is what it names inside another element of such a
+`Segment`, which a pipe does not find either. The same goes for `Info`. `Cues`,
+`Tags`, `Chapters` and `Attachments` are passed over unread.
 
 ### An element that is there twice
 
