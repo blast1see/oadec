@@ -2623,6 +2623,20 @@ second line"
             wrong.extend(check(&told, at + 200));
         }
         assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+        // the trims of what holds nowhere are not taken, nor counted
+        for last in [200, 150, 100] {
+            let path = dir.join("trims.pcm");
+            let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+            for from in [100, 200] {
+                w.begin_anew(from);
+            }
+            w.note_payload(&payload, 200.into());
+            w.begin_anew(last);
+            w.write_frames(std::iter::repeat_n(&row[..], 300), 1)
+                .unwrap();
+            assert_eq!(w.trim_changes, 0, "{last}");
+            w.finish().unwrap();
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
