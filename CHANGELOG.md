@@ -42,6 +42,14 @@ Semantic Versioning.
   or the timestamp scale, of the file behind it where a cluster came first. It
   leads only to a place where an element begins: not into another element, and
   not behind damage or an element longer than the file.
+- A sync word that a read of the file or the pipe cuts in two no longer costs the
+  E-AC-3 frame behind it, where more than 4 MiB without a frame come before it.
+- A dependent E-AC-3 frame that fails its checksum and is of no known substream
+  is told of its group, so that a receiver of objects hears of it.
+- With `--on-layout-change split`, the last frame groups before a dependent
+  substream leaves go over to its channels as they do without a split.
+- `decode` counts the changes of the channel layout in the E-AC-3 groups it
+  leaves out, as `verify` does.
 - The timestamps report tells a stray timestamp from a gap by the one behind it,
   and a clock that is off by more than a step a block as drift and not as many
   gaps: over eight steps or more, each shorter than a unit of the sound, that

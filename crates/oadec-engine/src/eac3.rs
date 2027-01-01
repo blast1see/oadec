@@ -337,11 +337,11 @@ fn frames_between_reads(
         }
         progress.at(base);
         let Some(pos) = find_sync(window, 0) else {
-            on_gap(base, false, window.len() as u64);
-            skipped += window.len() as u64;
-            base += window.len() as u64;
-            buf.clear();
-            at = 0;
+            let none = without_sync(window, eof);
+            on_gap(base, false, none as u64);
+            skipped += none as u64;
+            base += none as u64;
+            at += none;
             if eof {
                 break;
             }
@@ -402,6 +402,12 @@ fn frames_between_reads(
     // `?` on on_frame above.
     progress.finish(base);
     Ok((frames, sync_errors, skipped))
+}
+
+/// How many bytes of `window`, which has no sync word in it, belong to none:
+/// the last may be the first byte of one, unless the stream ends there.
+fn without_sync(window: &[u8], ends: bool) -> usize {
+    window.len() - usize::from(!ends && window.ends_with(&[0x0B]))
 }
 
 /// Gives up the bytes of `buf` before `at`, which have been taken, and reads
@@ -801,13 +807,13 @@ impl Splitter {
                 }
             }
             let Some(pos) = find_sync(self.bytes(lo, known), 0) else {
-                // none in the window: all of it is skipped, once its end is
-                // known
+                // none in the window: it is skipped, once its end is known
                 let Some(end) = self.end() else {
                     return Split::Wait;
                 };
                 self.ended = self.eof;
-                return self.gap(false, end - lo);
+                let none = without_sync(self.bytes(lo, end), self.eof);
+                return self.gap(false, none as u64);
             };
             if pos > 0 {
                 return self.gap(true, pos as u64);
@@ -7027,6 +7033,58 @@ mod tests {
                 whole,
                 "{read_bytes} bytes a read"
             );
+        }
+    }
+
+    /// A sync word cut by the end of what a read gave begins a frame as any
+    /// other does, in a file and in what arrives, whether damage is concealed
+    /// or not. Bytes that only begin as one does are skipped, to the last.
+    #[test]
+    fn r22_p6_a_sync_word_cut_by_a_read_loses_no_frame() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-cli/tests/fixtures/authored-scene.ec3"
+        );
+        let clean = std::fs::read(path).expect("the fixture");
+        let clean = &clean[..5 * 1792];
+        for read_bytes in [4096, 5000, READ_BYTES] {
+            // the first byte of the sync word is the last of a window
+            for windows in [1, 2] {
+                let junk = windows * read_bytes - 1;
+                let mut stream = vec![1; junk];
+                if windows == 2 {
+                    stream[read_bytes - 1] = 0x0B;
+                }
+                stream.extend_from_slice(clean);
+                let at = format!("{windows} reads of {read_bytes}");
+                let file = told_by_the_file(&stream, read_bytes);
+                let frames = file.0.iter().filter(|t| matches!(t, Told::Frame(..)));
+                let want: Vec<_> = (0..5)
+                    .map(|n| Told::Frame((junk + n * 1792) as u64, 1792))
+                    .collect();
+                assert!(frames.eq(&want), "{at}: {:?}", file.0);
+                assert_eq!(file.2, junk as u64, "{at}");
+                for conceals in [false, true] {
+                    for piece in [4099, usize::MAX] {
+                        let splitter = Splitter::new(read_bytes).concealing(conceals);
+                        let split = told_by(splitter, &stream, piece);
+                        assert_eq!(split, file, "{at}, {conceals}, pieces of {piece}");
+                    }
+                }
+            }
+            // and at the end of the stream
+            for more in [0, 1] {
+                let mut stream = vec![1; read_bytes + more];
+                *stream.last_mut().unwrap() = 0x0B;
+                let file = told_by_the_file(&stream, read_bytes);
+                assert_eq!((file.1, file.2), (0, stream.len() as u64));
+                assert_eq!(told_by_the_splitter(&stream, read_bytes, 4099), file);
+            }
+            // which is known before those bytes are looked at
+            let stream = [&clean[..1792], &[1; 20], &[0x0B]].concat();
+            let file = told_by_the_file(&stream, read_bytes);
+            assert_eq!(file.2, stream.len() as u64, "{:?}", file.0);
+            assert_eq!(told_by_the_splitter(&stream, read_bytes, 4099), file);
         }
     }
 
