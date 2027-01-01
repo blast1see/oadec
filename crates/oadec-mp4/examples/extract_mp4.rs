@@ -2,9 +2,9 @@
 //! stream.
 //!
 //! ```text
-//! cargo run --release -p oadec-mp4 --example extract -- film.mp4
-//! cargo run --release -p oadec-mp4 --example extract -- film.mp4 2 track.thd
-//! cat film.mp4 | cargo run --release -p oadec-mp4 --example extract -- - 2 track.thd
+//! cargo run --release -p oadec-mp4 --example extract_mp4 -- film.mp4
+//! cargo run --release -p oadec-mp4 --example extract_mp4 -- film.mp4 2 track.thd
+//! cat film.mp4 | cargo run --release -p oadec-mp4 --example extract_mp4 -- - 2 track.thd
 //! ```
 //!
 //! What was read, how it ended and what the timestamps say goes to standard
@@ -80,7 +80,7 @@ fn main() -> ExitCode {
             .map_err(Into::into)
             .and_then(|file| Demux::probe_seekable(file).map_err(Into::into))
             .and_then(|demux| run(demux, rest)),
-        None => Err("usage: extract <file or -> [<track id> <output>]".into()),
+        None => Err("usage: extract_mp4 <file or -> [<track id> <output>]".into()),
     };
     done.unwrap_or_else(|error| {
         eprintln!("{error}");
