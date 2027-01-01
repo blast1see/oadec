@@ -18094,13 +18094,16 @@ SCRATCH = os.path.join(ROOT, 'target', 'mutants-tmp')
 
 def empty_scratch():
     """Removes `SCRATCH`. A test that fails can leave a file closed to
-    writing, which Windows does not delete: it is opened to writing first."""
-    for folder, _, names in os.walk(SCRATCH):
+    writing, which Windows does not delete: it is opened to writing first. It
+    can leave one whose name ends with a dot too, which Windows finds by the
+    long form of its path alone."""
+    scratch = '\\\\?\\' + SCRATCH if os.name == 'nt' else SCRATCH
+    for folder, _, names in os.walk(scratch):
         for name in names:
             path = os.path.join(folder, name)
             if not os.path.islink(path):
                 os.chmod(path, 0o600)
-    shutil.rmtree(SCRATCH, ignore_errors=True)
+    shutil.rmtree(scratch, ignore_errors=True)
 
 
 def suite(args):
