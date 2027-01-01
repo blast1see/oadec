@@ -360,6 +360,7 @@ impl Line {
             let to = |sound: i64| ns.saturating_sub(sound);
             let sound = self.sound.ns();
             self.from = Some((to(sound), to(before.unwrap_or(sound))));
+            self.sound_at = before.unwrap_or(sound);
         }
         self.pass(done);
     }
@@ -437,7 +438,8 @@ impl Run {
     /// The next step, which has the stamp behind `sound_ns` of sound before it.
     fn step(&mut self, step: Step, sound_ns: i64, unit_ns: u64, found: &mut Timestamps) {
         let to = (step.sound_ns, step.line());
-        if step.length_ns.unsigned_abs() >= unit_ns {
+        // with no sound before it since the last stamp it is no drift either
+        if step.length_ns.unsigned_abs() >= unit_ns || step.sound_ns <= sound_ns {
             if self.count < EVEN {
                 self.end(found);
             }
@@ -698,7 +700,8 @@ pub struct Timestamps {
     pub overlaps_ns: i64,
     /// The first of the gaps and overlaps, in the order of the track.
     pub steps: Vec<Step>,
-    /// Single timestamps out of line, where the one behind is in line again.
+    /// Single timestamps out of line that the next one does not bear out: it is
+    /// in line again, or turns back and is on neither line.
     pub stray_timestamps: u64,
     /// By how much the timestamps ran away from the sound beside the gaps and
     /// overlaps; above 0 they are the slower ones. `None` where fewer than two

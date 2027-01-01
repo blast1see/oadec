@@ -448,6 +448,52 @@ fn a_track_is_measured_from_its_first_timestamp() {
     );
 }
 
+/// A gap before the first unit is none of the steps of a clock that is off
+/// behind it, whether there was sound before the first timestamp or not. Where
+/// that is inside a frame, the first step behind it is one.
+#[test]
+fn a_gap_before_the_first_unit_is_no_drift() {
+    let frames = &syncframes("authored-scene.ec3")[..40];
+    let junk = [0; 100].as_slice();
+    for steps in [7, 8] {
+        let few = steps == 7;
+        // 10 ms, and as much at each block behind the second
+        let behind = (2..2 + steps).map(|k| 32 * k + 10 * k);
+        let at = [10, 42].into_iter().chain(behind);
+        let mut blocks: Vec<(Option<i64>, &[u8])> = vec![(Some(0), junk)];
+        blocks.extend(at.zip(frames).map(|(ms, frame)| (Some(ms), &frame[..])));
+        let (told, overlaps) = steps_of(&timed(&blocks));
+        assert_eq!((told[0], overlaps), ((0, 10), 0));
+        assert_eq!(told.len() as i64, if few { 1 + steps } else { 1 });
+        // 13 ms behind nine frames and one that is none for want of a sync word
+        // behind it, and a clock that is off by 4 %
+        let mut blocks: Vec<(Option<i64>, &[u8])> = Vec::new();
+        blocks.extend(frames[..10].iter().map(|frame| (None, &frame[..])));
+        blocks.push((Some(320), junk));
+        let at = (0..=3 * steps).map(|k| 333 + 32 * k * 25 / 24);
+        blocks.extend(
+            at.zip(&frames[10..])
+                .map(|(ms, frame)| (Some(ms), &frame[..])),
+        );
+        let (told, overlaps) = steps_of(&timed(&blocks));
+        assert_eq!((told[0], overlaps), ((288, 13), 0));
+        assert_eq!(told.len() as i64, if few { 1 + steps } else { 1 });
+        // no gap, the first timestamp inside a frame, and 2 ms at each
+        let (half, rest) = frames[0].split_at(frames[0].len() / 2);
+        let mut blocks: Vec<(Option<i64>, &[u8])> = vec![(None, half), (Some(0), rest)];
+        let at = (1..=steps).map(|k| 34 * k);
+        blocks.extend(
+            at.zip(&frames[1..])
+                .map(|(ms, frame)| (Some(ms), &frame[..])),
+        );
+        let (told, overlaps) = steps_of(&timed(&blocks));
+        assert_eq!(
+            (told.len() as i64, overlaps),
+            (if few { steps } else { 0 }, 0)
+        );
+    }
+}
+
 /// A first timestamp inside a frame is that of the frame or of what is behind
 /// it, as the file was written: neither is a gap or an overlap, and the gap
 /// behind it is told.

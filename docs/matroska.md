@@ -152,18 +152,22 @@ as one where it is more than a step for each stretch between two of them.
 
 A clock can be off by more than a step from one block to the next: sound made
 for film speed in a file at the speed of PAL drifts by 4 %, so 1.3 ms in a block
-of 32 ms, and in timestamps much finer than a millisecond a thousandth is enough.
-No unit of the sound is missing at a step that is shorter than one. So eight of
-those or more, one after another, are drift where one straight line goes past
-all of their timestamps, and past the ones right before them, by no more than
-rounding. A gap of a unit or more in between is told as what it is. Fewer of
-them, or at odd distances, are gaps and overlaps each. So are steps as long as
-a unit, however even: the same is seen where every second block was taken out.
-That is a limit in TrueHD, whose units are shorter than a millisecond: where its
-frames are laced, such drift is told as gaps of a few milliseconds. Of a block
-for each unit it is drift, since that is less than a step at any speed. Nothing
-in the timestamps says why they run away: some files have them a millisecond
-apart where the units are 0.83 ms, for a part of a second, and that is drift too.
+of 32 ms, and in timestamps much finer than a millisecond a thousandth is
+enough. No unit of the sound is missing at a step that is shorter than one. So
+eight of those or more, one after another, are drift where one straight line
+goes past all of their timestamps, and past the ones right before them, by no
+more than rounding. A gap of a unit or more in between is told as what it is.
+Fewer of them, or at odd distances, are gaps and overlaps each. So are steps as
+long as a unit, however even: the same is seen where every second block was
+taken out. That is a limit in TrueHD, whose units are shorter than a
+millisecond: where its frames are laced, such drift is told as gaps of a few
+milliseconds. Of a block for each unit it is drift, since that is less than a
+step at any speed. Another limit is a clock that leaves less time than the sound
+takes: the step at a single missing unit is shorter than one there, so it breaks
+the drift off, and can be told a block late behind a stray timestamp, with the
+steps around it as overlaps. Nothing in the timestamps says why they run away:
+some files have them a millisecond apart where the units are 0.83 ms, for a part
+of a second, and that is drift too.
 
 The sound of a TrueHD track is counted by its access units, found by the same
 code that finds them for the decoder: units in damage that it passes over are
@@ -376,7 +380,7 @@ with arithmetic that cannot run over.
 | A block of the track that is read | 16 MiB, passed on in pieces |
 | Timestamp anomalies kept | 256 |
 | Gaps and overlaps kept | 256 |
-| Blocks that wait for a unit of the sound | 32 of TrueHD; 1024 of AC-3 and E-AC-3, that begin with a sync word |
+| Blocks that wait for a unit of the sound | 32 of TrueHD, and 1024 in an access unit that has begun; 1024 of AC-3 and E-AC-3, that begin with a sync word |
 | Bytes held to find a syncframe behind others that are none | 5 MiB |
 
 What is done with each class of broken file, before the first byte of sound

@@ -576,7 +576,7 @@
             "additionalProperties": false
           }
         },
-        "stray_timestamps": {"description": "Single timestamps out of line, where the next is in line again", "type": "integer", "minimum": 0},
+        "stray_timestamps": {"description": "Single timestamps out of line that the next one does not bear out: it is in line again, or turns back and is on neither line", "type": "integer", "minimum": 0},
         "drift_ns": {"description": "How far the timestamps ran from the sound beside the gaps and overlaps; above 0 they are longer; null where why_not says so and where fewer than two were held against it", "type": ["integer", "null"]},
         "drifts": {"description": "Whether that is more than rounding", "type": "boolean"}
       },
