@@ -1963,9 +1963,10 @@ fn the_core_level_under_each_clip_gain_is_said_where_the_samples_are_made() {
     );
     let (decoded_code, decoded) = verify_lines(&file, &["--decode"]);
     assert_eq!(decoded_code, code);
-    let level: Vec<&String> = decoded
+    let level: Vec<String> = decoded
         .iter()
         .filter(|line| line.starts_with("JOC core level:"))
+        .cloned()
         .collect();
     assert_eq!(
         level,
@@ -1978,6 +1979,25 @@ fn the_core_level_under_each_clip_gain_is_said_where_the_samples_are_made() {
         .filter(|line| !line.starts_with("JOC core level:"))
         .collect();
     assert_eq!(but_for_it, lines);
+    // a stream that comes in on standard input is asked the same
+    let of_the_gains = |args: &[&str]| -> Vec<String> {
+        let out = Command::new(env!("CARGO_BIN_EXE_oadec"))
+            .args(args)
+            .stdin(std::fs::File::open(&file).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), code, "{out:?}");
+        let text = String::from_utf8(out.stdout).expect("text");
+        let gains = text.lines().filter(|line| line.starts_with("JOC c"));
+        gains.map(String::from).collect()
+    };
+    let gain = lines.iter().find(|line| line.starts_with("JOC clip gain:"));
+    let gain = gain.unwrap().clone();
+    assert_eq!(of_the_gains(&["verify", "-"]), [gain.clone()]);
+    assert_eq!(
+        of_the_gains(&["verify", "--decode", "-"]),
+        [gain, level[0].clone()]
+    );
     let info = oadec(&["info", file.to_str().unwrap()]);
     let info = String::from_utf8(info.stdout).expect("text");
     assert!(info.contains("JOC clip gain:"), "{info}");
