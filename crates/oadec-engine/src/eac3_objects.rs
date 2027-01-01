@@ -1879,10 +1879,7 @@ impl Tally {
         );
         f.note(stats.location_errors, "unreadable channel maps");
         f.note(changes, "mid-stream channel layout changes");
-        f.note(
-            self.silenced,
-            "frame groups of channels alone before the first JOC objects, silence in their place",
-        );
+        f.note(self.silenced, SILENCED);
         f.note(
             stats.duplicate_substream_frames,
             "substream frames repeated within one group",
@@ -2031,6 +2028,9 @@ fn core_config(opts: &Options) -> oadec_eac3::ProgramConfig {
 
 /// The damage of a frame group whose payloads are not as they should be.
 const BAD_PAYLOAD: &str = "invalid EMDF, OAMD or JOC payload";
+/// The groups a stream has before its first objects where nothing plays them.
+const SILENCED: &str =
+    "frame groups of channels alone before the first JOC objects, silence in their place";
 
 /// The object reader's state for one programme, using the same reconstruction
 /// pipeline and output delay as the file writer.
@@ -2054,6 +2054,9 @@ pub(crate) struct JocStream {
     silence_told: u64,
     rate_changed: bool,
     fade_start: Option<u64>,
+    /// Groups of channels alone before the delivery opens, which it has as
+    /// silence.
+    silenced: u64,
     rows: Vec<i32>,
     joc_counter: JocCounter,
     watch: JocWatch,
@@ -2096,6 +2099,7 @@ impl JocStream {
             silence_told: 0,
             rate_changed: false,
             fade_start: None,
+            silenced: 0,
             rows: Vec::new(),
             joc_counter: JocCounter::default(),
             watch: JocWatch::new(false),
@@ -2274,15 +2278,15 @@ impl JocStream {
         // channels alone before the first objects, or a group there that says
         // it has some
         let ahead = matches!(joc_group, JocGroup::Before | JocGroup::Channels);
-        let (alone, unsaid) = if self.begins_alone && ahead {
-            let seen = JocSeen::with(frame, &payloads);
-            let unsaid = self.programme.is_some() && seen.sound && seen.declares;
-            (seen.is_channels(), unsaid && joc_group == JocGroup::Before)
-        } else {
-            (false, false)
-        };
+        let seen = ahead.then(|| JocSeen::with(frame, &payloads));
+        let channels = seen.as_ref().is_some_and(JocSeen::is_channels);
+        let alone = self.begins_alone && channels;
+        let unsaid = self.begins_alone
+            && self.programme.is_some()
+            && joc_group == JocGroup::Before
+            && seen.is_some_and(|seen| seen.sound && seen.declares);
         // channels alone owe no container
-        let container_failed = payloads.container_failed && !alone;
+        let container_failed = payloads.container_failed && !channels;
         let faults = payloads.errors
             + payloads.joc_size_mismatches
             + u64::from(container_failed || joc_group == JocGroup::Lost || unsaid)
@@ -2347,24 +2351,24 @@ impl JocStream {
                     u64::from(frame.unresolved_crc),
                     "E-AC-3 CRC failure without a substream identity",
                 )?;
-                if self.begins_alone {
-                    out.damaged(unit, faults, BAD_PAYLOAD)?;
-                }
+                out.damaged(unit, faults, BAD_PAYLOAD)?;
+                self.silenced += u64::from(channels);
                 self.core_samples += frame.samples() as u64;
                 return Ok(());
             }
             let first = self.first.take().filter(|_| alone);
-            let (header, metadata, chans) = match &first {
-                Some(first) => {
+            let (header, metadata, chans) = match (&first, header.zip(metadata)) {
+                (Some(first), _) => {
                     let metadata = Program::from_oamd(&first.oamd);
                     (first.header, metadata, &first.channels)
                 }
-                None => (
-                    header.ok_or(ObjectError::NoObjects)?,
-                    metadata.ok_or(ObjectError::NoObjects)?,
-                    &frame.layout.channels,
-                ),
+                (None, Some((header, metadata))) => (header, metadata, &frame.layout.channels),
+                (None, None) => {
+                    out.damaged(unit, faults, BAD_PAYLOAD)?;
+                    return Err(ObjectError::NoObjects.into());
+                }
             };
+            out.damaged(unit, self.silenced, SILENCED)?;
             let defaults = Options::default();
             let mut pipeline = Pipeline::new(
                 &header,

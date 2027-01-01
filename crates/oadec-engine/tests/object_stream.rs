@@ -1518,6 +1518,29 @@ fn truehd_damaged_evolution_cannot_change_columns() {
     )));
 }
 
+/// Where the first payload is one of those, the sound ones behind it are the
+/// programme: it alone is told.
+#[test]
+fn r22_p2_a_damaged_first_payload_of_other_columns_shuts_none_out() {
+    let clean = truehd(48_000, 21);
+    let mut bytes = clean.clone();
+    let first = oadec_truehd::AuHeader::parse(&bytes).unwrap();
+    bytes[first.length_bytes() - 23] ^= 8;
+    let (end, out) = read(&bytes, &[137, 4096, 1]);
+    let ObjectEnd::Complete(stats) = end else {
+        panic!("{end:?}")
+    };
+    assert!(out.matches[0] < 10 && out.matches[1..].iter().all(|&n| n == 10));
+    let told: Vec<_> = (out.events.iter())
+        .filter(|e| e.contains("Damaged"))
+        .collect();
+    assert!(
+        told.iter().all(|e| e.contains("unit: 0, count: 1,")),
+        "{told:?}"
+    );
+    assert_eq!((told.len(), stats.errors), (2, 2), "{told:?}");
+}
+
 #[test]
 fn delivers_pcm_to_a_live_receiver_before_eof_and_stops_on_sink_error() {
     struct Live<'a> {
