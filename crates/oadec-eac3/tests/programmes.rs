@@ -1892,3 +1892,31 @@ fn r21_p1_a_long_damaged_beginning_of_two_programmes_is_cut() {
     });
     assert_eq!(left_out, [0, 360_224]);
 }
+
+/// A dependent frame whose checksum fails, in a programme that had none: what
+/// it is is not known, and the group says that it was there. Its sound is that
+/// of the group without it.
+#[test]
+fn r22_p6_a_dependent_frame_of_no_known_substream_is_told() {
+    let mut groups = tones();
+    for group in &mut groups[..4] {
+        group.truncate(1);
+    }
+    let without = run(&flatten(&groups), follow(None));
+    let damaged = failing_its_crc(&tones()[3][1]);
+    groups[3].push(damaged.clone());
+    // and one too many in a group whose own is whole
+    groups[8].push(damaged);
+    let r = run(&flatten(&groups), follow(None));
+    assert_eq!(r.groups.len(), without.groups.len());
+    for (n, (got, want)) in r.groups.iter().zip(&without.groups).enumerate() {
+        let told = (got.undecoded_dependents, got.undecoded_carrier_crc);
+        let (count, carrier) = (u32::from(n == 3 || n == 8), (n == 3).then_some(false));
+        assert_eq!(told, (count, carrier), "group {n}");
+        assert!(!got.unresolved_crc, "group {n}");
+        assert_eq!(got.layout.channels, want.layout.channels, "group {n}");
+        for ch in 0..want.channels() {
+            assert!(got.channel(ch) == want.channel(ch), "group {n}, {ch}");
+        }
+    }
+}

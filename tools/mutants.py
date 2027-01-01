@@ -17783,6 +17783,18 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/examples/object_render.rs',
      'self.joc = config.codec == ObjectCodec::Eac3Joc;',
      'self.joc = config.columns.len() > self.columns;'),
+    ('r22-p6-a-damaged-frame-of-no-substream-is-not-counted',
+     'crates/oadec-eac3/src/program.rs',
+     '                    } else {\n                        group.undecoded_dependents += 1;\n',
+     '                    } else {\n'),
+    ('r22-p6-a-damaged-frame-of-no-substream-carries-nothing',
+     'crates/oadec-eac3/src/program.rs',
+     '                            group.undecoded_carrier_crc = Some(false);\n',
+     ''),
+    ('r22-p6-a-frame-too-many-is-the-carrier',
+     'crates/oadec-eac3/src/program.rs',
+     '                        if group.members.len() < 2 {',
+     '                        if true {'),
 ]
 
 

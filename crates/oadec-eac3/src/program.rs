@@ -514,8 +514,9 @@ pub struct ProgramFrame {
     pub parts: Vec<Part>,
     /// The group followed a CRC failure whose substream could not be resolved.
     pub unresolved_crc: bool,
-    /// Dependent syncframes of the group that would not decode. They are not
-    /// among `parts`.
+    /// Dependent syncframes of the group that would not decode, and those
+    /// whose checksum fails and which no substream of the programme is known
+    /// to have sent. They are not among `parts`.
     pub undecoded_dependents: u32,
     /// Whether the checksum holds of the last dependent syncframe of the
     /// group, where that one would not decode: the frame that carries the
@@ -1762,10 +1763,16 @@ impl ProgramDecoder {
         if raw.stream_type == StreamType::Dependent {
             if self.program == Some(wanted) {
                 self.note_withheld(input);
-                if self.unit.previous.is_empty()
-                    && let Some(group) = &mut self.open
-                {
-                    group.unresolved_crc = true;
+                if let Some(group) = &mut self.open {
+                    if self.unit.previous.is_empty() {
+                        group.unresolved_crc = true;
+                    } else {
+                        group.undecoded_dependents += 1;
+                        // behind one that is known it may be a frame too many
+                        if group.members.len() < 2 {
+                            group.undecoded_carrier_crc = Some(false);
+                        }
+                    }
                 }
             } else if self.program.is_none() && self.config.programme.is_none() {
                 self.note_withheld(input);

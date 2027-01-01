@@ -4044,3 +4044,28 @@ fn r22_p3_objects_that_begin_ahead_of_what_waits_hold_to_the_end() {
         assert!(whole.rows == without.rows, "{offset}");
     }
 }
+
+/// The first frame of the objects behind channels alone, whose checksum fails:
+/// no substream is known to have sent it. A receiver is told, as the render of
+/// the stream has a fault, and both play the same.
+#[test]
+fn r22_p6_a_damaged_frame_that_begins_the_objects_is_told() {
+    let ahead = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-51-hybrid-coupled.ec3");
+    let units = independent(&ahead).len() as u64;
+    let mut objects = carrier::fixture(DEPENDENT);
+    let (core, carrier) = dependent_groups(&objects)[0];
+    let last = core.len() + carrier.len() - 1;
+    let sound = plays_as_rendered("p6-sound", &[&ahead[..], &objects].concat());
+    objects[last] ^= 1;
+    let player = plays_as_rendered("p6-damaged", &[&ahead[..], &objects].concat());
+    let failed = |player: &Player| {
+        let of = |e: &&String| e.contains("CarrierCrc") && e.contains("Failed");
+        let failed: Vec<_> = player.events.iter().filter(of).cloned().collect();
+        failed
+    };
+    assert!(failed(&sound).is_empty());
+    let [told] = &failed(&player)[..] else {
+        panic!("{:?}", failed(&player))
+    };
+    assert!(told.contains(&format!("unit: {units},")), "{told}");
+}
