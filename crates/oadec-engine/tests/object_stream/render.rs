@@ -802,24 +802,55 @@ fn the_example_renders_what_is_delivered_of_a_damaged_and_a_changing_stream() {
     assert!(render == rendered(&first, 257, Wrong::Nothing).1);
 }
 
-/// A stream that begins with channels alone is refused, though the engine
-/// plays it: the reader opens at objects only.
+/// The channels alone a stream begins with play as the engine has them, and
+/// the objects behind them. Metadata among them places the objects, which are
+/// silent, and nothing it said holds where they begin; that of another
+/// programme, here one with an object more behind the same columns, shuts out
+/// none of them.
 #[test]
-fn the_example_refuses_a_stream_that_begins_with_channels_alone() {
+fn r22_p2_the_example_plays_the_channels_a_stream_begins_with() {
+    const FRAME: usize = 1536 * SPEAKERS;
     let channels = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-51-hybrid-coupled.ec3");
-    let bytes = [channels, fixture_of_other_objects()].concat();
-    assert!(
-        reference("channels-first", &bytes)
-            .iter()
-            .any(|&v| v != 0.0)
-    );
-    let mut out = Vec::new();
-    let error = object_render::render(&bytes[..], &mut out).unwrap_err();
-    assert!(
-        matches!(error.downcast_ref(), Some(ObjectError::NoObjects)),
-        "{error:?}"
-    );
-    assert!(out.is_empty());
+    let objects = moving_joc();
+    let with = |among: Option<usize>| {
+        let channels = carrier::with_containers(&channels, |group| {
+            let oamd = update(0, among.filter(|_| group == 5)?);
+            Some(carrier::emdf_container(&[(PAYLOAD_ID_OAMD, &oamd)]))
+        });
+        [channels.unwrap(), objects.clone()].concat()
+    };
+    let clean = reference("channels-first", &with(None));
+    assert!(clean[..FRAME].iter().any(|&v| v != 0.0));
+    let placed = reference("channels-placed", &with(Some(10)));
+    // the dither of the frame with the other metadata is another
+    let whole = [0..4 * FRAME, 4 * FRAME..clean.len()];
+    let around = [0..4 * FRAME, 6 * FRAME..clean.len()];
+    for (among, reference, parts, errors) in [
+        (None, &clean, &whole, 0),
+        (Some(10), &placed, &whole, 0),
+        (Some(11), &clean, &around, 1),
+    ] {
+        let bytes = with(among);
+        for piece in [257, 65536] {
+            let reader = Cut {
+                bytes: &bytes,
+                chunks: &[piece],
+                index: 0,
+            };
+            let mut out = Vec::new();
+            let end = object_render::render(reader, &mut out).unwrap();
+            let ObjectEnd::Complete(stats) = end else {
+                panic!("{end:?}")
+            };
+            assert_eq!(stats.errors, errors, "{among:?}");
+            let render = floats(&out);
+            assert_eq!(render.len(), reference.len());
+            for part in parts {
+                let judged = judge(&reference[part.clone()], &render[part.clone()]);
+                assert_eq!(judged, Ok(()), "{among:?}, {piece}");
+            }
+        }
+    }
 }
 
 /// An output that fails ends the render at once, with its own error.

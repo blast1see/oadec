@@ -1133,8 +1133,9 @@ pub fn pipeline_push(data: &[u8]) {
 }
 
 /// Borrowed object events and their PCM must be independent of read boundaries,
-/// with the channels before the first objects and without them. No seed has
-/// channels before its objects, so a frame of 5.1 is put before the stream too.
+/// with the channels before the first objects and without them. One seed has
+/// channels before its objects ([`crate::seeds::Seeds::add_leading_channels`]);
+/// a frame of 5.1 is put before the others too.
 fn object_reader(stream: &[u8], small: usize) {
     const FIVE: &[u8] =
         include_bytes!("../../oadec-eac3/tests/fixtures/eac3-51-hybrid-coupled.ec3");

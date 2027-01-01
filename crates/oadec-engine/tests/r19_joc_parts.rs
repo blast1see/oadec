@@ -3645,3 +3645,128 @@ fn r21_p10_a_tap_goes_on_with_channels_behind_payloads_that_begin_no_objects() {
         assert!(apart(&a, &b, (begin + 1) * FRAME..a.len()) < 1e-6, "{what}");
     }
 }
+
+// What a receiver is told of the groups before the objects (round 22, P2).
+
+/// The damage told of `player`, as unit, count and reason.
+fn damage(player: &Player) -> Vec<(u64, u64, &str)> {
+    let told = player.events.iter().filter_map(|e| {
+        let e = e.strip_prefix("Finding(Damaged { unit: ")?;
+        let (unit, e) = e.split_once(", count: ")?;
+        let (count, e) = e.split_once(", reason: \"")?;
+        let (reason, _) = e.split_once('"')?;
+        Some((unit.parse().unwrap(), count.parse().unwrap(), reason))
+    });
+    told.collect()
+}
+
+const PAYLOAD: &str = "invalid EMDF, OAMD or JOC payload";
+const SILENCED: &str = "frame groups of channels alone before the first JOC objects, silence in \
+                        their place";
+
+/// Damaged payloads before the first objects are told of their own groups, and
+/// the channels alone among them, which are not heard, where the objects come
+/// in. Payloads that are sound are none, of another programme or not, and
+/// channels alone owe no container. An error is counted where a decode to a
+/// set has a fault.
+#[test]
+fn r22_p2_damage_before_the_objects_is_told() {
+    for (parts, told) in [
+        (vec![(WrongSize, 1)], vec![(0, 1, PAYLOAD)]),
+        (
+            vec![(WrongSize, 3)],
+            vec![(0, 1, PAYLOAD), (1, 1, PAYLOAD), (2, 1, PAYLOAD)],
+        ),
+        (
+            vec![(Damaged, 1), (Shut, 1), (Missing, 1), (Shut, 1)],
+            vec![(1, 1, PAYLOAD), (3, 1, PAYLOAD)],
+        ),
+        (vec![(Damaged, 1), (Missing, 2)], vec![]),
+        // one is lost behind a payload that was there
+        (
+            vec![(WrongSize, 1), (Missing, 1)],
+            vec![(0, 1, PAYLOAD), (1, 1, PAYLOAD)],
+        ),
+        (
+            vec![(Damaged, 1), (Flat, 2), (Bare, 2)],
+            vec![(5, 4, SILENCED)],
+        ),
+        (
+            vec![(WrongSize, 1), (Bare, 2), (WrongSize, 1), (Flat, 1)],
+            vec![(0, 1, PAYLOAD), (3, 1, PAYLOAD), (5, 3, SILENCED)],
+        ),
+    ] {
+        let bytes = stream(&runs(&[&parts[..], &[(Back, 6)]].concat()));
+        let (end, player) = heard(&bytes, &ObjectStreamOptions::default());
+        let Ok(ObjectEnd::Complete(stats)) = end else {
+            panic!("{parts:?}: {end:?}")
+        };
+        assert_eq!(damage(&player), told, "{parts:?}");
+        let crc = u64::from(parts[0].0 == Damaged);
+        let errors = told.iter().map(|told| told.1).sum::<u64>() + crc;
+        assert_eq!(stats.errors, errors, "{parts:?}");
+        assert_eq!(
+            written("p2-before", &bytes, &options()).verdict,
+            Verdict::Faulty
+        );
+        let opened = player.events.iter().position(|e| e.starts_with("Opened"));
+        let last = player.events.iter().rposition(|e| e.contains("Damaged"));
+        assert!(last < opened, "{parts:?}");
+        assert!(player.matched.iter().all(|&n| n == 16), "{parts:?}");
+    }
+}
+
+/// A stream that is refused for its first payloads says what was wrong with
+/// them, and one that has none says nothing.
+#[test]
+fn r22_p2_a_refusal_names_the_damage() {
+    for (parts, told) in [
+        (vec![(Shut, 1), (Back, 2)], vec![(0, 1, PAYLOAD)]),
+        (vec![(Flat, 2), (Back, 2)], vec![]),
+        (vec![(Bare, 2), (Back, 2)], vec![]),
+        // channels behind damage, and nothing else
+        (vec![(Damaged, 1), (Flat, 3), (Bare, 2)], vec![]),
+    ] {
+        let bytes = stream(&runs(&parts));
+        let (end, player) = heard(&bytes, &ObjectStreamOptions::default());
+        assert!(matches!(end, Err(ObjectError::NoObjects)), "{end:?}");
+        assert_eq!(damage(&player), told, "{parts:?}");
+    }
+}
+
+/// Metadata of another programme that comes before the first of the objects
+/// that can be used is told, and shuts out none of theirs.
+#[test]
+fn r22_p2_metadata_of_others_is_not_the_first() {
+    let clean = stream(&[Back; 6]);
+    let mut first = described(0, 62, 0, Back);
+    first.elements.clear();
+    let (first, other) = (first.write().unwrap(), metadata(15));
+    // of another programme, and it has no objects to be the first with
+    let none = Payload::dynamic(16).write().unwrap();
+    let joc = carrier::first_payloads(&clean, PAYLOAD_ID_JOC)[0]
+        .clone()
+        .unwrap();
+    let bytes = carrier::with_containers(&clean, |g| {
+        let payloads = [
+            (PAYLOAD_ID_OAMD, &first[..]),
+            (PAYLOAD_ID_OAMD, &none),
+            (PAYLOAD_ID_OAMD, &other),
+            (PAYLOAD_ID_JOC, &joc),
+        ];
+        (g == 0).then(|| carrier::emdf_container(&payloads))
+    })
+    .unwrap();
+    let (end, player) = heard(&bytes, &ObjectStreamOptions::default());
+    let Ok(ObjectEnd::Complete(stats)) = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(player.matched, [16, 0, 0, 16, 16, 16, 16, 16]);
+    let told = [
+        (0, 1, "incomplete OAMD payload"),
+        (0, 1, "incomplete OAMD payload"),
+        (0, 1, "OAMD does not match the active metadata programme"),
+    ];
+    assert_eq!(damage(&player), told);
+    assert_eq!(stats.errors, 3);
+}
