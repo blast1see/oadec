@@ -70,7 +70,7 @@ python run_compare.py --damf <base> --adm <base>.wav --out compare.json --pcm fu
 python run_batch_decode.py --oadec <oadec.exe> --out-root W/work/thd --inputs <clips...> --pcm full
 python run_batch_decode.py --oadec <oadec.exe> --out-root W/work/joc --inputs <clips...> --pcm full
 
-# 4. negative controls (22 injected defects + positive controls) on title-137-head50m, the first
+# 4. negative controls (20, and the positive control P-0) on title-137-head50m, the first
 #    50 000 000 bytes of title-137.thd. The cut is inside an access unit, so the decodes of step 1
 #    exit 7 (0.24.0) and name their output title-137-head50m.partial*: pass those names.
 #    Most controls change block 1, so another input needs objects that begin at sample 0 and, for
@@ -127,7 +127,7 @@ python build_matrix.py --repo <repo>
 | `adm-gain-diff.json` | gain / importance presence and values per input |
 | `adm-harness.json` | writer-level cases C01-C22b with the Conversion Tool cross-reference |
 | `adm-dolby-reference.json` | stimuli S0-S13 through Dolby's converters, read-back, validators |
-| `adm-negative-controls.json` | the 22 injected defects and what fired |
+| `adm-negative-controls.json` | the 22 rows of 2026-09 and what fired; the row `M-A2t` among them asserted nothing (`M-A2t-tol` holds the tolerance), and the driver no longer writes it |
 | `adm-container-validation.json` | RF64 / ds64 / chunk measurements, ffprobe, bwf_info, atmos_info |
 | `adm-render-comparison.json` | EAR speaker-output comparisons |
 | `adm-long-duration.json` | whole-film title-137: hashes, sizes, ledger, first/last events, drift |

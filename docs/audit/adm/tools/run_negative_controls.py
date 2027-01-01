@@ -127,9 +127,6 @@ def main() -> int:
     control("M-A2", f"X of block 1 of {ac1} += 0.001", a2,
             lambda s, r: (s["defect_classes"].get("value_mismatch", 0) == 1 and s["defect_fields"].get("pos", 0) == 1, s["defect_fields"]),
             "ledger.value_mismatch{pos} == 1", ignore={"ledger_classes", "defect_classes", "defect_fields", "trajectory_max_e", "trajectory_mean_e"})
-    control("M-A2t", "same file at pos_tol 0.01 must NOT fire",
-            lambda: M("a2.wav"),
-            lambda s, r: (True, "n/a"), "tolerance sanity (see M-A2t-tol)", ignore={"ledger_classes", "defect_classes", "defect_fields", "trajectory_max_e", "trajectory_mean_e"})
     rep_tol = compare(a.damf, M("a2.wav"), 0.01, "effective", "none", W, "M-A2 at tol 0.01")
     results.append({"id": "M-A2t-tol", "description": "M-A2 file compared at pos_tol 0.01", "expected_detector": "no value_mismatch at 0.01",
                     "fired": summarise(rep_tol)["defect_classes"].get("value_mismatch", 0) == 0, "metric": summarise(rep_tol)["defect_classes"]})
