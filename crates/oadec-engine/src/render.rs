@@ -346,6 +346,8 @@ const SCALE: f32 = 1.0 / 8_388_608.0;
 /// The renderer and the file it writes.
 pub(crate) struct RenderWriter {
     renderer: Renderer,
+    /// The ids of the elements the renderer has.
+    ids: std::collections::BTreeSet<u32>,
     motion_scale: u64,
     /// The render is to loudspeakers and has the rate the position steps of
     /// `player` were measured at, 48 kHz.
@@ -481,6 +483,9 @@ impl RenderWriter {
         });
         Ok(Self {
             renderer,
+            ids: (0..program.elements())
+                .filter_map(|index| program.element_id(index))
+                .collect(),
             motion_scale: motion_scale(rate),
             player_steps: rate == 48_000 && to.binaural.is_none(),
             payloads: VecDeque::new(),
@@ -734,8 +739,7 @@ impl RenderWriter {
         match queued {
             Err(RenderError::UnknownId(id)) => {
                 if counted {
-                    self.left_out += 1;
-                    self.left_out_ids.insert(id);
+                    self.leave_out(id);
                 }
                 Ok(())
             }
@@ -746,6 +750,12 @@ impl RenderWriter {
                 Ok(())
             }
         }
+    }
+
+    /// Counts an event of an element the output has no audio of.
+    fn leave_out(&mut self, id: u32) {
+        self.left_out += 1;
+        self.left_out_ids.insert(id);
     }
 
     /// Takes rows of 24-bit element samples; an element a row does not
@@ -795,9 +805,13 @@ impl RenderWriter {
         let holds = waiting.iter().position(behind).unwrap_or(waiting.len());
         for told in waiting.drain(holds..) {
             if let Told::Event(event) = told {
-                // the beginning at `from` takes it back from the renderer; one
-                // that has no place there is no error, for it is not heard
-                let _ = self.push_event(&event, None);
+                // wherever its own sample is: the renderer does not hear of it,
+                // and nothing of it is lost
+                if self.ids.contains(&event.id) {
+                    self.events += 1;
+                } else {
+                    self.leave_out(event.id);
+                }
             }
         }
         self.waiting = waiting;
@@ -2636,6 +2650,40 @@ second line"
                 .unwrap();
             assert_eq!(w.trim_changes, 0, "{last}");
             w.finish().unwrap();
+        }
+        // nor is an event of it heard, be its sample ahead of all of them, or
+        // told as lost; it is counted, as is one of an element there is not
+        for last in [200, 150, 100] {
+            let render = |dropped: bool| {
+                let path = dir.join("events.pcm");
+                let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+                w.push_event(&object_event(0, [0.0; 3], 8), None).unwrap();
+                w.begin_anew(100);
+                w.push_event(&object_event(100, [1.0, 1.0, 0.0], 8), None)
+                    .unwrap();
+                w.begin_anew(200);
+                if dropped {
+                    for at in [20, 200] {
+                        let mut event = object_event(at, [-1.0, 1.0, 0.0], 8);
+                        let ElementState::Object(state) = &mut event.state else {
+                            unreachable!()
+                        };
+                        state.snap = true;
+                        w.push_event(&event, None).unwrap();
+                        event.id += 1;
+                        w.push_event(&event, None).unwrap();
+                    }
+                }
+                w.begin_anew(last);
+                w.write_frames(std::iter::repeat_n(&row[..], 300), 1)
+                    .unwrap();
+                let left_out = w.left_out;
+                let done = w.finish().unwrap();
+                let lost = done.losses.count(LossKind::RenderObjectSnap);
+                (std::fs::read(&path).unwrap(), done.events, left_out, lost)
+            };
+            let (sound, events, ..) = render(false);
+            assert!(render(true) == (sound, events + 2, 2, 0), "{last}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

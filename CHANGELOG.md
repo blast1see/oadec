@@ -10,10 +10,10 @@ Semantic Versioning.
 
 - The example `object_render` plays the channels an E-AC-3 stream has before its
   first JOC objects, where it refused such a stream.
-- A render from standard input of an E-AC-3 stream that has no frame to decode
-  in its first 64 MiB, and then channels alone before its first JOC objects, is
-  written with silence in place of those channels and exit code 7. It was
-  refused with 2.
+- A render from standard input of an E-AC-3 stream that has no frame of its
+  programme in its first 64 MiB, damaged ones counted, and then channels alone
+  before its first JOC objects, is written with silence in place of those
+  channels and exit code 7. It was refused with 2.
 - The example `extract` of `oadec-mp4` is now `extract_mp4`: `oadec-mkv` has an
   example of the same name.
 
@@ -44,12 +44,8 @@ Semantic Versioning.
   not behind damage or an element longer than the file.
 - A sync word that a read of the file or the pipe cuts in two no longer costs the
   E-AC-3 frame behind it, where more than 4 MiB without a frame come before it.
-- A dependent E-AC-3 frame that fails its checksum and is of no known substream
-  is told of its group, so that a receiver of objects hears of it.
 - With `--on-layout-change split`, the last frame groups before a dependent
   substream leaves go over to its channels as they do without a split.
-- `decode` counts the changes of the channel layout in the E-AC-3 groups it
-  leaves out, as `verify` does.
 - The timestamps report tells a stray timestamp from a gap by the one behind it,
   and a clock that is off by more than a step a block as drift and not as many
   gaps: over eight steps or more, each shorter than a unit of the sound, that
@@ -57,8 +53,8 @@ Semantic Versioning.
   drift where such a clock comes behind it.
 - TrueHD: what is missing between the first timestamp and the first unit that
   begins with a block is reported as a gap. So are gaps and overlaps behind
-  blocks inside an access unit whose declared length is wrong, where up to 1 024
-  such blocks come before the next unit that begins with one.
+  blocks inside an access unit whose declared length is wrong, while no more
+  than 1 024 blocks wait in all.
 - A list of very many missing parts is told in constant time.
 - `object_stream`: before the objects of an E-AC-3 stream begin, a JOC or OAMD
   payload that is broken is told as `Damaged`, also where the stream is then

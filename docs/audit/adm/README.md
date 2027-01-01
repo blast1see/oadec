@@ -70,7 +70,7 @@ python run_compare.py --damf <base> --adm <base>.wav --out compare.json --pcm fu
 python run_batch_decode.py --oadec <oadec.exe> --out-root W/work/thd --inputs <clips...> --pcm full
 python run_batch_decode.py --oadec <oadec.exe> --out-root W/work/joc --inputs <clips...> --pcm full
 
-# 4. negative controls (23, and the positive control P-0) on title-137-head50m, the first
+# 4. negative controls (24, and the positive control P-0) on title-137-head50m, the first
 #    50 000 000 bytes of title-137.thd. The cut is inside an access unit, so oadec 0.24.0 exits 7
 #    and names its output title-137-head50m.partial*; run_decode.py then lists no output and
 #    exits 1, though the pair is there. Exit 0 means that every control fired and that nothing
