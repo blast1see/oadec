@@ -1946,3 +1946,49 @@ fn r22_p6_the_last_group_of_a_substream_that_leaves_is_what_it_was() {
     let [want, got] = [stream, bad].map(|stream| run(&flatten(&stream), follow(None)).groups);
     assert_same(&got[last + 5..], &want[last + 5..], "back");
 }
+
+/// `frame` cut to eight bytes that say they are of one channel: nothing in
+/// them decodes, and their checksum holds if `holds`.
+fn silent_mono(frame: &[u8], holds: bool) -> Vec<u8> {
+    let mut mono = eight_bytes_of(frame);
+    mono[4] = mono[4] & !0x0f | 1 << 1;
+    repair::fix_crcs(&mut mono).expect("a whole syncframe");
+    if !holds {
+        mono[7] ^= 1;
+    }
+    assert_eq!(header(&mono).nchans(), 1);
+    mono
+}
+
+/// A group of other channels is counted where it is left out as where it is
+/// delivered: `verify` leaves nothing out, and says what `decode` says. The
+/// same channels in another order are no change, left out or not.
+#[test]
+fn r22_p6_a_group_left_out_counts_its_change_of_layout() {
+    let silence = |clean: &[Vec<u8>], at: usize, silent: Vec<Vec<u8>>| {
+        let (before, after) = clean.split_at(at);
+        let silent: Vec<_> = (0..300).flat_map(|_| silent.clone()).collect();
+        [before, &silent, after].concat()
+    };
+    let clean = flatten(&scene());
+    let other = silence(&clean, 2, vec![silent_mono(&clean[0], true)]);
+    // the third and the fourth group say the order the damaged ones have
+    let swapped = twelve_channels(2..40);
+    let [core, first, second] = [9, 10, 11].map(|n: usize| &swapped[n]);
+    let silent = vec![
+        eight_bytes_of(core),
+        failing_its_crc(first),
+        failing_its_crc(second),
+    ];
+    let swapped = silence(&swapped, 12, silent);
+    for (frames, changes) in [(other, 300), (swapped, 0)] {
+        let whole = run(&frames, None).stats;
+        let limited = limited(&frames, ProgramConfig::default(), false).stats;
+        assert!(limited.silence_left_out > 0);
+        assert_eq!(
+            (whole.layout_changes, limited.layout_changes),
+            (changes, changes)
+        );
+        assert_eq!(whole.first_error, limited.first_error);
+    }
+}

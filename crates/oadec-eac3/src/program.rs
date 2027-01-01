@@ -2441,6 +2441,17 @@ impl ProgramDecoder {
         if self.config.layout == LayoutPolicy::Fixed && !g.unresolved_crc {
             self.layout.get_or_insert_with(|| merged.layout.clone());
         }
+        if self.config.layout == LayoutPolicy::Fixed
+            && let Some(programme) = &self.layout
+        {
+            let mut layout = merged.layout.clone();
+            layout.keep_order(programme);
+            if programme.channels != layout.channels {
+                self.stats.note_layout_change(|| {
+                    layout_change_message(g.index, &programme.channels, &layout.channels)
+                });
+            }
+        }
         let samples = merged.parts[0].decoded.header.samples() as u64;
         self.stats.silence_left_out += samples;
         self.groups_left_out += 1;
@@ -3733,9 +3744,10 @@ mod tests {
                 let kept = r21_p1_group_of(&mut dec, 0, 0, vec![bad(), r21_p1_top(0.5)]);
                 assert_eq!(kept.is_some(), want, "{layout:?}");
             }
-            // and none of the groups left out has set the channels
+            // and none of the groups left out has set the channels: each has
+            // others than the programme
             let changes = dec.stats().layout_changes;
-            assert_eq!(changes, 0, "{layout:?}");
+            assert_eq!(changes, if want { 0 } else { 3 }, "{layout:?}");
         }
     }
 

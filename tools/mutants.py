@@ -17814,6 +17814,14 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-eac3/src/program.rs',
      '            self.subs[s].crc_concealed = false;\n',
      '            let _ = s;\n'),
+    ('r22-p6-a-group-left-out-changes-no-layout',
+     'crates/oadec-eac3/src/program.rs',
+     '            if programme.channels != layout.channels {\n                self.stats.note_layout_change(|| {\n',
+     '            if false && programme.channels != layout.channels {\n                self.stats.note_layout_change(|| {\n'),
+    ('r22-p6-a-group-left-out-in-another-order-changes-the-layout',
+     'crates/oadec-eac3/src/program.rs',
+     '            layout.keep_order(programme);\n',
+     '            layout.keep_order(&ProgramLayout::default());\n'),
 ]
 
 
