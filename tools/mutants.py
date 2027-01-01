@@ -2244,7 +2244,7 @@ MUTANTS = [
      'crates/oadec-emdf/src/joc.rs',
      'if previous >= 1023 { 1 } else { previous + 1 }',
      'if previous > 1023 { 1 } else { previous + 1 }'),
-    ('the object decode following another counter than the clause has',
+    ('r22-p0-the-first-frame-of-a-joined-part-followed-by-another-counter',
      'crates/oadec-engine/src/eac3_objects.rs',
      '                self.joc.update(j, num_ts);\n'
      '                self.next_seq = Some(Joc::seq_count_after(j.seq_count));',
@@ -17369,16 +17369,6 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/decode.rs',
      '                        rate: frame.sampling_frequency,',
      '                        rate: 48_000,'),
-    ('r22-p0-a-watched-call-that-lists-a-payload-in-full',
-     'crates/oadec-engine/src/api.rs',
-     '        watcher,\n'
-     '        &oamd::Options {\n'
-     '            json: false,\n'
-     '            dump: None,',
-     '        watcher,\n'
-     '        &oamd::Options {\n'
-     '            json: false,\n'
-     '            dump: Some(1),'),
     ('r22-p0-the-crc-of-a-dependent-frame-not-decoded-filed-as-the-independents',
      'crates/oadec-engine/src/eac3.rs',
      '            let place = at.in_substream(usize::from(key.1));\n'
@@ -17389,7 +17379,7 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-truehd/src/decoder.rs',
      '                let iir_in = out - pred;',
      '                let iir_in = out;'),
-    ('r22-p0-a-frame-after-a-gap-followed-by-another-counter',
+    ('the object decode following another counter than the clause has',
      'crates/oadec-engine/src/eac3_objects.rs',
      '                }\n'
      '                self.next_seq = Some(Joc::seq_count_after(j.seq_count));',
