@@ -3920,3 +3920,38 @@ fn r22_p3_objects_that_begin_again_leave_the_sound_before_them() {
     let bad = bad.into_inner().unwrap();
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+/// Metadata can say where the objects are thousands of samples behind its
+/// frame. Where they begin again twice before the first of those places has
+/// come, and the last of them ahead of both, what was said for the others holds
+/// nowhere: the render is that of the stream without them, and no event is late.
+#[test]
+fn r22_p3_objects_that_begin_ahead_of_what_waits_hold_to_the_end() {
+    // one frame, with its objects and without
+    let (back, flat) = (&stream(&[Back])[..], &stream(&[Flat])[..]);
+    let short = one_block();
+    let joc = carrier::first_payloads(back, PAYLOAD_ID_JOC)[0]
+        .clone()
+        .unwrap();
+    let placed_at = |oamd: Vec<u8>, offset: u16| {
+        let payloads = [(PAYLOAD_ID_OAMD, &oamd[..]), (PAYLOAD_ID_JOC, &joc)];
+        let container = carrier::emdf_container_at(offset, &payloads);
+        carrier::with_containers(back, |_| Some(container.clone())).unwrap()
+    };
+    // the parts begin at 1792, 3584 and 5376, and their places 4063 behind
+    let first = placed_at(programme(0, 62, 63, Back), 2047);
+    let second = placed_at(programme(62, 62, 63, Untrimmed), 2047);
+    for offset in [0, 479] {
+        let last = placed_at(placed(0, 0, 0), offset);
+        let render = |tag: &str, first: &[u8], second: &[u8]| {
+            let parts = [back, &short, first, &short, second, &short, &last.repeat(7)];
+            render(&format!("p3-ahead-{offset}-{tag}"), &parts.concat())
+        };
+        let (whole, without) = (
+            render("whole", &first, &second),
+            render("without", flat, flat),
+        );
+        assert!(!whole.said.contains("came after"), "{}", whole.said);
+        assert!(whole.rows == without.rows, "{offset}");
+    }
+}
