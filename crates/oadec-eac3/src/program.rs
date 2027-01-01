@@ -514,9 +514,8 @@ pub struct ProgramFrame {
     pub parts: Vec<Part>,
     /// The group followed a CRC failure whose substream could not be resolved.
     pub unresolved_crc: bool,
-    /// Dependent syncframes of the group that would not decode, and those
-    /// whose checksum fails and which no substream of the programme is known
-    /// to have sent. They are not among `parts`.
+    /// Dependent syncframes of the group that would not decode. They are not
+    /// among `parts`.
     pub undecoded_dependents: u32,
     /// Whether the checksum holds of the last dependent syncframe of the
     /// group, where that one would not decode: the frame that carries the
@@ -1767,16 +1766,10 @@ impl ProgramDecoder {
         if raw.stream_type == StreamType::Dependent {
             if self.program == Some(wanted) {
                 self.note_withheld(input);
-                if let Some(group) = &mut self.open {
-                    if self.unit.previous.is_empty() {
-                        group.unresolved_crc = true;
-                    } else {
-                        group.undecoded_dependents += 1;
-                        // behind one that is known it may be a frame too many
-                        if group.members.len() < 2 {
-                            group.undecoded_carrier_crc = Some(false);
-                        }
-                    }
+                if self.unit.previous.is_empty()
+                    && let Some(group) = &mut self.open
+                {
+                    group.unresolved_crc = true;
                 }
             } else if self.program.is_none() && self.config.programme.is_none() {
                 self.note_withheld(input);
@@ -2440,17 +2433,6 @@ impl ProgramDecoder {
         // the programme keeps the channels it would keep with the group
         if self.config.layout == LayoutPolicy::Fixed && !g.unresolved_crc {
             self.layout.get_or_insert_with(|| merged.layout.clone());
-        }
-        if self.config.layout == LayoutPolicy::Fixed
-            && let Some(programme) = &self.layout
-        {
-            let mut layout = merged.layout.clone();
-            layout.keep_order(programme);
-            if programme.channels != layout.channels {
-                self.stats.note_layout_change(|| {
-                    layout_change_message(g.index, &programme.channels, &layout.channels)
-                });
-            }
         }
         let samples = merged.parts[0].decoded.header.samples() as u64;
         self.stats.silence_left_out += samples;
@@ -3744,10 +3726,9 @@ mod tests {
                 let kept = r21_p1_group_of(&mut dec, 0, 0, vec![bad(), r21_p1_top(0.5)]);
                 assert_eq!(kept.is_some(), want, "{layout:?}");
             }
-            // and none of the groups left out has set the channels: each has
-            // others than the programme
+            // and none of the groups left out has set the channels
             let changes = dec.stats().layout_changes;
-            assert_eq!(changes, if want { 0 } else { 3 }, "{layout:?}");
+            assert_eq!(changes, 0, "{layout:?}");
         }
     }
 

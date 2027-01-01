@@ -1893,34 +1893,6 @@ fn r21_p1_a_long_damaged_beginning_of_two_programmes_is_cut() {
     assert_eq!(left_out, [0, 360_224]);
 }
 
-/// A dependent frame whose checksum fails, in a programme that had none: what
-/// it is is not known, and the group says that it was there. Its sound is that
-/// of the group without it.
-#[test]
-fn r22_p6_a_dependent_frame_of_no_known_substream_is_told() {
-    let mut groups = tones();
-    for group in &mut groups[..4] {
-        group.truncate(1);
-    }
-    let without = run(&flatten(&groups), follow(None));
-    let damaged = failing_its_crc(&tones()[3][1]);
-    groups[3].push(damaged.clone());
-    // and one too many in a group whose own is whole
-    groups[8].push(damaged);
-    let r = run(&flatten(&groups), follow(None));
-    assert_eq!(r.groups.len(), without.groups.len());
-    for (n, (got, want)) in r.groups.iter().zip(&without.groups).enumerate() {
-        let told = (got.undecoded_dependents, got.undecoded_carrier_crc);
-        let (count, carrier) = (u32::from(n == 3 || n == 8), (n == 3).then_some(false));
-        assert_eq!(told, (count, carrier), "group {n}");
-        assert!(!got.unresolved_crc, "group {n}");
-        assert_eq!(got.layout.channels, want.layout.channels, "group {n}");
-        for ch in 0..want.channels() {
-            assert!(got.channel(ch) == want.channel(ch), "group {n}, {ch}");
-        }
-    }
-}
-
 /// What a dependent substream delivered before its last group is what the
 /// groups before it say, though it has left by the time that group comes out:
 /// the channels go over to it and back as where the substream stays.
@@ -1945,61 +1917,4 @@ fn r22_p6_the_last_group_of_a_substream_that_leaves_is_what_it_was() {
     bad[last][1] = failing_its_crc(&bad[last][1]);
     let [want, got] = [stream, bad].map(|stream| run(&flatten(&stream), follow(None)).groups);
     assert_same(&got[last + 5..], &want[last + 5..], "back");
-}
-
-/// `frame` cut to eight bytes that say they are of one channel: nothing in
-/// them decodes, and their checksum holds if `holds`.
-fn silent_mono(frame: &[u8], holds: bool) -> Vec<u8> {
-    let mut mono = eight_bytes_of(frame);
-    mono[4] = mono[4] & !0x0f | 1 << 1;
-    repair::fix_crcs(&mut mono).expect("a whole syncframe");
-    if !holds {
-        mono[7] ^= 1;
-    }
-    assert_eq!(header(&mono).nchans(), 1);
-    mono
-}
-
-/// A group of other channels is counted where it is left out as where it is
-/// delivered: `verify` leaves nothing out, and says what `decode` says. The
-/// same channels in another order are no change, left out or not.
-#[test]
-fn r22_p6_a_group_left_out_counts_its_change_of_layout() {
-    let silence = |clean: &[Vec<u8>], at: usize, silent: Vec<Vec<u8>>| {
-        let (before, after) = clean.split_at(at);
-        let silent: Vec<_> = (0..300).flat_map(|_| silent.clone()).collect();
-        [before, &silent, after].concat()
-    };
-    let clean = flatten(&scene());
-    let other = silence(&clean, 2, vec![silent_mono(&clean[0], true)]);
-    // the third and the fourth group say the order the damaged ones have
-    let swapped = twelve_channels(2..40);
-    let [core, first, second] = [9, 10, 11].map(|n: usize| &swapped[n]);
-    let silent = vec![
-        eight_bytes_of(core),
-        failing_its_crc(first),
-        failing_its_crc(second),
-    ];
-    let swapped = silence(&swapped, 12, silent);
-    for (frames, changes) in [(other, 300), (swapped, 0)] {
-        let whole = run(&frames, None).stats;
-        let limited = limited(&frames, ProgramConfig::default(), false).stats;
-        assert!(limited.silence_left_out > 0);
-        assert_eq!(
-            (whole.layout_changes, limited.layout_changes),
-            (changes, changes)
-        );
-        assert_eq!(whole.first_error, limited.first_error);
-    }
-    // where each has its own, one left out has too, whatever was before it
-    let mut whole_core = eight_bytes_of(&clean[0]);
-    repair::fix_crcs(&mut whole_core).expect("a whole syncframe");
-    let both = silence(&clean, 2, vec![silent_mono(&clean[0], true), whole_core]);
-    let own = ProgramConfig {
-        layout: LayoutPolicy::Follow,
-        ..ProgramConfig::default()
-    };
-    let own = limited(&both, own, false).stats;
-    assert!(own.silence_left_out > 0);
-    assert_eq!(own.layout_changes, 0);
 }
