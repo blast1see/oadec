@@ -2281,8 +2281,8 @@ impl JocStream {
         let seen = ahead.then(|| JocSeen::with(frame, &payloads));
         let channels = seen.as_ref().is_some_and(JocSeen::is_channels);
         let alone = self.begins_alone && channels;
-        let unsaid = self.begins_alone
-            && self.programme.is_some()
+        let behind_channels = self.silenced > 0 || self.begins_alone && self.programme.is_some();
+        let unsaid = behind_channels
             && joc_group == JocGroup::Before
             && seen.is_some_and(|seen| seen.sound && seen.declares);
         // channels alone owe no container
@@ -2346,12 +2346,7 @@ impl JocStream {
             }
             if !alone && payloads.wait_for_programme(frame, base > 0) {
                 out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
-                out.damaged(
-                    unit,
-                    u64::from(frame.unresolved_crc),
-                    "E-AC-3 CRC failure without a substream identity",
-                )?;
-                out.damaged(unit, faults, BAD_PAYLOAD)?;
+                tell_damage(frame, true, faults, out)?;
                 self.silenced += u64::from(channels);
                 self.core_samples += frame.samples() as u64;
                 return Ok(());
@@ -2364,7 +2359,7 @@ impl JocStream {
                 }
                 (None, Some((header, metadata))) => (header, metadata, &frame.layout.channels),
                 (None, None) => {
-                    out.damaged(unit, faults, BAD_PAYLOAD)?;
+                    tell_damage(frame, true, faults, out)?;
                     return Err(ObjectError::NoObjects.into());
                 }
             };
@@ -2407,37 +2402,7 @@ impl JocStream {
             !frame.layout_changed
         };
         out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
-        let non_carrier_faults = frame
-            .parts
-            .iter()
-            .filter(|part| {
-                let decoded = &part.decoded;
-                let other = undecoded.is_some() || !std::ptr::eq(decoded, carrier);
-                other && (!decoded.crc_ok || decoded.concealed)
-            })
-            .count();
-        out.damaged(unit, non_carrier_faults as u64, "damaged E-AC-3 substream")?;
-        out.damaged(
-            unit,
-            u64::from(frame.undecoded_dependents),
-            "E-AC-3 dependent frame could not be decoded",
-        )?;
-        out.damaged(
-            unit,
-            u64::from(!heard),
-            "E-AC-3 group did not carry the active channel layout",
-        )?;
-        out.damaged(
-            unit,
-            u64::from(undecoded.is_none() && carrier.concealed && !carrier.crc_concealed),
-            "E-AC-3 carrier concealed",
-        )?;
-        out.damaged(
-            unit,
-            u64::from(frame.unresolved_crc),
-            "E-AC-3 CRC failure without a substream identity",
-        )?;
-        out.damaged(unit, faults, BAD_PAYLOAD)?;
+        tell_damage(frame, heard, faults, out)?;
         if pl.unplaced
             && let Some(at_sample) = (payloads.oamd.iter())
                 .find_map(|p| first_place(base + u64::from(p.offset), &p.oamd, out.programme()))
@@ -2501,6 +2466,52 @@ impl JocStream {
             self.programme.as_ref().map_or(0, |p| p.pipeline.seq_gaps),
         );
     }
+}
+
+/// Tells what is wrong with `frame` beside the checksum of its metadata
+/// carrier: its substreams, its channels unless they were `heard`, and its
+/// payloads, of which `faults` are not as they should be.
+fn tell_damage(
+    frame: &ProgramFrame,
+    heard: bool,
+    faults: u64,
+    out: &mut Delivery<'_>,
+) -> Result<()> {
+    let unit = frame.index;
+    let carrier = &frame.metadata_part().decoded;
+    // where the carrier would not decode, `carrier` is another frame
+    let undecoded = frame.undecoded_carrier_crc.is_some();
+    let non_carrier_faults = frame
+        .parts
+        .iter()
+        .filter(|part| {
+            let decoded = &part.decoded;
+            let other = undecoded || !std::ptr::eq(decoded, carrier);
+            other && (!decoded.crc_ok || decoded.concealed)
+        })
+        .count();
+    out.damaged(unit, non_carrier_faults as u64, "damaged E-AC-3 substream")?;
+    out.damaged(
+        unit,
+        u64::from(frame.undecoded_dependents),
+        "E-AC-3 dependent frame could not be decoded",
+    )?;
+    out.damaged(
+        unit,
+        u64::from(!heard),
+        "E-AC-3 group did not carry the active channel layout",
+    )?;
+    out.damaged(
+        unit,
+        u64::from(!undecoded && carrier.concealed && !carrier.crc_concealed),
+        "E-AC-3 carrier concealed",
+    )?;
+    out.damaged(
+        unit,
+        u64::from(frame.unresolved_crc),
+        "E-AC-3 CRC failure without a substream identity",
+    )?;
+    out.damaged(unit, faults, BAD_PAYLOAD)
 }
 
 fn declares_joc(carrier: &oadec_eac3::Decoded) -> bool {

@@ -18,8 +18,9 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use oadec_engine::object_stream::{
-    CarrierCrc, OamdRef, ObjectBlock, ObjectColumn, ObjectConfig, ObjectEnd, ObjectEvent,
-    ObjectFinding, ObjectSink, ObjectStreamOptions, SinkResult, Timeline, decode_object_reader,
+    CarrierCrc, OamdRef, ObjectBlock, ObjectCodec, ObjectColumn, ObjectConfig, ObjectEnd,
+    ObjectEvent, ObjectFinding, ObjectSink, ObjectStreamOptions, SinkResult, Timeline,
+    decode_object_reader,
 };
 use oadec_render::{Element, ElementSpec, RenderError, Renderer, Trims, layout};
 
@@ -36,9 +37,9 @@ pub struct Speakers<W> {
     renderer: Option<Renderer>,
     input: Vec<f32>,
     output: Vec<f32>,
-    /// The columns of the programme, and whether those of channels come behind.
+    /// The columns of the programme, and whether it is one of JOC objects.
     columns: usize,
-    channels: bool,
+    joc: bool,
 }
 
 impl<W: Write> Speakers<W> {
@@ -50,7 +51,7 @@ impl<W: Write> Speakers<W> {
             input: Vec::new(),
             output: Vec::new(),
             columns: 0,
-            channels: false,
+            joc: false,
         }
     }
 
@@ -84,7 +85,7 @@ impl<W: Write> Speakers<W> {
         renderer.add_channels(&channels.collect::<Vec<_>>());
         self.renderer = Some(renderer);
         self.columns = elements.len();
-        self.channels = config.columns.len() > self.columns;
+        self.joc = config.codec == ObjectCodec::Eac3Joc;
         eprintln!(
             "{} Hz, {} columns to {}",
             config.sample_rate,
@@ -100,10 +101,10 @@ impl<W: Write> Speakers<W> {
         let renderer = self.renderer.as_mut().expect("opened");
         // the first payload the timeline takes says what the programme is: one of
         // other columns than the PCM has would shut out all that are right, and so
-        // would one of more or fewer among the channels before the objects
+        // would one of more or fewer: a TrueHD programme can be so, a JOC one not
         let described = update.payload.object_count;
         if update.matched_columns < described.min(self.columns)
-            || self.channels && described != self.columns
+            || self.joc && described != self.columns
         {
             eprintln!("unit {}: metadata of other columns, left out", update.unit);
             return Ok(());
