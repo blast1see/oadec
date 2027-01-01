@@ -361,16 +361,21 @@ mkvextract tracks input.mkv 1:/dev/stdout | oadec decode - --render 7.1.4 -o fil
 ```
 
 A render is the object decode with the renderer behind it, and what is
-said above of an object output from standard input holds of it, with one
-difference, of the warp mode. A render to 5.1, 2.0, 5.1.2 or 5.1.4 follows the
+said above of an object output from standard input holds of it, with a
+difference of the warp mode. A render to 5.1, 2.0, 5.1.2 or 5.1.4 follows the
 stream's warp mode, which it reads, as `--warp-mode stream` does, from the
 first whole payload, looked for in the first 64 MiB of a stream read once;
 where none is in them, the render reads the stream as warping after the note
 `no whole Object Audio Metadata payload in the first 64 MiB of a stream read
 as it arrives`, where the render of the file would have looked further and
-might have followed another mode, and only there can the two differ. A render
-to the other layouts uses no warp mode and looks for none: of a TrueHD stream
-it holds the first second at most, while it looks for the first payload.
+might have followed another mode. The two differ in one place more: where the
+first 64 MiB of an E-AC-3 stream are damage and channels alone come behind
+it, before the first objects, the render of the file plays them and that of a
+stream read as it arrives has silence in their place. It says so, as an
+object output does, with the number of the frame groups, and the damage has
+made the exit code 7 already. A render to the other layouts uses no warp mode
+and looks for none: of a TrueHD stream it holds the first second at most,
+while it looks for the first payload.
 Before, standard input was taken into memory whole and then read as a file.
 The files written and the exit code are those of the render of the file; a
 test holds it on both object fixtures and every target, and on a stream longer
@@ -892,15 +897,13 @@ do:
   channels go out in the meantime. In `oadec-render` this and the point before
   are `Renderer::begin_anew`, and the columns are `Renderer::add_channels`.
 
-What is played so is the render of the stream, but behind a payload of another
-programme before the first objects: `--render` takes that for the programme and
-has the objects silent. As without the option, a call delivers one part with
-objects: where they end it stops with `JocEnded`. Every channel of the
-independent substream before them has to be one the objects are made of: 5.1
-before objects made of 5.0 is not, for its LFE. Where the channels come to
-another it stops with `Columns`, and a stream that begins with one is refused
-with an error of decoding. So it is where a channel the objects are made of has
-no loudspeaker among those of the beds.
+What is played so is the render of the stream. As without the option, a call
+delivers one part with objects: where they end it stops with `JocEnded`.
+Every channel of the independent substream before them has to be one the
+objects are made of: 5.1 before objects made of 5.0 is not, for its LFE.
+Where the channels come to another it stops with `Columns`, and a stream that
+begins with one is refused with an error of decoding. So it is where a
+channel the objects are made of has no loudspeaker among those of the beds.
 
 The columns are known when the first objects are. Until then the syncframes of
 such a stream are held and nothing is delivered, a finding neither: 64 MiB with

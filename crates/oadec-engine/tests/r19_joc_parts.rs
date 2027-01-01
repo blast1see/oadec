@@ -3101,8 +3101,8 @@ fn r21_p8b_a_channel_ahead_is_one_the_objects_are_made_of() {
 }
 
 /// Metadata of another programme before the first objects says nothing of
-/// theirs: they are heard as without it, though a render of the stream has
-/// them silent, and of all the payloads it alone is told as damage.
+/// theirs: they are heard as without it, in a render of the stream too, and of
+/// all the payloads it alone is told as damage.
 #[test]
 fn r21_p8b_metadata_of_others_before_the_objects_shuts_none_out() {
     for (before, other, behind) in [(4, Missing, 0), (3, WrongSize, 3)] {
@@ -3125,7 +3125,8 @@ fn r21_p8b_metadata_of_others_before_the_objects_shuts_none_out() {
             rows.fold(0.0, |loud: f64, v| loud.max(v.abs()))
         };
         assert!(loud(&player.rows) > 0.1);
-        assert!(loud(&render_as_streamed("p8b-shut-out", &bytes).rows) < 1e-6);
+        let set = render_as_streamed("p8b-shut-out", &bytes);
+        assert!(loud(&set.rows) > 0.1);
     }
 }
 
@@ -3769,4 +3770,153 @@ fn r22_p2_metadata_of_others_is_not_the_first() {
     ];
     assert_eq!(damage(&player), told);
     assert_eq!(stats.errors, 3);
+}
+
+// What a render has before and behind the place its objects begin at again
+// (round 22, P3).
+
+/// The objects of a render are those it opened with, whatever metadata of
+/// another programme came before them: a receiver that leaves that out hears
+/// the same, and that payload alone is refused.
+#[test]
+fn r22_p3_metadata_of_others_ahead_leaves_a_render_its_objects() {
+    for (tag, parts) in [
+        ("missing", vec![(Flat, 4), (Missing, 1), (Back, 9)]),
+        (
+            "size",
+            vec![(Flat, 3), (WrongSize, 1), (Flat, 3), (Back, 6)],
+        ),
+    ] {
+        let bytes = stream(&runs(&parts));
+        plays_as_rendered(&format!("p3-others-{tag}"), &bytes);
+        let set = render_as_streamed(&format!("p3-others-{tag}"), &bytes);
+        let objects = set.rows[set.rows.len() - 3 * FRAME..].iter().flatten();
+        assert!(objects.fold(0.0, |loud: f64, v| loud.max(v.abs())) > 0.1);
+        set.says("1 metadata payload errors");
+    }
+}
+
+/// The same of every output of objects, where the first payload says what the
+/// programme is and has no update, and another programme is behind it: one of
+/// other beds, or of the same bed with an object more or less. It is so with
+/// channels before the objects and without.
+#[test]
+fn r22_p3_metadata_of_others_behind_the_first_leaves_an_output_its_objects() {
+    // the bed of the scene, and other objects, which are not there
+    let counted = |objects: usize| {
+        let mut own = described(0, 62, 0, Off);
+        let mut other = Payload::dynamic(6 + objects);
+        let Program::Mixed(program) = &mut own.program else {
+            unreachable!("a bed and objects")
+        };
+        program.dynamic_objects = objects;
+        let ElementBody::Object(element) = &mut own.elements[0].body else {
+            unreachable!("the updates")
+        };
+        element
+            .objects
+            .resize(6 + objects, vec![InfoBlock::inactive()]);
+        (other.program, other.elements) = (own.program, own.elements);
+        other.write().unwrap()
+    };
+    let others = [metadata(15), counted(11), counted(9)];
+    for (ahead, (n, other)) in [0, 3]
+        .into_iter()
+        .flat_map(|a| others.iter().enumerate().map(move |o| (a, o)))
+    {
+        let clean = stream(&runs(&[(Flat, ahead), (Back, 6)]));
+        let mut first = described(0, 62, 0, Back);
+        first.elements.clear();
+        let first = first.write().unwrap();
+        let joc = carrier::first_payloads(&clean, PAYLOAD_ID_JOC)[ahead]
+            .clone()
+            .unwrap();
+        let payloads = [
+            (PAYLOAD_ID_OAMD, &first[..]),
+            (PAYLOAD_ID_OAMD, other),
+            (PAYLOAD_ID_JOC, &joc),
+        ];
+        let own = carrier::emdf_container(&payloads);
+        let frames = independent(&clean);
+        let begins = carrier::with_containers(frames[ahead], |_| Some(own.clone())).unwrap();
+        let bytes = [&frames[..ahead], &[&begins], &frames[ahead + 1..]]
+            .concat()
+            .concat();
+        // the updates behind the first frame are those of a sound stream
+        let updates = |tag: &str, bytes: &[u8]| {
+            let set = damf(tag, bytes);
+            let lines = set.metadata.lines().filter(|l| !l.contains("samplePos"));
+            (lines.map(str::to_string).collect::<Vec<_>>(), set.said)
+        };
+        let tag = format!("p3-first-{ahead}-{n}");
+        let (set, said) = updates(&tag, &bytes);
+        assert_eq!(set, updates("p3-first-clean", &clean).0, "{tag}");
+        assert!(said.contains("2 metadata payload errors"), "{tag}: {said}");
+        // so are the last frames of a render, which are not silent
+        let (rows, sound) = (render(&tag, &bytes).rows, render("p3-clean", &clean).rows);
+        let last = sound.len() - 3 * FRAME..sound.len();
+        assert_eq!(rows.len(), sound.len(), "{tag}");
+        assert!(rows[last.clone()] == sound[last.clone()], "{tag}");
+        let loud = |rows: &[Vec<f64>]| rows.iter().flatten().fold(0.0, |l: f64, v| l.max(v.abs()));
+        assert!(loud(&rows[last]) > 0.1, "{tag}");
+    }
+}
+
+/// What a render has up to the place where its objects begin again does not
+/// go by what comes there. It is that of the stream cut there, but for the
+/// samples the filter banks and the decoder make of the frames behind, and up
+/// to the place itself that of the same stream with its channels going on; and
+/// what comes there does not go by the objects before. The parts lie everywhere
+/// about the blocks a render is made in; and where the channels between two
+/// parts of objects are shorter than what the filter banks hold, the second is
+/// told before a sample of the first has come.
+#[test]
+fn r22_p3_objects_that_begin_again_leave_the_sound_before_them() {
+    let objects = stream(&[Front, Back, Untrimmed]);
+    let objects = independent(&objects);
+    // the same frames without their objects
+    let channels = stream(&[Flat; 3]);
+    let channels = independent(&channels);
+    let flat = channels[0];
+    let short = one_block();
+    // the frames of channels that come first, and the short ones between the
+    // objects, where there are none a whole one
+    let ways = (1..=8).map(|n| (n, 0)).chain((1..=5).map(|n| (2, n)));
+    let bad = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for (ahead, between) in ways {
+            for (first, second, place) in [(1, 0, 320), (0, 1, 0), (0, 2, 0)] {
+                let (bad, short) = (&bad, &short);
+                let (first, without) = (objects[first], channels[second]);
+                let second = objects[second];
+                s.spawn(move || {
+                    let (channels, samples) = match between {
+                        0 => (flat.to_vec(), FRAME),
+                        n => (short.repeat(n), n * 256),
+                    };
+                    let tag = format!("p3-{ahead}-{between}-{place}-{}", second.len());
+                    let render = |first: &[u8], behind: &[&[u8]]| {
+                        let ahead = flat.repeat(ahead);
+                        let parts = [second, &ahead, first, &channels, &behind.concat()];
+                        render(&tag, &parts.concat()).rows
+                    };
+                    let whole = render(first, &[second; 4]);
+                    let on = render(first, &[without; 4]);
+                    let cut = render(first, &[]);
+                    let other = render(flat, &[second; 4]);
+                    let at = (ahead + 2) * FRAME + samples;
+                    let begins = whole.iter().zip(&on).position(|(a, b)| a != b);
+                    let upto = at - DECODER_DELAY - BANKS - 2;
+                    let behind = at + 2 * FRAME..whole.len();
+                    let after = apart(&whole, &other, behind);
+                    if begins != Some(at + place) || whole[..upto] != cut[..upto] || after > 1e-6 {
+                        let what = format!("{tag}: {begins:?} of {}, {after}", at + place);
+                        bad.lock().unwrap().push(what);
+                    }
+                });
+            }
+        }
+    });
+    let bad = bad.into_inner().unwrap();
+    assert!(bad.is_empty(), "{bad:#?}");
 }

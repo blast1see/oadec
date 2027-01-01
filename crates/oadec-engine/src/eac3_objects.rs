@@ -3237,8 +3237,10 @@ pub fn write_as(
     let mut again = None;
     if channels_play && source.is_once() {
         let (begins, whole) = look_ahead(source, policy, opts, sparse)?;
-        may_begin_alone = matches!(begins, Begins::Before(_));
         first = opening(begins)?;
+        // damage can fill all that is held, and channels alone come behind it:
+        // nothing plays them, and they are told as those of a set are
+        may_begin_alone = true;
         again = Some(whole);
     }
     let stream = again.as_ref().unwrap_or(source);
@@ -3619,6 +3621,9 @@ pub fn write_as(
                 tail: 0,
                 ended: None,
             });
+            // the payloads are held to the programme of the output, whatever
+            // another that came before the objects describes
+            timeline.program = Some(p.clone());
             program = Some(p);
             if let Some(pl) = pipeline.as_mut() {
                 let elements = pl.queues.len();
@@ -5475,6 +5480,59 @@ mod tests {
         bytes.truncate(groups * 1792 + 2);
         bytes.resize(100_000, 0);
         crate::source::Source::once("groups", Until(io::Cursor::new(bytes), after)).unwrap()
+    }
+
+    /// Channels alone behind more damage than is held of a stream read as it
+    /// arrives are silent in a render, which says so in the words of a set; the
+    /// same stream is read up to its objects where it can be read again.
+    #[test]
+    fn r22_p3_channels_a_render_has_as_silence_are_told() {
+        let five = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/eac3-51-hybrid-coupled.ec3"
+        ))
+        .expect("the fixture");
+        let one = &five[..five.len() / 12];
+        let mut hurt = one.to_vec();
+        hurt[one.len() - 3] ^= 1;
+        // more than the unit tests hold
+        let damaged = (1 << 19) / one.len() + 1;
+        let objects = &fixture_bytes()[..8 * 1792];
+        let dir = std::env::temp_dir().join(format!("oadec-r22-p3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for channels in [0, 3] {
+            let bytes = [&hurt.repeat(damaged), &one.repeat(channels), objects].concat();
+            let file = crate::source::Source::memory("file", bytes.clone());
+            let pipe = crate::source::Source::once("pipe", io::Cursor::new(bytes)).unwrap();
+            for (source, plays) in [(file, true), (pipe, false)] {
+                let layout = oadec_render::layout("5.1").unwrap();
+                let form = crate::output::PcmForm::of(crate::output::Container::Pcm);
+                let options = Options {
+                    render: Some(crate::render::RenderTo::speakers(layout, form)),
+                    ..Options::default()
+                };
+                let mut said = Vec::new();
+                let base = dir.join(source.name());
+                let written = write(&source, &base, &options, &mut said).unwrap();
+                written.findings().report(&mut said).unwrap();
+                let said = String::from_utf8(said).unwrap();
+                let silent = if plays { 0 } else { channels };
+                assert_eq!(written.tally.silenced, silent as u64, "{said}");
+                let told = format!("{silent} {SILENCED}");
+                assert_eq!(said.contains(&told), silent > 0, "{said}");
+                let told =
+                    "JOC objects begin after channels alone; the time of the channels is silent";
+                assert_eq!(said.contains(told), silent > 0, "{said}");
+                let pcm = std::fs::read(&written.sink.shown).unwrap();
+                // the channels behind the overlap with the damage before them
+                let row = |group: usize| (group * 1536 + DECODER_DELAY) * 24;
+                let upto = row(damaged + channels) - 2 * DECODER_DELAY * 24;
+                let rows = pcm.get(row(damaged)..upto);
+                let heard = rows.is_some_and(|rows| rows.iter().any(|&b| b != 0));
+                assert_eq!(heard, plays && channels > 0, "{said}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// What makes a thread the system refuses, for its stack.

@@ -333,6 +333,13 @@ fn motion_scale(rate: u32) -> u64 {
     }
 }
 
+/// What the decode tells of the objects, in its order.
+enum Told {
+    Anew(u64),
+    Event(Event),
+    Payload(Box<Oamd>, u64),
+}
+
 /// Full scale of the 24-bit element rows.
 const SCALE: f32 = 1.0 / 8_388_608.0;
 
@@ -345,6 +352,11 @@ pub(crate) struct RenderWriter {
     player_steps: bool,
     /// TrueHD payload settings, in effective sample order.
     payloads: VecDeque<(u64, Box<Oamd>)>,
+    /// Where the objects begin anew, the last the renderer was told of.
+    anew: Option<u64>,
+    /// What was told behind a beginning that comes before that one is
+    /// rendered: the renderer knows of one at a time.
+    waiting: VecDeque<Told>,
     /// The fold to two ears of a binaural render, and what it folds through.
     binaural: Option<Box<(Binaural, Arc<Headphones>)>>,
     /// The two ears' frames of the last block.
@@ -472,6 +484,8 @@ impl RenderWriter {
             motion_scale: motion_scale(rate),
             player_steps: rate == 48_000 && to.binaural.is_none(),
             payloads: VecDeque::new(),
+            anew: None,
+            waiting: VecDeque::new(),
             binaural,
             ears: Vec::new(),
             peak: 0.0,
@@ -518,6 +532,9 @@ impl RenderWriter {
                 *at = sample;
             }
             self.payloads.push_back((sample, Box::new(oamd.clone())));
+        } else if !self.waiting.is_empty() {
+            let payload = Told::Payload(Box::new(oamd.clone()), at.sample);
+            self.waiting.push_back(payload);
         } else {
             self.apply_payload(oamd, at.sample);
         }
@@ -672,6 +689,10 @@ impl RenderWriter {
         event: &Event,
         truehd: Option<TrueHdEventTime>,
     ) -> io::Result<()> {
+        if !self.waiting.is_empty() {
+            self.waiting.push_back(Told::Event(event.clone()));
+            return Ok(());
+        }
         let counted = truehd.is_none_or(|time| time.counted);
         let mut sample = event.sample_pos;
         let queued = if let Some(TrueHdEventTime {
@@ -738,6 +759,9 @@ impl RenderWriter {
     ) -> io::Result<()> {
         let n = self.renderer.elements();
         for row in rows {
+            if !self.waiting.is_empty() && self.anew < Some(self.reached()) {
+                self.tell_waiting()?;
+            }
             let have = elements.min(row.len()).min(n);
             self.input
                 .extend(row[..have].iter().map(|&v| v as f32 * SCALE));
@@ -761,9 +785,36 @@ impl RenderWriter {
     }
 
     /// The objects are those of another programme from sample `from` on
-    /// ([`Renderer::begin_anew`]).
+    /// ([`Renderer::begin_anew`]). Where the last beginning is not rendered yet
+    /// this one waits for it: it would take its place, and the objects before
+    /// that one would play on.
     pub(crate) fn begin_anew(&mut self, from: u64) {
-        self.renderer.begin_anew(from);
+        let ahead = self.renderer.position()..from;
+        if !self.waiting.is_empty() || self.anew.is_some_and(|at| ahead.contains(&at)) {
+            self.waiting.push_back(Told::Anew(from));
+        } else {
+            self.anew = Some(from);
+            self.renderer.begin_anew(from);
+        }
+    }
+
+    /// The sample behind the rows there are.
+    fn reached(&self) -> u64 {
+        self.renderer.position() + (self.input.len() / self.renderer.elements().max(1)) as u64
+    }
+
+    /// Tells the renderer what waited for the last beginning, up to the next
+    /// that has to.
+    fn tell_waiting(&mut self) -> io::Result<()> {
+        self.flush()?;
+        for told in std::mem::take(&mut self.waiting) {
+            match told {
+                Told::Anew(from) => self.begin_anew(from),
+                Told::Event(event) => self.push_event(&event, None)?,
+                Told::Payload(oamd, at) => self.note_payload(&oamd, at.into()),
+            }
+        }
+        Ok(())
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -882,6 +933,10 @@ impl RenderWriter {
     fn close(&mut self) -> io::Result<Rendered> {
         self.flush()?;
         // Still account for metadata whose effective sample was beyond EOF.
+        while !self.waiting.is_empty() {
+            self.anew = None;
+            self.tell_waiting()?;
+        }
         while let Some((at, oamd)) = self.payloads.pop_front() {
             self.apply_payload(&oamd, at);
         }
@@ -2425,6 +2480,74 @@ second line"
         let done = w.finish().unwrap();
         assert_eq!(done.frames, BLOCK as u64 + 40);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the objects are from a sample on can be told long before it is
+    /// rendered, for one programme after the other: each holds from its own
+    /// sample up to that of the next, as where it is told when its turn has
+    /// come, and its events are counted where no sample of it comes.
+    #[test]
+    fn r22_p3_beginnings_told_ahead_hold_from_their_own_samples() {
+        let program = Program {
+            beds: vec![],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let mut payload = Oamd::parse(&crate::oamd::vectors::trim_surround(6)).unwrap();
+        for e in &mut payload.elements {
+            if let oadec_emdf::oamd::Element::Trim(t) = &mut e.element {
+                t.global_trim_mode = 1;
+                t.configs.clear();
+            }
+        }
+        // where each begins, and the place and the trims of its object
+        let (left, right) = ([-1.0, -1.0, 0.0], [1.0, -1.0, 0.0]);
+        let told = [
+            (40, left, false),
+            (100, right, true),
+            (100, left, false),
+            (130, right, false),
+            (200, left, true),
+            (5_000, right, false),
+        ];
+        let dir = std::env::temp_dir().join(format!("oadec-render-anew-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = oadec_render::layout("5.1").unwrap();
+        let to = RenderTo::speakers(layout, PcmForm::of(Container::Pcm));
+        let row = [4_194_304i32];
+        let render = |tag: &str, turn: bool, rows: usize| {
+            let path = dir.join(format!("{tag}-{rows}.pcm"));
+            let mut w = RenderWriter::create(&path, &program, 48_000, &to, None).unwrap();
+            let mut given = 0;
+            let mut upto = |w: &mut RenderWriter, to: usize| {
+                let n = to.min(rows).saturating_sub(given);
+                let rows = std::iter::repeat_n(&row[..], n);
+                w.write_frames(rows, 1).unwrap();
+                given += n;
+            };
+            w.push_event(&object_event(0, right, 8), None).unwrap();
+            upto(&mut w, 10);
+            for (from, place, off) in told {
+                if turn {
+                    upto(&mut w, from as usize);
+                }
+                w.begin_anew(from);
+                w.push_event(&object_event(from, place, 8), None).unwrap();
+                if off {
+                    w.note_payload(&payload, from.into());
+                }
+            }
+            upto(&mut w, rows);
+            let done = w.finish().unwrap();
+            assert_eq!((done.frames, done.events), (rows as u64, 7), "{tag}");
+            std::fs::read(&path).unwrap()
+        };
+        for rows in [0, 20, 60, 110, 300, 6_000] {
+            let ahead = render("ahead", false, rows);
+            assert!(ahead == render("turn", true, rows), "{rows}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A sample that is not a finite number stops the render with an
