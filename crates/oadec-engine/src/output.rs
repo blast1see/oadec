@@ -699,7 +699,8 @@ fn special_file(error: &io::Error) -> bool {
 
 /// Guards a file input when opening the files a decode writes. Pipes and
 /// streams supplied in memory use the default, empty guard. Of two guards put
-/// together ([`OutputGuard::and`]) both files are guarded.
+/// together ([`OutputGuard::and`]) both files are guarded. On Windows a data
+/// stream of the input is the input.
 #[derive(Clone, Debug, Default)]
 pub struct OutputGuard {
     #[cfg(unix)]
@@ -878,6 +879,18 @@ impl OutputGuard {
         Ok(Self::default())
     }
 
+    /// Refuses a data stream of the input: on Windows each stream of a file
+    /// is shared on its own, so the file is asked for by its base name.
+    fn check_stream(&self, path: &Path) -> io::Result<()> {
+        if let std::borrow::Cow::Owned(base) = base_file(path)
+            && let Ok(metadata) = base.metadata()
+            && metadata.is_file()
+        {
+            self.check_regular(&base, &metadata)?;
+        }
+        Ok(())
+    }
+
     /// Checks metadata from an already opened regular destination.
     fn check_regular(&self, path: &Path, metadata: &std::fs::Metadata) -> io::Result<()> {
         #[cfg(unix)]
@@ -929,6 +942,7 @@ impl OutputGuard {
     /// On an alias of the input file or an existing file that is closed to
     /// writing on Windows. One that another program holds is no error here.
     pub fn check(&self, path: &Path) -> io::Result<()> {
+        self.check_stream(path)?;
         #[cfg(unix)]
         if !self.identity.is_empty()
             && let Ok(metadata) = path.metadata()
@@ -1033,6 +1047,7 @@ impl OutputGuard {
         #[cfg(not(any(unix, windows)))]
         let guarded = false;
         if guarded {
+            self.check_stream(path)?;
             let file = File::options()
                 .write(true)
                 .create(true)
@@ -1062,6 +1077,7 @@ impl OutputGuard {
     /// When the output cannot be made, when the file at its name is closed
     /// to writing, or when it is the input.
     fn stage(&self, path: &Path) -> io::Result<(Staged, File)> {
+        self.check_stream(path)?;
         Staged::create_checked(path, |at, there| self.check_regular(at, there))
     }
 
@@ -1100,6 +1116,7 @@ impl OutputGuard {
     /// On an input alias, an existing file closed to writing, or a missing or
     /// invalid parent directory.
     pub fn check_new_file(&self, path: &Path) -> io::Result<()> {
+        self.check_stream(path)?;
         match path.metadata() {
             Ok(m) if m.is_file() || m.is_dir() => self.check_writable(path)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -3250,6 +3267,80 @@ mod tests {
                 let name = path.file_name().unwrap().to_str().unwrap();
                 assert_eq!(std::fs::read(path).unwrap(), name.as_bytes());
             }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Round 22: a data stream of the input is the input, under whatever name
+    /// its file has: none is made or written. Elsewhere, and of another file,
+    /// such a name is as good as any.
+    #[test]
+    fn r22_p1_a_data_stream_of_the_input_is_the_input() {
+        let dir = temp("input-streams");
+        // one letter before the colon is a name here, and no drive
+        for name in ["in.thd", "i"] {
+            let input = dir.join(name);
+            std::fs::write(&input, b"the stream").unwrap();
+            let guard = OutputGuard::for_input(&input).unwrap();
+            let moved = dir.join(if name == "i" { "m" } else { "moved" });
+            std::fs::rename(&input, &moved).unwrap();
+            let linked = dir.join("linked");
+            std::fs::hard_link(&moved, &linked).unwrap();
+            let of = |file: &Path, stream: &str| {
+                let mut path = file.as_os_str().to_owned();
+                path.push(stream);
+                PathBuf::from(path)
+            };
+            std::fs::write(of(&moved, ":old"), b"an old stream").unwrap();
+            let whole = of(&dir.canonicalize().unwrap(), "");
+            let whole = whole.join(moved.file_name().unwrap());
+            assert!(!cfg!(windows) || whole.to_string_lossy().starts_with(r"\\?\"));
+            let mut upper = moved.file_name().unwrap().to_owned();
+            upper.make_ascii_uppercase();
+            for file in [&moved, &linked, &whole, &dir.join(upper)] {
+                for stream in [":old", ":new"] {
+                    let path = of(file, stream);
+                    let asked = [
+                        guard.check(&path),
+                        guard.check_new_file(&path),
+                        guard.check_sidecar(&path),
+                        guard.create(&path).map(drop),
+                        NewFile::create(&path, guard.clone()).map(drop),
+                    ];
+                    if cfg!(windows) {
+                        for (k, asked) in asked.into_iter().enumerate() {
+                            let why = asked.expect_err(&format!("{k}: {}", path.display()));
+                            assert!(why.to_string().contains("is the input file"), "{k}: {why}");
+                        }
+                        let there = std::fs::read(&path).ok();
+                        let old = (stream == ":old").then(|| b"an old stream".to_vec());
+                        assert_eq!(there, old, "{}", path.display());
+                    } else {
+                        for asked in asked {
+                            asked.unwrap();
+                        }
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+            let other = dir.join("other");
+            std::fs::write(&other, b"another file").unwrap();
+            let free = of(&other, ":new");
+            guard.check(&free).unwrap();
+            guard.check_sidecar(&free).unwrap();
+            NewFile::create(&free, guard.clone()).unwrap();
+            guard.create(&free).unwrap();
+            // no file has the name before the colon
+            guard.check_sidecar(&dir.join("none:new")).unwrap();
+            assert_eq!(std::fs::read(&moved).unwrap(), b"the stream");
+            for file in [&linked, &moved] {
+                std::fs::remove_file(file).unwrap();
+            }
+        }
+        // the colon of a drive names no stream
+        for (before, after) in [("m:", "ads"), ("m:", r"\a\b"), (r"\\?\m:", r"\a\b")] {
+            let path = PathBuf::from(format!("{before}{after}"));
+            assert_eq!(base_file(&path), path.as_path());
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
