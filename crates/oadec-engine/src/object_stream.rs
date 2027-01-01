@@ -412,7 +412,8 @@ pub enum ObjectFinding<'a> {
         samples: Option<u32>,
         /// The place of the gap on the delivered PCM axis: the first sample of
         /// `unit`, which is the [`OamdRef::base_sample`] of its metadata where
-        /// it brings any. Behind the last unit it is the samples delivered. At
+        /// it brings any. Behind the last unit it is the samples delivered,
+        /// none where no programme was opened. At
         /// the unit a JOC delivery stops before, the axis ends 256 samples
         /// short of it, the delay of the decoder.
         at_sample: u64,
@@ -444,7 +445,9 @@ pub enum ObjectFinding<'a> {
         at_sample: u64,
     },
     /// Damage that was decoded around or concealed. Its samples are delivered
-    /// as the decoder gives them.
+    /// as the decoder gives them. Groups of channels alone that the delivery
+    /// has as silence, behind damage before the first objects, are told so too,
+    /// once and of the group the objects come in with.
     #[non_exhaustive]
     Damaged {
         /// The damaged access unit or frame group.
@@ -787,10 +790,15 @@ impl<'a> Delivery<'a> {
                 .timeline
                 .payload_start(base, u64::from(p.offset), &p.oamd);
             let size_ok = damf::is_whole(&p.oamd);
-            // before the first objects behind channels one of another
-            // programme says nothing of theirs, and is not the first
+            // one of another programme says nothing of this one, and is not
+            // the first the timeline takes; for TrueHD a sound one can have
+            // more elements or fewer behind the columns
             let own = self.programme.as_ref().expect("configuration opened");
-            let others = pcm.programme_columns() < pcm.columns.len() && !own.is_of(&p.oamd.program);
+            let others = names_programme(&p.oamd, pcm.programme_columns())
+                && match pcm.codec {
+                    ObjectCodec::TrueHd => damf::same_columns(own, &programme, false).is_err(),
+                    ObjectCodec::Eac3Joc => !own.is_of(&p.oamd.program),
+                };
             // every payload an object decode counts as an error, once
             let pushed = if others {
                 Err(ProgramError::ProgramChanged(String::new()))

@@ -118,7 +118,8 @@ inactive first update has a silent target. In binaural render the ramp
 shapes the loudspeaker feeds before the headphone fold. A restart
 within a render continues from the gains already in use. Where JOC objects
 return after a part of channels alone, their first positions and gains apply
-afresh; a render ends where the object programme becomes another
+afresh, and nothing before that place goes by them; a render ends where the
+object programme becomes another
 ([`joc.md`](joc.md#where-the-objects-end)).
 The timing row below describes the library default, which applies the first
 target at once.

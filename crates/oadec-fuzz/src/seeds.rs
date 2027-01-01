@@ -484,6 +484,22 @@ impl Seeds {
         }
     }
 
+    /// A stream that begins with channels alone and has JOC objects behind
+    /// them, for the target that reads the objects: two frames of 5.1, and
+    /// those of an authored scene for as long as a run is.
+    pub fn add_leading_channels(&mut self) {
+        let five = include_bytes!("../../oadec-eac3/tests/fixtures/eac3-51-hybrid-coupled.ec3");
+        let scene = include_bytes!("../../oadec-cli/tests/fixtures/authored-scene.ec3");
+        let mut run = frames_of(five)[..2].concat();
+        for frame in frames_of(scene) {
+            if run.len() + frame.len() > RUN_BYTES {
+                break;
+            }
+            run.extend_from_slice(frame);
+        }
+        self.push("pipeline_push", [&[3u8][..], &run].concat());
+    }
+
     /// Adds the streams `oadec-synth` writes from its recipes and its probes,
     /// each cut to a run, for the target that takes whole streams and asks
     /// every command about them. They carry syntax no fixture does: matrices
@@ -565,6 +581,7 @@ impl Seeds {
             }
         }
         seeds.add_written();
+        seeds.add_leading_channels();
         seeds.add_matroska();
         seeds.add_mp4();
         Ok(seeds)
@@ -1004,6 +1021,37 @@ mod tests {
         // object metadata rides in both carriages, JOC in the second only
         assert!(seeds.of("oamd_parse").len() >= 2);
         assert!(!seeds.of("joc_params").is_empty());
+    }
+
+    /// One of the seeds has channels alone before its objects: a reader that is
+    /// asked for them is told where the objects come in, one that is not
+    /// refuses the stream.
+    #[test]
+    fn r22_p2_a_seed_begins_with_channels_alone() {
+        use oadec_engine::object_stream::{
+            ObjectError, ObjectEvent, ObjectFinding, ObjectSink, ObjectStreamOptions, SinkResult,
+            decode_object_reader,
+        };
+        struct Begins(usize);
+        impl ObjectSink for Begins {
+            fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+                if let ObjectEvent::Finding(ObjectFinding::ObjectsBegin { .. }) = event {
+                    self.0 += 1;
+                }
+                Ok(())
+            }
+        }
+        let begins = |seed: &[u8]| {
+            let mut options = ObjectStreamOptions::default();
+            let refused = decode_object_reader(&seed[1..], &options, &mut Begins(0));
+            options.leading_channels = true;
+            let mut sink = Begins(0);
+            let end = decode_object_reader(&seed[1..], &options, &mut sink);
+            matches!(refused, Err(ObjectError::NoObjects)) && end.is_ok() && sink.0 == 1
+        };
+        let seeds = fixtures();
+        let of: Vec<_> = seeds.of("pipeline_push").iter().collect();
+        assert_eq!(of.iter().filter(|seed| begins(seed)).count(), 1);
     }
 
     #[test]

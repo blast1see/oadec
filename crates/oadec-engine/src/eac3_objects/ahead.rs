@@ -794,6 +794,55 @@ mod tests {
         assert_eq!(full, Some((HELD - 1) / (one.len() + size_of::<Held>())));
     }
 
+    /// Channels alone behind more damage than is held are not heard, and that is
+    /// told where the objects come in; nothing more is held for it.
+    #[test]
+    fn r22_p2_channels_behind_more_damage_than_is_held_are_told() {
+        use crate::object_stream::{ObjectEnd, ObjectEvent, ObjectSink, SinkResult};
+        struct Events(Arc<AtomicUsize>, Option<usize>, Vec<String>);
+        impl ObjectSink for Events {
+            fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+                // what had come when the first event was told
+                self.1.get_or_insert(self.0.load(Ordering::Relaxed));
+                if matches!(event, ObjectEvent::Opened(_)) {
+                    self.2.push("Opened".to_string());
+                } else if format!("{event:?}").contains("Damaged") {
+                    self.2.push(format!("{event:?}"));
+                }
+                Ok(())
+            }
+        }
+        let five = fixture("eac3-51-hybrid-coupled.ec3");
+        let objects = fixture("../../../oadec-cli/tests/fixtures/authored-scene.ec3");
+        let one = &five[..five.len() / 12];
+        let mut hurt = one.to_vec();
+        hurt[one.len() - 3] ^= 1;
+        let options = crate::object_stream::ObjectStreamOptions {
+            leading_channels: true,
+            ..Default::default()
+        };
+        let most = HELD + crate::eac3::SNIFF_BYTES + (64 << 10);
+        for channels in [0, 2] {
+            let ahead = [
+                &hurt.repeat(HELD / hurt.len() + 1)[..],
+                &one.repeat(channels),
+            ];
+            let pipe = Pipe::of(&[&ahead.concat()[..], &objects].concat());
+            let mut events = Events(Arc::clone(&pipe.2), None, Vec::new());
+            let end = crate::object_stream::decode_object_reader(pipe, &options, &mut events);
+            assert!(matches!(end, Ok(ObjectEnd::Complete(_))), "{end:?}");
+            assert!(events.1.is_some_and(|come| come <= most), "{:?}", events.1);
+            let opened = events.2.iter().position(|e| e == "Opened").unwrap();
+            let told: Vec<_> = events.2[..opened]
+                .iter()
+                .filter(|e| e.contains("channels alone before the first JOC objects"))
+                .collect();
+            assert_eq!(told.len(), usize::from(channels > 0), "{told:?}");
+            let count = format!("count: {channels},");
+            assert!(told.iter().all(|e| e.contains(&count)), "{told:?}");
+        }
+    }
+
     /// Skipped bytes take no more room for being skipped in pieces, whatever a
     /// stream of them has before it.
     #[test]

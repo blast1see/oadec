@@ -361,16 +361,21 @@ mkvextract tracks input.mkv 1:/dev/stdout | oadec decode - --render 7.1.4 -o fil
 ```
 
 A render is the object decode with the renderer behind it, and what is
-said above of an object output from standard input holds of it, with one
-difference, of the warp mode. A render to 5.1, 2.0, 5.1.2 or 5.1.4 follows the
+said above of an object output from standard input holds of it, with a
+difference of the warp mode. A render to 5.1, 2.0, 5.1.2 or 5.1.4 follows the
 stream's warp mode, which it reads, as `--warp-mode stream` does, from the
 first whole payload, looked for in the first 64 MiB of a stream read once;
 where none is in them, the render reads the stream as warping after the note
 `no whole Object Audio Metadata payload in the first 64 MiB of a stream read
 as it arrives`, where the render of the file would have looked further and
-might have followed another mode, and only there can the two differ. A render
-to the other layouts uses no warp mode and looks for none: of a TrueHD stream
-it holds the first second at most, while it looks for the first payload.
+might have followed another mode. The two differ in one place more: where the
+first 64 MiB of an E-AC-3 stream are damage and channels alone come behind
+it, before the first objects, the render of the file plays them and that of a
+stream read as it arrives has silence in their place. It says so, as an
+object output does, with the number of the frame groups, and the damage has
+made the exit code 7 already. A render to the other layouts uses no warp mode
+and looks for none: of a TrueHD stream it holds the first second at most,
+while it looks for the first payload.
 Before, standard input was taken into memory whole and then read as a file.
 The files written and the exit code are those of the render of the file; a
 test holds it on both object fixtures and every target, and on a stream longer
@@ -764,20 +769,26 @@ callback.
 stream order. Units and groups are told of in their order. For each, its
 `Finding` events precede its `Metadata`, which precedes any PCM the unit
 releases. Findings can also arrive before `Opened`, including from input that
-ultimately has no object programme.
+ultimately has no object programme. An E-AC-3 stream can begin with groups no
+programme can be opened with, damaged ones and those behind them up to the first
+whole payloads. Their time is silence, and a payload of theirs that does not
+read or is not as long as it says is told as `Damaged` of its own group. One
+that is sound is not, of another programme or not. Groups of channels alone
+among them are told once, with how many they were, where the objects come in.
 
 `Metadata` carries each typed OAMD payload in source order with its container
 offset and effective sample. A discarded TrueHD access unit duplicate
-contributes no payloads. TrueHD column changes require metadata from an
-intact Evolution extension. For TrueHD at 88.2 or 96 kHz the effective sample
-uses an even container offset and twice the OAMD sample offset. Use
-`ObjectConfig::block_offset_factor` to convert decoded block offsets and
-ramp lengths to PCM samples. Each E-AC-3 group reports its metadata
-carrier's CRC status. Concealment of the carrier leaves that group without
-metadata. A carrier concealed because its header does not read has that status
-too, and its bytes are told as a byte gap with the number of its own group,
-before that status. An element size
-discrepancy is reported by `size_ok`.
+contributes no payloads. TrueHD column changes require metadata from an intact
+Evolution extension. A payload of other columns from a damaged one, or a JOC
+payload of another programme, is told as `Damaged` and is not the first the
+reader holds the others to: those of this programme behind it are not. For
+TrueHD at 88.2 or 96 kHz the effective sample uses an even container offset and
+twice the OAMD sample offset. Use `ObjectConfig::block_offset_factor` to convert
+decoded block offsets and ramp lengths to PCM samples. Each E-AC-3 group reports
+its metadata carrier's CRC status. Concealment of the carrier leaves that group
+without metadata. A carrier concealed because its header does not read has that
+status too, and its bytes are told as a byte gap with the number of its own
+group, before that status. An element size discrepancy is reported by `size_ok`.
 
 The effective sample, `first_sample`, has the container offset in it already:
 adding `container_offset` again is one offset too many. An OAMD block states a
@@ -808,10 +819,11 @@ names, which is the `base_sample` of the metadata of that unit where it brings
 any. For TrueHD the two are one number. For JOC `first_sample` is behind the
 place, because the synthesis still holds samples of the groups before it, and
 before `Opened` the silence the stream begins with is not delivered yet. Behind
-the last unit both are the samples delivered. Before the unit at which a JOC
-delivery stops, `at_sample` is where that unit would have begun, 256 samples
-past the last one delivered: the delay of the decoder, which a stop takes off
-the end as a file decode does.
+the last unit both are the samples delivered: none where no programme was
+opened, though a gap before it had a place further on. Before the unit at which
+a JOC delivery stops, `at_sample` is where that unit would have begun, 256
+samples past the last one delivered: the delay of the decoder, which a stop
+takes off the end as a file decode does.
 
 Damage is told and not muted. `oadec decode` mutes a burst after missing access
 units of a TrueHD stream ([After a loss](truehd.md#after-a-loss)) unless it is given
@@ -885,23 +897,23 @@ do:
   channels go out in the meantime. In `oadec-render` this and the point before
   are `Renderer::begin_anew`, and the columns are `Renderer::add_channels`.
 
-What is played so is the render of the stream, but behind a payload of another
-programme before the first objects: `--render` takes that for the programme and
-has the objects silent. As without the option, a call delivers one part with
-objects: where they end it stops with `JocEnded`. Every channel of the
-independent substream before them has to be one the objects are made of: 5.1
-before objects made of 5.0 is not, for its LFE. Where the channels come to
-another it stops with `Columns`, and a stream that begins with one is refused
-with an error of decoding. So it is where a channel the objects are made of has
-no loudspeaker among those of the beds.
+What is played so is the render of the stream. As without the option, a call
+delivers one part with objects: where they end it stops with `JocEnded`.
+Every channel of the independent substream before them has to be one the
+objects are made of: 5.1 before objects made of 5.0 is not, for its LFE.
+Where the channels come to another it stops with `Columns`, and a stream that
+begins with one is refused with an error of decoding. So it is where a
+channel the objects are made of has no loudspeaker among those of the beds.
 
 The columns are known when the first objects are. Until then the syncframes of
 such a stream are held and nothing is delivered, a finding neither: 64 MiB with
 what is kept beside them, which is more than half an hour at 256 kb/s. Past that
 the call returns `ObjectsTooFar`. Where all of that is damage and no channels
-alone have come yet, it goes on as without the option. A stream of channels alone is `NoObjects` once
-it has ended or is known to be one. A stream that begins with objects is
-delivered as without the option and no later, and TrueHD does not know it.
+alone have come yet, it goes on as without the option: channels alone that come
+then are silence, and told as `Damaged` where the objects come in. A stream of
+channels alone is `NoObjects` once it has ended or is known to be one. A stream
+that begins with objects is delivered as without the option and no later, and
+TrueHD does not know it.
 
 The reader sniffs up to 64 KiB before choosing the codec and bounds each
 subsequent read to 64 KiB. It can deliver data before EOF once the framer and
@@ -949,10 +961,13 @@ renderer over this reader, to begin one of your own from. It takes a stream to
 cargo run --release -p oadec-engine --example object_render -- input.thd output.f32le
 ```
 
-It does what any renderer has to do with the three events:
+It does what any renderer has to do with the three events, and at the finding
+`ObjectsBegin` what is said of it above:
 
-- `Opened`: an element of the panner for each column, in their order, with the
-  id of `ObjectColumn::element_id`, and the timeline of
+- `Opened`: an element of the panner for each column of the programme, in their
+  order, with the id of `ObjectColumn::element_id`, behind them the
+  [channels before the first objects](#channels-before-the-first-objects), for
+  which the example asks, and the timeline of
   `ObjectConfig::timeline`: a new one at each call, on the clock of the PCM at
   88.2 and 96 kHz too.
 - `Metadata`: the payload goes on that timeline, with its
@@ -961,8 +976,10 @@ It does what any renderer has to do with the three events:
   sample it begins at and the length of its ramp. An update that repeats the
   state of an element is no event: taken as one, it would begin a ramp under
   way again. A payload whose `matched_columns` says that it is of other columns
-  than the PCM stays off the timeline, which takes the programme of the first
-  it can and refuses every other. It takes none from a payload without an object
+  than the PCM stays off the timeline, and so does, where the stream begins with
+  channels, one whose `object_count` is not the number of the columns of the
+  programme: the timeline takes the programme of the first it can and refuses
+  every other. It takes none from a payload without an object
   element, nor from a first one that is broken (`size_ok` is false) and
   describes another number of columns: it refuses that one, and the next is the
   first. The reader counts each payload the timeline of the configuration
@@ -984,11 +1001,9 @@ events. For an undamaged stream the output is held to that of
 full scale at the peak and 2^-23 RMS, and silent where that is silent. A
 TrueHD stream needs the option named, because `--render` has
 [another timing](render.md#render-timing) by default. The example prints damage
-and does not mute it. It renders what the reader delivers, the object
-programme: an E-AC-3 stream that begins with a part of channels alone, which
-`--render` plays, is refused, because the example does not ask for the
-[channels before the first objects](#channels-before-the-first-objects), and one
-whose objects end stops there.
+and does not mute it. It renders what the reader delivers: of an E-AC-3 stream
+that begins with a part of channels alone those channels and the objects behind
+them, as `--render` does, and one whose objects end stops there.
 
 The example exits with 0 for a stream rendered whole and without errors, and
 else with 1: also where the output is whole and the stream has damage, which
