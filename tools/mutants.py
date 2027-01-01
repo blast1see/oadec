@@ -30,9 +30,11 @@ factor, a channel mapped to the wrong input.
 The verdict is the exit code. 0: every mutation was applied and caught, but
 for the ones `EXPECTED_SURVIVORS` names, which survived. 1: a mutation
 survived that is not expected to, one that is expected to survive was caught,
-or the text a mutation changes is no longer in its file. The last used to be
-printed as SKIP and counted as nothing, so code that moved took its mutations
-out of the run without a word; it is found before any test runs now, and
+or the text a mutation changes is no longer in its file, or is there more than
+once. The first of these used to be printed as SKIP and counted as nothing, so
+code that moved took its mutations out of the run without a word. Of a text
+that was there twice only the first place was changed, also where the mutation
+was written for the second. Both are found before any test runs now, and
 `--check` looks for nothing else, which is quick enough for CI. A mutation
 that does not build is in the first group as well: the compiler refused it,
 the run failed, and no test was asked anything, which used to read as caught.
@@ -666,11 +668,19 @@ MUTANTS = [
             self.seen = true;'''),
     ('verify listening to a stream it was not asked to decode',
      'crates/oadec-engine/src/eac3.rs',
+     '        source,\n'
+     '        Options {\n'
      '            samples: options.decode,',
+     '        source,\n'
+     '        Options {\n'
      '            samples: true,'),
     ('verify asked to decode making no samples',
      'crates/oadec-engine/src/eac3.rs',
+     '        source,\n'
+     '        Options {\n'
      '            samples: options.decode,',
+     '        source,\n'
+     '        Options {\n'
      '            samples: false,'),
     ('a report made without the samples with a row of them',
      'crates/oadec-engine/src/eac3.rs',
@@ -875,7 +885,15 @@ MUTANTS = [
      '.position(|s| matches!(s, Source::Object(o) if *o != object))'),
     ('the clip gain not put back into the objects',
      'crates/oadec-engine/src/eac3_objects.rs',
+     '        for ts in 0..num_ts {\n'
+     '            for (k, &coded) in self.joc_inputs.iter().enumerate() {\n'
+     '                for (i, c) in chunk.iter_mut().enumerate() {\n'
+     '                    let at = ts * BANDS + i;\n'
      '                    *c = f64::from(pcm[coded][at]) * gain(at);',
+     '        for ts in 0..num_ts {\n'
+     '            for (k, &coded) in self.joc_inputs.iter().enumerate() {\n'
+     '                for (i, c) in chunk.iter_mut().enumerate() {\n'
+     '                    let at = ts * BANDS + i;\n'
      '                    *c = f64::from(pcm[coded][at]);'),
     ('the clip gain not put back into a channel of the core',
      'crates/oadec-engine/src/eac3_objects.rs',
@@ -907,7 +925,13 @@ MUTANTS = [
      '        let before = 1.0;'),
     ('the clip gain of the objects counted from the start of every time slot',
      'crates/oadec-engine/src/eac3_objects.rs',
+     '        for ts in 0..num_ts {\n'
+     '            for (k, &coded) in self.joc_inputs.iter().enumerate() {\n'
+     '                for (i, c) in chunk.iter_mut().enumerate() {\n'
      '                    let at = ts * BANDS + i;',
+     '        for ts in 0..num_ts {\n'
+     '            for (k, &coded) in self.joc_inputs.iter().enumerate() {\n'
+     '                for (i, c) in chunk.iter_mut().enumerate() {\n'
      '                    let at = i;'),
     ('the samples of the DAMF audio file with their low byte first',
      'crates/oadec-spatial/src/caf.rs',
@@ -1042,8 +1066,10 @@ MUTANTS = [
      'if self.started_at_sample.is_none() || self.skipped_units == 0 {'),
     ('--start accepted on E-AC-3 and the object outputs instead of refused',
      'crates/oadec-cli/src/lib.rs',
-     '            } else if start.is_some()',
-     '            } else if false && start.is_some()'),
+     '                    Err(anyhow::anyhow!(api::CRC_ERROR_IS_EAC3))\n'
+     '                } else if start.is_some()',
+     '                    Err(anyhow::anyhow!(api::CRC_ERROR_IS_EAC3))\n'
+     '                } else if false && start.is_some()'),
     # --- verification upgrade: a foreign sync pattern ---------------------
     ("the hunt for sync takes the other format's pattern for a major sync again",
      'crates/oadec-truehd/src/extract.rs',
@@ -1137,12 +1163,13 @@ MUTANTS = [
     # --- verification upgrade: rules, findings, regions --------------------
     ('the default threshold of verify raised to fatal',
      'crates/oadec-engine/src/api.rs',
-     'fail_on: options.fail_on.unwrap_or(Severity::Error),',
-     'fail_on: options.fail_on.unwrap_or(Severity::Fatal),'),
+     '                fail_on: options.fail_on.unwrap_or(Severity::Error),',
+     '                fail_on: options.fail_on.unwrap_or(Severity::Fatal),'),
     ('a finding that bumps no counter',
      'crates/oadec-engine/src/scan.rs',
+     ') {\n'
      '    failures.bump(rule, 1);',
-     ''),
+     ') {\n'),
     ('a listing limit that caps the count as well',
      'crates/oadec-diag/src/tally.rs',
      '                t.count += 1;',
@@ -1251,8 +1278,10 @@ MUTANTS = [
      'pub const FLAG_DVD_AUDIO: u16 = 0x8000;'),
     ('the WAVE header naming 48 kHz whatever the stream runs at',
      'crates/oadec-engine/src/decode.rs',
-     'rate: frame.sampling_frequency,',
-     'rate: 48_000,'),
+     '            channels: frame.channels as u16,\n'
+     '            rate: frame.sampling_frequency,',
+     '            channels: frame.channels as u16,\n'
+     '            rate: 48_000,'),
     ('switching coupling off leaving the first-coordinate flags as they were',
      'crates/oadec-cli/src/ecpl_inject.rs',
      '        firstcplcos.fill(true);\n        return None;',
@@ -1333,8 +1362,14 @@ MUTANTS = [
      '    written.print_summary(err)?;\n    Ok(written.findings()?.report(err)?)'),
     ('a call that lists a payload in full as it walks',
      'crates/oadec-engine/src/api.rs',
-     '        &oamd::Options {\n            json: false,\n            dump: None,',
-     '        &oamd::Options {\n            json: false,\n            dump: Some(1),'),
+     '        source,\n'
+     '        &oamd::Options {\n'
+     '            json: false,\n'
+     '            dump: None,',
+     '        source,\n'
+     '        &oamd::Options {\n'
+     '            json: false,\n'
+     '            dump: Some(1),'),
     ('the JOC measurement overrides let through for a TrueHD stream',
      'crates/oadec-engine/src/api.rs',
      '        return Err(refusal(JOC_MEASURES_EAC3_OBJECTS));',
@@ -1467,9 +1502,11 @@ MUTANTS = [
      'crates/oadec-engine/src/eac3.rs',
      'diag.add(RuleId::SubstreamTailOverrun, at, 1, || {',
      'diag.add(RuleId::SubstreamTailOverrun, at, 0, || {'),
-    ('a dependent frame that would not decode filed as the independent substream\'s',
+    ("a dependent frame that would not decode filed as the independent substream's",
      'crates/oadec-engine/src/eac3.rs',
+     '            // a decode\n'
      '            let (rule, place) = if key.0 == 1 {',
+     '            // a decode\n'
      '            let (rule, place) = if key.0 == 9 {'),
     ('what the programme counts filed under the rule next to it',
      'crates/oadec-engine/src/eac3.rs',
@@ -1742,7 +1779,9 @@ MUTANTS = [
      '            let out = residual + pred;'),
     ('filter B fed the output where it takes the prediction error',
      'crates/oadec-truehd/src/decoder.rs',
+     '            let out = residual + (pred & mask);\n'
      '            let iir_in = out - pred;',
+     '            let out = residual + (pred & mask);\n'
      '            let iir_in = out;'),
     ('a channel with filter B alone predicted at the precision of filter A',
      'crates/oadec-truehd/src/decoder.rs',
@@ -2207,8 +2246,10 @@ MUTANTS = [
      'if previous > 1023 { 1 } else { previous + 1 }'),
     ('the object decode following another counter than the clause has',
      'crates/oadec-engine/src/eac3_objects.rs',
-     'self.next_seq = Some(Joc::seq_count_after(j.seq_count));',
-     'self.next_seq = Some(j.seq_count);'),
+     '                self.joc.update(j, num_ts);\n'
+     '                self.next_seq = Some(Joc::seq_count_after(j.seq_count));',
+     '                self.joc.update(j, num_ts);\n'
+     '                self.next_seq = Some(j.seq_count);'),
     # --- one walk over the skip fields -----------------------------------------
     # Six loops looked for a container in the skip fields of a frame, and
     # agreed. They are one, and what they agreed on is held here.
@@ -5317,7 +5358,9 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     # verify --require-disc bd of the AC-3 family (disc.bd_primary)
     ('r10-i4-bd-rate-at-the-bound-refused',
      'crates/oadec-engine/src/eac3.rs',
+     '        if let Some((bps, frame)) = self.peak\n'
      '            && bps > most_bps\n',
+     '        if let Some((bps, frame)) = self.peak\n'
      '            && bps >= most_bps\n'),
     ('r10-i4-bd-channels-at-the-bound-refused',
      'crates/oadec-engine/src/eac3.rs',
@@ -9886,8 +9929,9 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      ''),
     ('r19-p10-kept-gains-of-the-distribution-before',
      'crates/oadec-render/src/renderer.rs',
+     '                slot.distributed = row;\n'
      '                slot.known = None;\n',
-     ''),
+     '                slot.distributed = row;\n'),
     # Killer: the tests of behind.rs.
     ('r19-p10-the-first-event-of-a-batch-for-every-one',
      'crates/oadec-engine/src/behind.rs',
@@ -17060,8 +17104,11 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      ''),
     ('r21-p8b-the-objects-come-in-over-the-channels',
      'crates/oadec-engine/src/eac3_objects.rs',
+     '        let pl = &mut self.programme.as_mut().expect("programme opened").pipeline;\n'
+     '        match change {\n'
      '            Some(JocChange::Starts) => pl.objects_begin(),\n',
-     ''),
+     '        let pl = &mut self.programme.as_mut().expect("programme opened").pipeline;\n'
+     '        match change {\n'),
     ('r21-p8b-the-channels-do-not-come-back',
      'crates/oadec-engine/src/eac3_objects.rs',
      '                pl.objects_end(&chans);\n',
@@ -17268,6 +17315,102 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-engine/src/eac3_objects.rs',
      '            Some(JocChange::Ends) if begins_alone => pl.flat = true,\n',
      ''),
+    ('r22-p0-a-verify-beside-another-pass-that-listens-unasked',
+     'crates/oadec-engine/src/eac3.rs',
+     '    let mut walking = WalkStage::new(Walk::new(\n'
+     '        Options {\n'
+     '            samples: options.decode,',
+     '    let mut walking = WalkStage::new(Walk::new(\n'
+     '        Options {\n'
+     '            samples: true,'),
+    ('r22-p0-a-verify-beside-another-pass-asked-to-decode-makes-none',
+     'crates/oadec-engine/src/eac3.rs',
+     '    let mut walking = WalkStage::new(Walk::new(\n'
+     '        Options {\n'
+     '            samples: options.decode,',
+     '    let mut walking = WalkStage::new(Walk::new(\n'
+     '        Options {\n'
+     '            samples: false,'),
+    ('r22-p0-the-clip-gain-not-put-back-into-the-slots-of-a-block',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '        for (ts, rotated) in slots.chunks_exact_mut(inputs).enumerate() {\n'
+     '            for (k, &coded) in self.joc_inputs.iter().enumerate() {\n'
+     '                for (i, c) in chunk.iter_mut().enumerate() {\n'
+     '                    let at = ts * BANDS + i;\n'
+     '                    *c = f64::from(pcm[coded][at]) * gain(at);',
+     '        for (ts, rotated) in slots.chunks_exact_mut(inputs).enumerate() {\n'
+     '            for (k, &coded) in self.joc_inputs.iter().enumerate() {\n'
+     '                for (i, c) in chunk.iter_mut().enumerate() {\n'
+     '                    let at = ts * BANDS + i;\n'
+     '                    *c = f64::from(pcm[coded][at]);'),
+    ('r22-p0-the-clip-gain-counted-from-the-start-of-every-slot-of-a-block',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '        for (ts, rotated) in slots.chunks_exact_mut(inputs).enumerate() {\n'
+     '            for (k, &coded) in self.joc_inputs.iter().enumerate() {\n'
+     '                for (i, c) in chunk.iter_mut().enumerate() {\n'
+     '                    let at = ts * BANDS + i;',
+     '        for (ts, rotated) in slots.chunks_exact_mut(inputs).enumerate() {\n'
+     '            for (k, &coded) in self.joc_inputs.iter().enumerate() {\n'
+     '                for (i, c) in chunk.iter_mut().enumerate() {\n'
+     '                    let at = i;'),
+    ('r22-p0-start-accepted-with-every-presentation',
+     'crates/oadec-cli/src/lib.rs',
+     '                    Some(EVERY_IS_FILES)\n'
+     '                } else if start.is_some()',
+     '                    Some(EVERY_IS_FILES)\n'
+     '                } else if false && start.is_some()'),
+    ('r22-p0-the-default-threshold-of-verify-raised-to-fatal-for-truehd',
+     'crates/oadec-engine/src/api.rs',
+     '            decode: options.decode,\n'
+     '            fail_on: options.fail_on.unwrap_or(Severity::Error),',
+     '            decode: options.decode,\n'
+     '            fail_on: options.fail_on.unwrap_or(Severity::Fatal),'),
+    ('r22-p0-the-wave-header-of-every-presentation-naming-48-khz',
+     'crates/oadec-engine/src/decode.rs',
+     '                        rate: frame.sampling_frequency,',
+     '                        rate: 48_000,'),
+    ('r22-p0-a-watched-call-that-lists-a-payload-in-full',
+     'crates/oadec-engine/src/api.rs',
+     '        watcher,\n'
+     '        &oamd::Options {\n'
+     '            json: false,\n'
+     '            dump: None,',
+     '        watcher,\n'
+     '        &oamd::Options {\n'
+     '            json: false,\n'
+     '            dump: Some(1),'),
+    ('r22-p0-the-crc-of-a-dependent-frame-not-decoded-filed-as-the-independents',
+     'crates/oadec-engine/src/eac3.rs',
+     '            let place = at.in_substream(usize::from(key.1));\n'
+     '            let (rule, place) = if key.0 == 1 {',
+     '            let place = at.in_substream(usize::from(key.1));\n'
+     '            let (rule, place) = if key.0 == 9 {'),
+    ('r22-p0-filter-b-of-the-fast-path-fed-the-output',
+     'crates/oadec-truehd/src/decoder.rs',
+     '                let iir_in = out - pred;',
+     '                let iir_in = out;'),
+    ('r22-p0-a-frame-after-a-gap-followed-by-another-counter',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '                }\n'
+     '                self.next_seq = Some(Joc::seq_count_after(j.seq_count));',
+     '                }\n'
+     '                self.next_seq = Some(j.seq_count);'),
+    ('r22-p0-a-disc-rate-at-the-bound-refused',
+     'crates/oadec-engine/src/eac3.rs',
+     '                && bps > most_bps\n',
+     '                && bps >= most_bps\n'),
+    ('r22-p0-the-gains-before-the-player-steps-kept',
+     'crates/oadec-render/src/renderer.rs',
+     '            for slot in &mut self.slots {\n'
+     '                slot.known = None;\n',
+     '            for slot in &mut self.slots {\n'),
+    ('r22-p0-the-objects-of-the-other-path-come-in-over-the-channels',
+     'crates/oadec-engine/src/eac3_objects.rs',
+     '        let pl = pipeline.as_mut().expect("created above");\n'
+     '        match change {\n'
+     '            Some(JocChange::Starts) => pl.objects_begin(),\n',
+     '        let pl = pipeline.as_mut().expect("created above");\n'
+     '        match change {\n'),
 ]
 
 
@@ -17581,7 +17724,7 @@ def main():
     ap.add_argument('--out')
     ap.add_argument('--only', help='run the mutations whose name matches this regular expression')
     ap.add_argument('--check', action='store_true',
-                    help='only check that the text every mutation changes is still in its file')
+                    help='only check that the text every mutation changes is in its file, once')
     ap.add_argument('--release', action='store_true', help='run the suite optimised')
     ap.add_argument('--timeout', type=int, default=1800,
                     help='seconds a run of the suite may take (default 1800)')
@@ -17592,8 +17735,10 @@ def main():
     duplicates = sorted({n for n in names if names.count(n) > 1})
     back = sorted(set(names) & {m[0] for m in RETIRED})
     unknown = sorted(set(EXPECTED_SURVIVORS) - set(names))
-    missing = [(name, path) for name, path, old, _ in selected
-               if old not in open(path, encoding='utf-8').read()]
+    found = [(name, path, open(path, encoding='utf-8').read().count(old))
+             for name, path, old, _ in selected]
+    missing = [(name, path) for name, path, count in found if count == 0]
+    unclear = [(name, path, count) for name, path, count in found if count > 1]
     for name in duplicates:
         print(f'  two mutations share the name: {name}')
     for name in back:
@@ -17602,11 +17747,14 @@ def main():
         print(f'  expected to survive, but no mutation has the name: {name}')
     for name, path in missing:
         print(f'  MISSING  {name}: the text is not in {path}')
-    if duplicates or back or unknown or missing:
-        print(f'\n{len(selected)} mutations, {len(missing)} cannot be applied; nothing was run')
+    for name, path, count in unclear:
+        print(f'  UNCLEAR  {name}: the text is {count} times in {path}')
+    if duplicates or back or unknown or missing or unclear:
+        print(f'\n{len(selected)} mutations, {len(missing) + len(unclear)} cannot be applied; '
+              'nothing was run')
         return 1
     if args.check:
-        print(f'{len(selected)} mutations, the text of every one is in its file')
+        print(f'{len(selected)} mutations, the text of every one is once in its file')
         return 0
 
     if not clean():
