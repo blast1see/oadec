@@ -207,11 +207,8 @@ impl Head {
                     clusters = true;
                     break;
                 }
-                // the next file: what a `SeekHead` names there is not of this
-                Some(Home::Root) if end.is_none() => {
-                    self.segment.end = Some(header.at);
-                    break;
-                }
+                // the next file
+                Some(Home::Root) if end.is_none() => break,
                 Some(Home::Segment | Home::Anywhere) | None => {}
                 Some(_) => return Err(Error::damaged(header.at, Fault::Misplaced)),
             }
@@ -315,14 +312,20 @@ impl Head {
     }
 
     /// Visits the places until the tracks and the timestamp scale are known.
-    /// What is there counts, and not what was promised.
+    /// What is there counts, and not what was promised. The head was read up to
+    /// where the input is: in a `Segment` of unknown size all that begins before
+    /// that is known.
     fn follow<R: Read>(&mut self, input: &mut Input<R>) -> Result<(), Error> {
-        let mut next = 0;
+        let back = input.offset();
+        let (mut next, mut own) = (0, back);
         while let Some(&place) = self.places.get(next)
             && (self.tracks.is_none() || self.timestamp_scale.is_none())
         {
             next += 1;
-            if !input.holds(place.at) || self.segment.end.is_some_and(|end| place.at >= end) {
+            if place.at < own {
+                own = back;
+            }
+            if !input.holds(place.at) || !self.has(input, &mut own, place.at)? {
                 continue;
             }
             input.jump(place.at)?;
@@ -342,5 +345,35 @@ impl Head {
             }
         }
         Ok(())
+    }
+
+    /// Whether the place `at` is one of the `Segment`. One of unknown size goes
+    /// on up to the next file, so the elements are gone over from `own`, where
+    /// one of them begins, and one has to begin at `at` too: what is inside
+    /// another is not looked for, and where one is damaged or longer than the
+    /// file it is not known how far the `Segment` goes.
+    fn has<R: Read>(&self, input: &mut Input<R>, own: &mut u64, at: u64) -> Result<bool, Error> {
+        if let Some(end) = self.segment.end {
+            return Ok(at < end);
+        }
+        if at < *own {
+            return Ok(false);
+        }
+        input.jump(*own)?;
+        loop {
+            let header = match input.header(None) {
+                Ok(Some(header)) if home(header.id) != Some(Home::Root) => header,
+                Err(error @ Error::Io { .. }) => return Err(error),
+                _ => return Ok(false),
+            };
+            match header.end {
+                _ if header.at == at => return Ok(true),
+                Some(end) if end <= at => input.skip_to(end)?,
+                // what is in it is gone over as well
+                None if header.id == id::CLUSTER => input.enter(&header),
+                _ => return Ok(false),
+            }
+            *own = input.offset();
+        }
     }
 }

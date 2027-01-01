@@ -134,8 +134,13 @@ time with the picture: the picture itself is not looked at.
   film. A block without a byte has no sound, and its timestamp does not count.
 - **A gap or an overlap**: the timestamps leave more time from one block to the
   next than there is sound in between, or less. A block that was taken out
-  leaves a gap of its length. One timestamp that is out of line, with the next
-  one in line again, is counted as stray and is neither.
+  leaves a gap of its length. The next timestamp says whether the sound moved:
+  it did where that one is on the new line, or further off the same way, since
+  there can be a gap at each of two blocks. Where that one is in line again, or
+  turns back and is on neither line, the first is counted as stray and is no
+  gap and no overlap. The last timestamp of a track has none behind it. Where it
+  leaves the line it counts as a gap or an overlap, whose `timestamp_ns` is then
+  `last_ns`: nothing bears it out.
 - **Drift**: what the timestamps run away from the sound little by little, the
   gaps and overlaps taken off, as they do where a clock was a little off.
 
@@ -145,20 +150,37 @@ one timestamp and the next part from the sound by no more than that is
 rounding, and a gap or an overlap is known as exactly as that. A drift counts
 as one where it is more than a step for each stretch between two of them.
 
-That is as well what drift cannot be told by: where it comes to more than a
-step from one block to the next, it is counted as gaps or overlaps, in part or
-altogether. Sound made for film speed in a file at the speed of PAL drifts by
-4 %, so 1.3 ms in a block of 32 ms, and is reported as a gap every third block
-and the rest as drift. In a file whose steps are much finer than a millisecond
-a drift of a thousandth is gaps and nothing else. Many gaps of a few steps
-each, at an even distance, are one drift.
+A clock can be off by more than a step from one block to the next: sound made
+for film speed in a file at the speed of PAL drifts by 4 %, so 1.3 ms in a block
+of 32 ms, and in timestamps much finer than a millisecond a thousandth is
+enough. No unit of the sound is missing at a step that is shorter than one. So
+eight of those or more, one after another, are drift where one straight line
+goes past all of their timestamps, and past the ones right before them, by no
+more than rounding. A gap of a unit or more in between is told as what it is.
+Fewer of them, or at odd distances, are gaps and overlaps each. So are steps as
+long as a unit, however even: the same is seen where every second block was
+taken out. That is a limit in TrueHD, whose units are shorter than a
+millisecond: where its frames are laced, such drift is told as gaps of a few
+milliseconds. Of a block for each unit it is drift, since that is less than a
+step at any speed. Another limit is a clock that leaves less time than the sound
+takes: the step at a single missing unit is shorter than one there, so it breaks
+the drift off, and can be told a block late behind a stray timestamp, with the
+steps around it as overlaps. Nothing in the timestamps says why they run away:
+some files have them a millisecond apart where the units are 0.83 ms, for a part
+of a second, and that is drift too.
 
 The sound of a TrueHD track is counted by its access units, found by the same
 code that finds them for the decoder: units in damage that it passes over are
 not there, and neither is one the track is cut in. A unit that repeats another
-at a seamless branch is one, though a decode leaves it out. A timestamp is that
-of the unit that begins at the first byte of its block. The frames laced behind
-the first have none of their own, and are counted (`derived_frames`).
+at a seamless branch is one, though a decode leaves it out: `sound_ns` is longer
+than what is decoded by each of them, and where the timestamps of the file leave
+it out as well there is an overlap of its length, or, where that is no more than
+a step, drift. A timestamp is that of the unit that begins at the first byte of
+its block. The frames laced behind the first have none of their own, and are
+counted (`derived_frames`). So a gap before one of those is told at the next
+block. What is missing between the first timestamp and the first unit that
+begins with a block is a gap, also where the track begins with units that have
+no major sync before them, as no decoder can begin there.
 
 The sound of an AC-3 or E-AC-3 track is counted by the samples of its
 syncframes, found by the same code as well, and not by the `DefaultDuration` the
@@ -183,10 +205,12 @@ are counted. The reasons are that
   is held against its unit, and has no drift;
 - more blocks began than can wait before it could be told whether a unit begins
   at the first of them. In TrueHD 32 can. That takes some 70 bytes of a stream
-  that was just begun or lost, so blocks of a byte or two; the blocks inside a
-  unit that has begun do not wait, and neither do those in bytes that are passed
-  over. In AC-3 and E-AC-3 only a block that begins with a sync word waits, for
-  up to 4 KiB, and 1024 can, which is more than there are syncframes in that.
+  that was just begun or lost, so blocks of a byte or two. Those in bytes that
+  are passed over do not wait. In a unit that has begun 1024 can, since its
+  length may be wrong and the blocks units of their own; there are never more of
+  those in 8 KiB, and what is beyond is counted in `unmatched_blocks`. In AC-3
+  and E-AC-3 only a block that begins with a sync word waits, for up to 4 KiB,
+  and 1024 can, which is more than there are syncframes in that.
 
 None of this is a finding. It changes neither the output nor the exit code.
 With `--json` it is `timestamps` in `container`, with the first 256 gaps and
@@ -257,8 +281,13 @@ bytes, and they are far longer. A frame that breaks the limit is damage of its
 block, so a track is never more than nine times what the file holds of it.
 
 `Tracks` has to come before the first cluster in a pipe. In a file it may be
-anywhere a `SeekHead` leads to. `Cues`, `Tags`, `Chapters` and `Attachments`
-are passed over unread.
+anywhere in the `Segment` a `SeekHead` leads to. A `Segment` of unknown size
+ends where another file begins, so for a place behind the first cluster the
+elements up to there are gone over first. What a `SeekHead` names in the next
+file, or behind damage or an element longer than the file, which hide where this
+one ends, is not read. Neither is what it names inside another element of such a
+`Segment`, which a pipe does not find either. The same goes for `Info`. `Cues`,
+`Tags`, `Chapters` and `Attachments` are passed over unread.
 
 ### An element that is there twice
 
@@ -351,7 +380,7 @@ with arithmetic that cannot run over.
 | A block of the track that is read | 16 MiB, passed on in pieces |
 | Timestamp anomalies kept | 256 |
 | Gaps and overlaps kept | 256 |
-| Blocks that wait for a unit of the sound | 32 of TrueHD; 1024 of AC-3 and E-AC-3, that begin with a sync word |
+| Blocks that wait for a unit of the sound | 32 of TrueHD, and 1024 in an access unit that has begun; 1024 of AC-3 and E-AC-3, that begin with a sync word |
 | Bytes held to find a syncframe behind others that are none | 5 MiB |
 
 What is done with each class of broken file, before the first byte of sound

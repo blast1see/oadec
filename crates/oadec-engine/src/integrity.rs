@@ -253,11 +253,18 @@ impl Findings {
     /// neither the verdict nor the exit code, and [`Delivery`] answers for
     /// it.
     pub fn miss(&mut self, missing: Missing) {
-        self.missing_count += 1;
+        self.missing_count = self.missing_count.saturating_add(1);
         self.in_doubt |= !missing.filled;
         if self.missing.len() < MISSING_LISTED {
             self.missing.push(missing);
         }
+    }
+
+    /// The same of `more` parts behind the first [`MISSING_LISTED`], whose
+    /// places were not kept. All of them are `filled`, or one at least is not.
+    pub(crate) fn miss_more(&mut self, more: u64, filled: bool) {
+        self.missing_count = self.missing_count.saturating_add(more);
+        self.in_doubt |= more > 0 && !filled;
     }
 
     /// Records the stretches of the output that rest on access units which are
@@ -717,7 +724,7 @@ impl Delivery {
         }
         self.files.extend(other.files);
         self.exact &= other.exact;
-        self.missing_count += other.missing_count;
+        self.missing_count = self.missing_count.saturating_add(other.missing_count);
         self
     }
 
@@ -976,6 +983,40 @@ mod tests {
         assert!(length["missing"][1]["samples"].is_null());
         assert!(part(None, false).words().contains("unknown length"));
         assert!(part(Some(7), true).words().contains("7 samples"));
+    }
+
+    #[test]
+    fn r22_p4_places_past_the_list_are_told_at_once() {
+        let part = |filled| Missing {
+            byte_offset: 4_000,
+            sample: None,
+            samples: Some(1_536),
+            filled,
+            unfilled: None,
+            basis: MissingBasis::JocSequence,
+        };
+        let of = |findings: &Findings| delivery(Some(output(9_216, None)), Some(findings));
+        let told = |count: u64, unfilled: Option<u64>| {
+            let mut list = crate::missing::MissingList::default();
+            (0..count).for_each(|n| list.push(part(unfilled != Some(n))));
+            let mut findings = Findings::default();
+            list.tell(&mut findings);
+            let d = of(&findings);
+            (d.missing_count, d.missing.len(), d.exact)
+        };
+        assert_eq!(told(0, None), (0, 0, true));
+        assert_eq!(told(256, None), (256, 256, true));
+        assert_eq!(told(257, Some(256)), (257, 256, false));
+        assert_eq!(told(300, None), (300, 256, true));
+        // more than can be counted
+        let mut findings = Findings::default();
+        findings.miss(part(true));
+        findings.miss_more(u64::MAX, true);
+        assert_eq!(findings.missing_count(), u64::MAX);
+        findings.miss(part(true));
+        assert_eq!(findings.missing_count(), u64::MAX);
+        let run = of(&findings).beside(of(&findings));
+        assert_eq!((run.missing_count, run.exact), (u64::MAX, true));
     }
 
     #[test]

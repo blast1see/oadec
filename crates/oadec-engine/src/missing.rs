@@ -89,14 +89,8 @@ impl MissingList {
         for missing in &self.kept {
             findings.miss(*missing);
         }
-        if let Some(last) = self.kept.last() {
-            for _ in self.kept.len() as u64..self.count {
-                findings.miss(Missing {
-                    filled: !self.others_unfilled,
-                    ..*last
-                });
-            }
-        }
+        let more = self.count.saturating_sub(self.kept.len() as u64);
+        findings.miss_more(more, !self.others_unfilled);
     }
 
     /// The first places, in the order of the stream.
@@ -613,6 +607,14 @@ mod tests {
             (301, 256)
         );
         assert_eq!(findings.missing()[1], place(0));
+        // more than can be gone over one by one
+        list.count = 1 << 60;
+        let mut findings = Findings::default();
+        list.tell(&mut findings);
+        assert_eq!(
+            (findings.missing_count(), findings.missing().len()),
+            (1 << 60, 256)
+        );
         let unknown = Missing {
             sample: None,
             samples: None,
