@@ -6,6 +6,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.24.0] - 2027-01-01
+
 ### Breaking
 
 - `oadec_spatial::ProgramError` has a variant more, `BrokenFirst`: a `match`
