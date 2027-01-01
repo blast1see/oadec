@@ -790,7 +790,7 @@ impl RenderWriter {
     /// that one would play on.
     pub(crate) fn begin_anew(&mut self, from: u64) {
         let ahead = self.renderer.position()..from;
-        if !self.waiting.is_empty() || self.anew.is_some_and(|at| ahead.contains(&at)) {
+        if self.anew.is_some_and(|at| ahead.contains(&at)) {
             self.waiting.push_back(Told::Anew(from));
         } else {
             self.anew = Some(from);
@@ -2485,7 +2485,8 @@ second line"
     /// What the objects are from a sample on can be told long before it is
     /// rendered, for one programme after the other: each holds from its own
     /// sample up to that of the next, as where it is told when its turn has
-    /// come, and its events are counted where no sample of it comes.
+    /// come, and its events are counted where no sample of it comes. Of two at
+    /// one sample the second holds.
     #[test]
     fn r22_p3_beginnings_told_ahead_hold_from_their_own_samples() {
         let program = Program {
@@ -2528,9 +2529,13 @@ second line"
             };
             w.push_event(&object_event(0, right, 8), None).unwrap();
             upto(&mut w, 10);
-            for (from, place, off) in told {
+            for (n, &(from, place, off)) in told.iter().enumerate() {
                 if turn {
+                    if told.get(n + 1).is_some_and(|next| next.0 == from) {
+                        continue;
+                    }
                     upto(&mut w, from as usize);
+                    w.flush().unwrap();
                 }
                 w.begin_anew(from);
                 w.push_event(&object_event(from, place, 8), None).unwrap();
@@ -2540,7 +2545,8 @@ second line"
             }
             upto(&mut w, rows);
             let done = w.finish().unwrap();
-            assert_eq!((done.frames, done.events), (rows as u64, 7), "{tag}");
+            let events = 7 - u64::from(turn);
+            assert_eq!((done.frames, done.events), (rows as u64, events), "{tag}");
             std::fs::read(&path).unwrap()
         };
         for rows in [0, 20, 60, 110, 300, 6_000] {
