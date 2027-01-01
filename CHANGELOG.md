@@ -10,9 +10,12 @@ Semantic Versioning.
 
 - The example `object_render` plays the channels an E-AC-3 stream has before its
   first JOC objects, where it refused such a stream.
-- A render from standard input that begins with more than 64 MiB in which no
-  frame is found, and then has channels alone before its first JOC objects, is
-  written with exit code 7. It was refused with 2.
+- A render from standard input of an E-AC-3 stream that has no frame to decode
+  in its first 64 MiB, and then channels alone before its first JOC objects, is
+  written with silence in place of those channels and exit code 7. It was
+  refused with 2.
+- The example `extract` of `oadec-mp4` is now `extract_mp4`: `oadec-mkv` has an
+  example of the same name.
 
 ### Fixed
 
@@ -41,16 +44,21 @@ Semantic Versioning.
   not behind damage or an element longer than the file.
 - The timestamps report tells a stray timestamp from a gap by the one behind it,
   and a clock that is off by more than a step a block as drift and not as many
-  gaps. A gap before the first unit of the sound is not taken for drift where
-  such a clock comes behind it.
+  gaps: over eight steps or more, each shorter than a unit of the sound, that
+  lie on one line. A gap before the first unit of the sound is not taken for
+  drift where such a clock comes behind it.
 - TrueHD: what is missing between the first timestamp and the first unit that
-  begins with a block is reported as a gap.
+  begins with a block is reported as a gap. So are gaps and overlaps behind
+  blocks inside an access unit whose declared length is wrong, where up to 1 024
+  such blocks come before the next unit that begins with one.
 - A list of very many missing parts is told in constant time.
-- `object_stream`: a JOC or OAMD payload that is broken before the objects of an
-  E-AC-3 stream begin is told as `Damaged` and counted in `errors`, also where
-  the stream is then refused. So are damage of a substream that is not the
-  metadata carrier, a dependent frame that does not decode and, behind channels
-  alone, a JOC payload that is declared and missing. Nothing was said of them.
+- `object_stream`: before the objects of an E-AC-3 stream begin, a JOC or OAMD
+  payload that is broken is told as `Damaged`, also where the stream is then
+  refused, and counted in `errors` where it is not. So are damage of a substream
+  that is not the metadata carrier, a dependent frame that does not decode, a
+  metadata carrier that is concealed though its checksum holds and, behind
+  channels alone, a JOC payload that is declared and missing. Only the broken
+  payloads and the missing ones were told, and only with `leading_channels`.
 - `object_stream`: groups of channels alone that are delivered as silence,
   behind damage before the first objects, are told once as `Damaged`, with their
   number, where the objects come in.

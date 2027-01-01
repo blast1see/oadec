@@ -73,13 +73,13 @@ OADEC_TRANSCRIPT_BIN=/path/to/unpacked/oadec cargo test -p oadec-cli --test tran
 
 `tools/mutants.py` changes one line of the decoder at a time, runs the unit
 tests and expects one to fail. Its exit code is the verdict: 0 when every
-mutation was applied and caught, but for the ones the tool names as expected
-to survive and says why; 1 when one survived that should not have, when an
-expected survivor was caught, or when the text a mutation changes is no longer
-in its file. Each new rule or classifier gets a mutation there.
+mutation was applied and caught, but for the ones the tool names as expected to
+survive and says why; 1 when one survived that should not have, when an expected
+survivor was caught, or when the text a mutation changes is not in its file, or
+is there more than once. Each new rule or classifier gets a mutation there.
 
 ```sh
-python tools/mutants.py --check     # every mutation still finds its text; CI runs this
+python tools/mutants.py --check     # every mutation finds its text, once; CI runs this
 python tools/mutants.py --only 'delta allocation'
 python tools/mutants.py --out mutants.json
 ```

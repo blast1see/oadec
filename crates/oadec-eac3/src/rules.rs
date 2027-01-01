@@ -532,7 +532,7 @@ oadec_diag::catalog! {
         id: "emdf.payload_frequency",
         severity: Warning,
         legacy: None,
-        summary: "a syncframe whose EMDF containers carry the Object Audio Metadata payload, or the JOC payload, more than once, where the table allows one a frame; the first is read",
+        summary: "a syncframe whose EMDF containers carry the Object Audio Metadata payload, or the JOC payload, more than once, where the table allows one a frame; every OAMD payload is read, and the first JOC payload",
         provenance: [spec(TS_103_420, "8.2, Table 55"), measured(R10_CENSUS)],
     },
     /// `verify --require-disc bd`: a stream Blu-ray Disc does not take as

@@ -171,16 +171,17 @@ of a second, and that is drift too.
 
 The sound of a TrueHD track is counted by its access units, found by the same
 code that finds them for the decoder: units in damage that it passes over are
-not there, and neither is one the track is cut in. A unit that repeats another
-at a seamless branch is one, though a decode leaves it out: `sound_ns` is longer
-than what is decoded by each of them, and where the timestamps of the file leave
-it out as well there is an overlap of its length, or, where that is no more than
-a step, drift. A timestamp is that of the unit that begins at the first byte of
-its block. The frames laced behind the first have none of their own, and are
-counted (`derived_frames`). So a gap before one of those is told at the next
-block. What is missing between the first timestamp and the first unit that
-begins with a block is a gap, also where the track begins with units that have
-no major sync before them, as no decoder can begin there.
+not there, and neither is one the track is cut in. A unit that stands twice at a
+seamless branch, byte for byte, is counted twice, though a decode leaves the
+second out ([`truehd.md`](truehd.md)): `sound_ns` is longer than what is decoded
+by each of them, and where the timestamps of the file leave it out as well there
+is an overlap of its length, or, where that is no more than a step, drift. A
+timestamp is that of the unit that begins at the first byte of its block. The
+frames laced behind the first have none of their own, and are counted
+(`derived_frames`). So a gap before one of those is told at the next block. What
+is missing between the first timestamp and the first unit that begins with a
+block is a gap, also where the track begins with units that have no major sync
+before them, as no decoder can begin there.
 
 The sound of an AC-3 or E-AC-3 track is counted by the samples of its
 syncframes, found by the same code as well, and not by the `DefaultDuration` the

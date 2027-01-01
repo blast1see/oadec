@@ -414,10 +414,10 @@ million payloads:
 | `ramp_duration` other than 1536 | 840 updates in 97 tracks | 0 |
 | Gain, size, snap, zones, screen reference, differential positions, several blocks to a payload, additional table data, alternate object data | 0 | 0 |
 
-Beside these
-the E-AC-3 tracks carry EMDF payloads 1 (programme loudness, 372 tracks) and 2
-(programme information, 140); `oadec emdf` reads both, and `docs/dolby-tools.md` says
-what they are worth.
+Beside these, in the survey of the first part of 1 446 tracks above, the E-AC-3
+tracks carry EMDF payloads 1 (programme loudness, 372 tracks) and 2 (programme
+information, 140); `oadec emdf` reads both, and `docs/dolby-tools.md` says what
+they are worth.
 
 ## What an encoder writes
 

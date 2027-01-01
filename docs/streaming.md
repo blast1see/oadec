@@ -267,12 +267,11 @@ would:
 mkvextract tracks input.mkv 1:/dev/stdout | oadec decode - --format damf -o film
 ```
 
-Before, standard input was taken into memory whole and then read as a file,
-so a film held its whole stream in memory. The files written, the loss
-report, what is said on standard error and the exit code are those of the
-decode of the file; a test holds it on every object fixture, with and without
-`--warp-mode`, and a stream longer than the memory a decode is allowed
-(`cli_stdin.rs`).
+Before, standard input was taken into memory whole and then read as a file, so a
+film held its whole stream in memory. The files written, the loss report, what
+is said on standard error and the exit code are those of the decode of the file;
+a test holds it on every object fixture, with and without `--warp-mode`, and a
+stream longer than the memory a decode is allowed (`cli_stdin.rs`).
 
 An E-AC-3 stream is decoded to objects in one pass. The CRC policy is the same
 as from a file. With the default policy, a damaged carrier contributes the
@@ -302,7 +301,10 @@ took 600 MiB before, and 20.0 MiB from the file. To ADM BWF the same films
 took 33.1 MiB (TrueHD) and 20.3 MiB (E-AC-3 JOC) from a pipe, where they took
 2 527 and 600 MiB before, and 33.8 and 20.3 MiB from the file. The files
 written from the pipe were the bytes of those written from the file, and so
-was the loss report.
+was the loss report. These are the figures of round 10. Since round 11 the
+checks beside a TrueHD decode from a pipe are handed its bytes, and it takes
+about 28 MiB (below); since round 22 a decode of a TrueHD file takes about
+8 MiB more than it did, as its checks open the file before the decode begins.
 
 **What is held.** Nothing of the stream is held but the units being decoded,
 with one exception: the object output of a TrueHD stream reads its first
@@ -377,20 +379,20 @@ made the exit code 7 already. A render to the other layouts uses no warp mode
 and looks for none: of a TrueHD stream it holds the first second at most,
 while it looks for the first payload.
 Before, standard input was taken into memory whole and then read as a file.
-The files written and the exit code are those of the render of the file; a
-test holds it on both object fixtures and every target, and on a stream longer
+But for these two places the files written and the exit code are those of the
+render of the file; a test holds it on both object fixtures and every target, and on a stream longer
 than the memory a decode is allowed (`cli_output.rs`, `cli_stdin.rs`).
 
-Memory of a whole film, the peak of the private bytes of the process (round
-11): a TrueHD film of 2.6 GB rendered to 7.1.4 took 9.9 MiB from a
-pipe, where it took 2 524 MiB before, and 30.9 MiB from the file,
-whose checks read it a second time; to 5.1 it took 9.7 MiB from a pipe,
-2 524 MiB before, and 30.7 MiB from the file. The files written from
-the pipe were the bytes of those written from the file. Once the checks were
-handed the bytes of the pass rather than its units (*Object outputs from
-standard input*, above), the same renders took 28.0 MiB (7.1.4) and 27.6 MiB
-(5.1) from a pipe, and 30.7 MiB from the file; what is held for the checks is
-their queue of 4 MiB and a read of 4 MiB of their own.
+Memory of a whole film, the peak of the private bytes of the process (round 11):
+a TrueHD film of 2.6 GB rendered to 7.1.4 took 9.9 MiB from a pipe, where it
+took 2 524 MiB before, and 30.9 MiB from the file, whose checks read it a second
+time; to 5.1 it took 9.7 MiB from a pipe, 2 524 MiB before, and 30.7 MiB from
+the file. The files written from the pipe were the bytes of those written from
+the file. Once the checks were handed the bytes of the pass rather than its
+units (*Object outputs from standard input*, above), the same renders took 28.0
+MiB (7.1.4) and 27.6 MiB (5.1) from a pipe, and 30.7 MiB from the file (about 8
+MiB more since round 22, as above); what is held for the checks is their queue
+of 4 MiB and a read of 4 MiB of their own.
 
 Time, the first 400 MiB of the same film (round 11, ten to sixteen pairs of
 runs taken in turn): a render from a pipe took 0.95 to 1.00 of the wall time
@@ -640,11 +642,12 @@ as that decode judges it, with its summary and its verdict on standard error;
 the run exits with the worst of them. The substreams are decoded once for all
 of them ([`truehd.md`](truehd.md#several-presentations-in-one-pass)).
 
-It writes samples to files, and conceals what it cannot read, as `decode`
-does by default. So it refuses (exit 2): an object output, `-o -`,
+It writes samples to files, and conceals what it cannot read, as `decode` does
+by default. So it refuses (exit 2): an object output, `-o -`,
 `--on-layout-change`, `--start`, `--on-error stop`, `--programme` and the
 options of an object output or of an AC-3 or E-AC-3 decode. An AC-3 or E-AC-3
-stream has no presentations and refuses `-p` altogether.
+stream has no presentations: its decode to samples refuses `-p`, and an object
+output or a render of it takes `-p 3` alone.
 
 With `--json` or `--report` it reads the stream once, as a stream, and
 reports every presentation as `decode -p N --json` reports it (*The report
@@ -772,12 +775,13 @@ releases. Findings can also arrive before `Opened`, including from input that
 ultimately has no object programme. An E-AC-3 stream can begin with groups no
 programme can be opened with, damaged ones and those behind them up to the first
 whole payloads. Their time is silence. A payload of theirs that does not read, a
-JOC payload that is not as long as it says, a substream that is damaged and,
-behind channels alone, a JOC payload that the stream declares and does not have
-are told as `Damaged` of their own group. An OAMD payload that reads is not, of
-another programme or not, nor where its elements are of other sizes than they
-say. Groups of channels alone among them are told once, with how many they were,
-where the objects come in.
+JOC payload that is not as long as it says, a substream that is damaged, a
+dependent frame that does not decode, a metadata carrier that is concealed
+though its checksum holds and, behind channels alone, a JOC payload that the
+stream declares and does not have are told as `Damaged` of their own group. An
+OAMD payload that reads is not, of another programme or not, nor where its
+elements are of other sizes than they say. Groups of channels alone among them
+are told once, with how many they were, where the objects come in.
 
 `Metadata` carries each typed OAMD payload in source order with its container
 offset and effective sample. A discarded TrueHD access unit duplicate

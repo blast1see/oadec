@@ -1130,14 +1130,14 @@ leaves out units of its own
 ([`dolby-tools.md`](dolby-tools.md#the-length-of-a-truehd-decode-in-the-reference-player)).
 
 An output clock that steps back at a valid branch says that sound is there
-twice. Round 22 measured the 164 branches of six library tracks. At 49 of
-them the clock goes back 40 samples, one access unit, and at 48 of the 49 the
-40 samples after the join repeat the 40 before it to within -46 dB or better
-(the other one lies in near silence). None of the 98 branches without a step
-that could be measured repeats any. The decode keeps both, as the Reference
+twice. Round 22 measured the 164 branches of six library tracks. At 49 of them
+the clock goes back 40 samples, one access unit, and at 48 of the 49 the 40
+samples after the join repeat the 40 before it to within -46 dB or better (the
+other one lies in near silence). Of the 99 branches without a step 98 could be
+measured, and none of them repeats any. The decode keeps both, as the Reference
 Player kept every unit in the cut above, so the sound runs longer than its
-clock: 1 200 samples, 25 ms, over the 30 branches of one film. The timestamps
-of its Matroska file do not show it. At 16 branches the clock goes forward 40
+clock: 1 200 samples, 25 ms, over the 30 branches of one film. The timestamps of
+its Matroska file do not show it. At 16 branches the clock goes forward 40
 samples, and there the sound moves on by as much against another track of the
 same file.
 
