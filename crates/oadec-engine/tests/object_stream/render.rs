@@ -481,6 +481,43 @@ fn the_example_leaves_out_a_payload_of_other_columns_behind_one_without_updates(
     assert!(of(Some(not_whole(payload_spec(16)))) == without);
 }
 
+/// Nor does one of the same columns with an object more or less, whole as it is
+/// and the first with an update: a JOC programme has as many as the PCM, and
+/// the objects behind it are not silent.
+#[test]
+fn r22_p2_the_example_leaves_out_a_joc_payload_of_another_count() {
+    let clean = moving_joc();
+    let joc = carrier::joc_payloads(&clean);
+    let of = |other: Option<usize>| {
+        let stream = carrier::with_containers(&clean, |group| {
+            let first = bare(update_spec(0, 10));
+            let other = other.map(|objects| update(0, objects));
+            let mut payloads: Vec<(u32, &[u8])> = vec![(PAYLOAD_ID_OAMD, &first)];
+            payloads.extend(other.as_deref().map(|oamd| (PAYLOAD_ID_OAMD, oamd)));
+            payloads.push((PAYLOAD_ID_JOC, joc[0].as_ref().unwrap()));
+            (group == 0).then(|| carrier::emdf_container(&payloads))
+        });
+        stream.unwrap()
+    };
+    // the dither of the frame with the other metadata is another
+    let behind = 2 * 1536 * SPEAKERS..;
+    let without = rendered(&of(None), 65536, Wrong::Nothing).1;
+    assert_eq!(silent(&without[behind.clone()]), [3]);
+    for objects in [9, 11] {
+        let bytes = of(Some(objects));
+        let (end, render) = rendered(&bytes, 257, Wrong::Nothing);
+        let ObjectEnd::Complete(stats) = end else {
+            panic!("{end:?}")
+        };
+        assert_eq!(stats.errors, 2, "{objects}");
+        let judged = judge(&without[behind.clone()], &render[behind.clone()]);
+        assert_eq!(judged, Ok(()), "{objects}");
+        // and the engine renders it so
+        let reference = reference(&format!("joc-count-{objects}"), &bytes);
+        assert_eq!(judge(&reference, &render), Ok(()), "{objects}");
+    }
+}
+
 /// `spec` without its object element: the trims are all it has.
 fn bare(mut spec: Payload) -> Vec<u8> {
     spec.elements.remove(0);

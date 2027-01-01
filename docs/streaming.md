@@ -771,10 +771,13 @@ stream order. Units and groups are told of in their order. For each, its
 releases. Findings can also arrive before `Opened`, including from input that
 ultimately has no object programme. An E-AC-3 stream can begin with groups no
 programme can be opened with, damaged ones and those behind them up to the first
-whole payloads. Their time is silence, and a payload of theirs that does not
-read or is not as long as it says is told as `Damaged` of its own group. One
-that is sound is not, of another programme or not. Groups of channels alone
-among them are told once, with how many they were, where the objects come in.
+whole payloads. Their time is silence. A payload of theirs that does not read, a
+JOC payload that is not as long as it says, a substream that is damaged and,
+behind channels alone, a JOC payload that the stream declares and does not have
+are told as `Damaged` of their own group. An OAMD payload that reads is not, of
+another programme or not, nor where its elements are of other sizes than they
+say. Groups of channels alone among them are told once, with how many they were,
+where the objects come in.
 
 `Metadata` carries each typed OAMD payload in source order with its container
 offset and effective sample. A discarded TrueHD access unit duplicate
@@ -976,10 +979,11 @@ It does what any renderer has to do with the three events, and at the finding
   sample it begins at and the length of its ramp. An update that repeats the
   state of an element is no event: taken as one, it would begin a ramp under
   way again. A payload whose `matched_columns` says that it is of other columns
-  than the PCM stays off the timeline, and so does, where the stream begins with
-  channels, one whose `object_count` is not the number of the columns of the
-  programme: the timeline takes the programme of the first it can and refuses
-  every other. It takes none from a payload without an object
+  than the PCM stays off the timeline, and so does, of an E-AC-3 stream, one
+  whose `object_count` is not the number of the columns of the programme: the
+  timeline takes the programme of the first it can and refuses every other. A
+  TrueHD stream can describe more elements than it has columns, or fewer, and
+  says so with its first payload. It takes none from a payload without an object
   element, nor from a first one that is broken (`size_ok` is false) and
   describes another number of columns: it refuses that one, and the next is the
   first. The reader counts each payload the timeline of the configuration

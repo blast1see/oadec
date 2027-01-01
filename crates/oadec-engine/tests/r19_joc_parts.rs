@@ -3696,6 +3696,11 @@ fn r22_p2_damage_before_the_objects_is_told() {
             vec![(WrongSize, 1), (Bare, 2), (WrongSize, 1), (Flat, 1)],
             vec![(0, 1, PAYLOAD), (3, 1, PAYLOAD), (5, 3, SILENCED)],
         ),
+        // behind channels alone one that declares its payload has lost it
+        (
+            vec![(Damaged, 1), (Missing, 1), (Flat, 1), (Missing, 2)],
+            vec![(3, 1, PAYLOAD), (4, 1, PAYLOAD), (5, 1, SILENCED)],
+        ),
     ] {
         let bytes = stream(&runs(&[&parts[..], &[(Back, 6)]].concat()));
         let (end, player) = heard(&bytes, &ObjectStreamOptions::default());
@@ -3715,6 +3720,90 @@ fn r22_p2_damage_before_the_objects_is_told() {
         assert!(last < opened, "{parts:?}");
         assert!(player.matched.iter().all(|&n| n == 16), "{parts:?}");
     }
+}
+
+/// What is wrong with a group before the objects is told whole: the damage of a
+/// substream beside the metadata carrier, and of a carrier that does not
+/// decode, as of a group behind them, and once.
+#[test]
+fn r22_p2_a_damaged_substream_before_the_objects_is_told() {
+    const SUBSTREAM: &str = "damaged E-AC-3 substream";
+    const UNDECODED: &str = "E-AC-3 dependent frame could not be decoded";
+    let clean = carrier::fixture(DEPENDENT);
+    let own = |id| carrier::first_payloads(&clean, id);
+    let (joc, oamd) = (own(PAYLOAD_ID_JOC), own(PAYLOAD_ID_OAMD));
+    // the first `hurt` groups have matrices that are not as long as they say,
+    // or, for `placeless`, no metadata
+    let of = |hurt: usize, placeless: usize| {
+        let bytes = carrier::with_containers(&clean, |g| {
+            let (mut joc, oamd) = (joc[g].clone()?, oamd[g].as_deref()?);
+            if g < hurt {
+                joc.extend([0; 3]);
+            }
+            let payloads = [(PAYLOAD_ID_OAMD, oamd), (PAYLOAD_ID_JOC, &joc)];
+            let from = usize::from(g == placeless);
+            Some(carrier::emdf_container(&payloads[from..]))
+        });
+        bytes.unwrap()
+    };
+    // the frame of a group, 0 the core and 1 the carrier
+    let damaged = |mut bytes: Vec<u8>, group: usize, frame: usize| {
+        let (at, header) = carrier::groups(&bytes).unwrap()[group][frame].clone();
+        let frame_bytes = &mut bytes[at..at + header.frame_bytes];
+        if frame == 0 {
+            *frame_bytes.last_mut().unwrap() ^= 1;
+        } else {
+            // its checksum holds, and it does not decode
+            frame_bytes[header.frame_bytes / 4..header.frame_bytes - 2].fill(0xFF);
+            oadec_eac3::repair::fix_crcs(frame_bytes).unwrap();
+        }
+        bytes
+    };
+    let none = usize::MAX;
+    for (what, bytes, told) in [
+        ("sound", of(1, 1), vec![(0, 1, PAYLOAD)]),
+        (
+            "first",
+            damaged(of(1, none), 0, 0),
+            vec![(0, 1, SUBSTREAM), (0, 1, PAYLOAD)],
+        ),
+        (
+            "second",
+            damaged(of(1, 1), 1, 0),
+            vec![(0, 1, PAYLOAD), (1, 1, SUBSTREAM)],
+        ),
+        (
+            "undecoded",
+            damaged(of(1, none), 1, 1),
+            // what it carried is missing too, as behind the opening
+            vec![(0, 1, PAYLOAD), (1, 1, UNDECODED), (1, 1, PAYLOAD)],
+        ),
+        ("refused", damaged(of(0, 0), 0, 0), vec![(0, 1, SUBSTREAM)]),
+    ] {
+        let (end, player) = heard(&bytes, &ObjectStreamOptions::default());
+        assert_eq!(damage(&player), told, "{what}");
+        match end {
+            Ok(ObjectEnd::Complete(stats)) => {
+                assert_eq!(stats.errors, told.len() as u64, "{what}");
+                let set = written("p2-substream", &bytes, &options());
+                assert_eq!(set.verdict, Verdict::Faulty, "{what}");
+            }
+            end => assert!(
+                what == "refused" && matches!(end, Err(ObjectError::NoObjects)),
+                "{what}: {end:?}"
+            ),
+        }
+    }
+    // a carrier that is concealed though its checksum holds
+    let mut bytes = stream(&runs(&[(WrongSize, 1), (Back, 6)]));
+    let (at, header) = carrier::groups(&bytes).unwrap()[1][0].clone();
+    let frame = &mut bytes[at..at + header.frame_bytes];
+    frame[header.frame_bytes / 4..header.frame_bytes - 2].fill(0xFF);
+    oadec_eac3::repair::fix_crcs(frame).unwrap();
+    let (end, player) = heard(&bytes, &ObjectStreamOptions::default());
+    assert!(matches!(end, Ok(ObjectEnd::Complete(_))), "{end:?}");
+    let told = [(0, 1, PAYLOAD), (1, 1, "E-AC-3 carrier concealed")];
+    assert_eq!(damage(&player), told);
 }
 
 /// A stream that is refused for its first payloads says what was wrong with

@@ -606,6 +606,15 @@ impl Look {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/bits.rs"]
+#[allow(dead_code, reason = "the tests here use a part of the support")]
+mod bits;
+#[cfg(test)]
+#[path = "../../tests/support/carrier.rs"]
+#[allow(dead_code, reason = "the tests here use a part of the support")]
+mod carrier;
+
+#[cfg(test)]
 mod tests {
     use std::io::Cursor;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -795,10 +804,12 @@ mod tests {
     }
 
     /// Channels alone behind more damage than is held are not heard, and that is
-    /// told where the objects come in; nothing more is held for it.
+    /// told where the objects come in, and a payload that is lost behind them of
+    /// its own group; nothing more is held for it.
     #[test]
     fn r22_p2_channels_behind_more_damage_than_is_held_are_told() {
         use crate::object_stream::{ObjectEnd, ObjectEvent, ObjectSink, SinkResult};
+        use oadec_emdf::container::PAYLOAD_ID_OAMD;
         struct Events(Arc<AtomicUsize>, Option<usize>, Vec<String>);
         impl ObjectSink for Events {
             fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
@@ -822,11 +833,19 @@ mod tests {
             ..Default::default()
         };
         let most = HELD + crate::eac3::SNIFF_BYTES + (64 << 10);
-        for channels in [0, 2] {
-            let ahead = [
-                &hurt.repeat(HELD / hurt.len() + 1)[..],
-                &one.repeat(channels),
-            ];
+        // a group of the scene, which declares its payload, without it
+        let group = &objects[..carrier::groups(&objects).unwrap()[1][0].0];
+        let oamd = carrier::first_payloads(group, PAYLOAD_ID_OAMD).remove(0);
+        let lost = carrier::with_containers(group, |_| {
+            Some(carrier::emdf_container(&[(
+                PAYLOAD_ID_OAMD,
+                oamd.as_ref()?,
+            )]))
+        })
+        .unwrap();
+        let damage = HELD / hurt.len() + 1;
+        for (channels, lost) in [(0, &[][..]), (2, &[]), (2, &lost)] {
+            let ahead = [&hurt.repeat(damage)[..], &one.repeat(channels), lost];
             let pipe = Pipe::of(&[&ahead.concat()[..], &objects].concat());
             let mut events = Events(Arc::clone(&pipe.2), None, Vec::new());
             let end = crate::object_stream::decode_object_reader(pipe, &options, &mut events);
@@ -840,6 +859,9 @@ mod tests {
             assert_eq!(told.len(), usize::from(channels > 0), "{told:?}");
             let count = format!("count: {channels},");
             assert!(told.iter().all(|e| e.contains(&count)), "{told:?}");
+            let own = events.2[..opened].iter();
+            let own = own.filter(|e| e.contains("count: 1, reason: \"invalid"));
+            assert_eq!(own.count(), usize::from(!lost.is_empty()));
         }
     }
 
