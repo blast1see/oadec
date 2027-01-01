@@ -155,6 +155,9 @@ def shift_block(src: str, out: str, ac_id: str, index: int, delta: int, fs: int)
 
     So they stay the difference of the written times: rounded on their own they
     could be 10 us off, a second defect.
+    At 96 kHz 10 us is nearly a sample, so the duration may still be read one
+    sample off and the tiling show a gap or an overlap beside the shift. A
+    ``delta`` of the block's whole duration leaves a block of no length.
     """
     moved = Fraction(0)
 

@@ -70,13 +70,17 @@ python run_compare.py --damf <base> --adm <base>.wav --out compare.json --pcm fu
 python run_batch_decode.py --oadec <oadec.exe> --out-root W/work/thd --inputs <clips...> --pcm full
 python run_batch_decode.py --oadec <oadec.exe> --out-root W/work/joc --inputs <clips...> --pcm full
 
-# 4. negative controls (20, and the positive control P-0) on title-137-head50m, the first
-#    50 000 000 bytes of title-137.thd. The cut is inside an access unit, so the decodes of step 1
-#    exit 7 (0.24.0) and name their output title-137-head50m.partial*: pass those names.
-#    Most controls change block 1, so another input needs objects that begin at sample 0 and, for
-#    M-A6, a ramp of 1536 samples there. M-A10 needs an inactive block behind the first and is not
-#    testable on this input.
-python run_negative_controls.py --adm <title-137-head50m.wav> --damf <title-137-head50m> --work W/work/negative --out W/work/negative/negative-controls.json
+# 4. negative controls (23, and the positive control P-0) on title-137-head50m, the first
+#    50 000 000 bytes of title-137.thd. The cut is inside an access unit, so oadec 0.24.0 exits 7
+#    and names its output title-137-head50m.partial*; run_decode.py then lists no output and
+#    exits 1, though the pair is there. Exit 0 means that every control fired and that nothing
+#    changed beside what it names.
+#    Most controls change block 1, so another input needs objects that begin at sample 0; for M-A6
+#    that block needs a ramp of 1536 samples and at least that length, and for M-A11 a written time
+#    that is still the same sample 10 us later (at 48 kHz that is half of them). M-A10 needs a
+#    block with a gain and an importance of 0 and is not testable on this input; M-A10b holds the
+#    ledger to the active state on any.
+python run_negative_controls.py --adm <title-137-head50m.partial.wav> --damf <title-137-head50m.partial> --work W/work/negative --out W/work/negative/negative-controls.json
 
 # 5. Dolby reference leg (stimuli S0-S13 -> Conversion Tool / DEE -> read-back -> validators)
 python run_dolby_reference.py --work W/work/f5 --stage stimuli
@@ -127,7 +131,7 @@ python build_matrix.py --repo <repo>
 | `adm-gain-diff.json` | gain / importance presence and values per input |
 | `adm-harness.json` | writer-level cases C01-C22b with the Conversion Tool cross-reference |
 | `adm-dolby-reference.json` | stimuli S0-S13 through Dolby's converters, read-back, validators |
-| `adm-negative-controls.json` | the 22 rows of 2026-09 and what fired; the row `M-A2t` among them asserted nothing (`M-A2t-tol` holds the tolerance), and the driver no longer writes it |
+| `adm-negative-controls.json` | the 23 rows of 2026-09 (22 tested, `M-A10` not testable) and what fired; the row `M-A2t` among them asserted nothing (`M-A2t-tol` holds the tolerance), and the driver no longer writes it |
 | `adm-container-validation.json` | RF64 / ds64 / chunk measurements, ffprobe, bwf_info, atmos_info |
 | `adm-render-comparison.json` | EAR speaker-output comparisons |
 | `adm-long-duration.json` | whole-film title-137: hashes, sizes, ledger, first/last events, drift |
