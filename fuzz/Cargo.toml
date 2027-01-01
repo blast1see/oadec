@@ -169,3 +169,10 @@ path = "fuzz_targets/mkv_demux.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mp4_demux"
+path = "fuzz_targets/mp4_demux.rs"
+test = false
+doc = false
+bench = false

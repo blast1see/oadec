@@ -16,7 +16,8 @@
 //!   a column since the start of the call. A gap adds none. The container
 //!   offset of a payload is already in [`OamdRef::first_sample`]. That of a
 //!   finding is how much was delivered when it was told, which for JOC is
-//!   behind the place it is about ([`ObjectFinding::Gap`]).
+//!   behind the place it is about; a gap has its place beside it, as
+//!   `at_sample` ([`ObjectFinding::Gap`]).
 //! - **Damage.** It is told as an [`ObjectFinding`] and not muted: a burst
 //!   after missing access units of a TrueHD stream is delivered, where a
 //!   decode to files mutes it ([`crate::burst`]). What is done about it is the
@@ -33,14 +34,16 @@
 use std::io::{self, Read};
 
 use oadec_emdf::container::PAYLOAD_ID_OAMD;
-use oadec_spatial::program::{Program, Timeline};
+use oadec_spatial::program::{
+    FIRST_OBJECT_ID, Program, ProgramError, bed_channel_id, names_programme,
+};
 use oadec_truehd::{
     AccessUnit, Decoder, Error as TrueHdError, decoder::ConfigChange, state::MAX_CHANNELS,
 };
 
 use crate::{
     damf,
-    eac3_objects::JocStream,
+    eac3_objects::{JocStream, Leading},
     pipeline::{Ac3Gap, Codec, Framed, Head, LostFrame, Once, Pass, PassEnd, Stage, UnitRef},
 };
 
@@ -48,6 +51,7 @@ pub use crate::stream::SinkResult;
 pub use oadec_eac3::OnCrcError;
 pub use oadec_emdf::oamd::{BedChannel, Oamd};
 pub use oadec_joc::{FirstFrame, GapRule, JocCompat, SpliceRule};
+pub use oadec_spatial::program::Timeline;
 pub use oadec_truehd::timing::{Branch, BranchConditions, TimingShortfall};
 
 /// Options for a single programme (TrueHD presentation 3 or E-AC-3 programme 0).
@@ -61,6 +65,18 @@ pub struct ObjectStreamOptions {
     pub joc_compat: JocCompat,
     /// E-AC-3 CRC policy. None uses the library default.
     pub on_crc_error: Option<OnCrcError>,
+    /// Play the channels alone that an E-AC-3 stream begins with, before its
+    /// first JOC objects, as a render of the stream does. Each has a column
+    /// behind those of the programme ([`ObjectColumn::Channel`]), and
+    /// [`ObjectFinding::ObjectsBegin`] tells where the objects come in. Until
+    /// they are found nothing is delivered of such a stream, and at most
+    /// 64 MiB of it are held ([`ObjectError::ObjectsTooFar`]). A stream that
+    /// begins with objects is delivered as without the option, and so is
+    /// TrueHD.
+    ///
+    /// Off, the default, a stream that begins with channels alone is refused
+    /// with [`ObjectError::NoObjects`].
+    pub leading_channels: bool,
 }
 
 /// The coding of the object programme.
@@ -102,6 +118,36 @@ pub enum ObjectColumn {
         /// Zero-based among the dynamic objects, beds and ISF not counted.
         index: usize,
     },
+    /// A channel of the part without objects that a stream begins with, only
+    /// under [`ObjectStreamOptions::leading_channels`]. It is no element of
+    /// the programme and has no metadata: it plays at its loudspeaker as it
+    /// is, without trim or bed distribution, and is silent once the objects
+    /// have come in.
+    Channel {
+        /// The loudspeaker the channel is for.
+        channel: BedChannel,
+    },
+}
+
+impl ObjectColumn {
+    /// The id a [`Timeline`] gives the events of this column: that of the
+    /// loudspeaker for a channel of a bed, and for a dynamic object the first
+    /// id of the objects and its index. `None` for an object of an
+    /// intermediate spatial format and for a [`Self::Channel`], which have no
+    /// events, and for an index too large for an id.
+    ///
+    /// It leads from a column to its events and not back: the same channel of
+    /// two beds has one id, and from the 121st dynamic object on an id can be
+    /// that of a bed channel outside 7.1.2. The identity of a column is the
+    /// [`ObjectColumn`] itself.
+    #[must_use]
+    pub fn element_id(&self) -> Option<u32> {
+        match *self {
+            Self::Bed { channel, .. } => Some(bed_channel_id(channel)),
+            Self::Isf { .. } | Self::Channel { .. } => None,
+            Self::Dynamic { index } => u32::try_from(index).ok()?.checked_add(FIRST_OBJECT_ID),
+        }
+    }
 }
 
 /// Configuration delivered before the first payload or PCM block.
@@ -125,11 +171,39 @@ pub struct ObjectConfig {
     /// [`OamdRef::first_sample`] + 32 × the factor of the block × this one, and
     /// its ramp lasts `ramp_duration` × this one.
     pub block_offset_factor: u32,
-    /// A row contains one sample for each of these identities, in this order.
+    /// A row contains one sample for each of these identities, in this order:
+    /// the columns of the programme, and behind them those of the channels a
+    /// stream begins with ([`ObjectColumn::Channel`]).
     pub columns: Vec<ObjectColumn>,
 }
 
 impl ObjectConfig {
+    /// A new timeline for the payloads of this programme, each call another:
+    /// on the clock of the PCM, and passing over a first payload that is
+    /// broken and describes another number of columns
+    /// ([`Timeline::set_columns`]).
+    ///
+    /// [`Timeline::push`] takes a payload with its [`OamdRef::base_sample`]
+    /// and its [`OamdRef::container_offset`], two arguments, and adds the
+    /// offsets itself. [`OamdRef::first_sample`] has them already: given as
+    /// the base, it would place the updates late by every offset. The events
+    /// have the ids of [`ObjectColumn::element_id`].
+    #[must_use]
+    pub fn timeline(&self) -> Timeline {
+        let mut timeline = Timeline::new(false);
+        if self.codec == ObjectCodec::TrueHd {
+            timeline.set_truehd_rate(self.sample_rate);
+        }
+        timeline.set_columns(self.programme_columns());
+        timeline
+    }
+
+    fn programme_columns(&self) -> usize {
+        let channels = self.columns.iter().rev();
+        let channels = channels.take_while(|c| matches!(c, ObjectColumn::Channel { .. }));
+        self.columns.len() - channels.count()
+    }
+
     fn columns_for(programme: &Program) -> impl Iterator<Item = ObjectColumn> + '_ {
         programme
             .beds
@@ -148,7 +222,14 @@ impl ObjectConfig {
             .chain((0..programme.dynamic_objects).map(|index| ObjectColumn::Dynamic { index }))
     }
 
-    fn new(codec: ObjectCodec, sample_rate: u32, programme: &Program) -> Self {
+    fn new(
+        codec: ObjectCodec,
+        sample_rate: u32,
+        programme: &Program,
+        channels: &[BedChannel],
+    ) -> Self {
+        let channels = channels.iter();
+        let channels = channels.map(|&channel| ObjectColumn::Channel { channel });
         Self {
             codec,
             sample_rate,
@@ -161,7 +242,7 @@ impl ObjectConfig {
             } else {
                 1
             },
-            columns: Self::columns_for(programme).collect(),
+            columns: Self::columns_for(programme).chain(channels).collect(),
         }
     }
 }
@@ -209,7 +290,8 @@ pub struct OamdRef<'a> {
     /// Every element fit within its declared size.
     pub size_ok: bool,
     /// Number of leading programme columns shared with the PCM: that of
-    /// [`ObjectConfig::columns`] where the payload describes this programme.
+    /// [`ObjectConfig::columns`], each [`ObjectColumn::Channel`] left out,
+    /// where the payload describes this programme.
     pub matched_columns: usize,
 }
 
@@ -316,10 +398,9 @@ pub enum ObjectFinding<'a> {
         unit: u64,
         /// The samples delivered when this is told; the axis goes on without
         /// the gap. For TrueHD that is the place of the gap. For JOC it is
-        /// behind the place, as the synthesis still holds samples of the
-        /// groups before it and the silence a stream begins with may not be
-        /// delivered yet: the place is the [`OamdRef::base_sample`] of the
-        /// metadata of `unit`, where that unit brings any.
+        /// behind the place, which is `at_sample`, as the synthesis still
+        /// holds samples of the groups before it and the silence a stream
+        /// begins with may not be delivered yet.
         first_sample: u64,
         /// The first byte skipped, or of the unit after the gap where no
         /// bytes were.
@@ -329,6 +410,12 @@ pub enum ObjectFinding<'a> {
         /// Samples of each column that are missing, at the rate of the
         /// stream; `None` where that is not known.
         samples: Option<u32>,
+        /// The place of the gap on the delivered PCM axis: the first sample of
+        /// `unit`, which is the [`OamdRef::base_sample`] of its metadata where
+        /// it brings any. Behind the last unit it is the samples delivered. At
+        /// the unit a JOC delivery stops before, the axis ends 256 samples
+        /// short of it, the delay of the decoder.
+        at_sample: u64,
     },
     /// The carrier of an E-AC-3 frame group, told for every group, the sound
     /// ones too.
@@ -338,6 +425,23 @@ pub enum ObjectFinding<'a> {
         unit: u64,
         /// Its checksum, and what was done about it.
         status: CarrierCrc,
+    },
+    /// The first objects behind the channels alone a stream begins with
+    /// ([`ObjectStreamOptions::leading_channels`]), told before the metadata
+    /// that places them. It is told once, but for damaged payloads with more
+    /// channels alone behind them: the objects then begin again after those.
+    /// The columns cross over by themselves, in 256 samples from here on. The
+    /// objects have been silent and nowhere: their first states hold at once,
+    /// without the ramp a renderer begins with, and nothing said of the
+    /// elements before this holds, their trims and bed distribution among it.
+    /// A [`Timeline`] forgets what it had with `timeline.current.clear()`.
+    #[non_exhaustive]
+    ObjectsBegin {
+        /// The frame group with that metadata.
+        unit: u64,
+        /// Where the objects begin on the delivered PCM axis: the first block
+        /// of that metadata.
+        at_sample: u64,
     },
     /// Damage that was decoded around or concealed. Its samples are delivered
     /// as the decoder gives them.
@@ -434,6 +538,10 @@ pub enum ObjectError {
     /// The input has no object programme, or begins without one.
     #[error("the input has no decodable object programme")]
     NoObjects,
+    /// Under [`ObjectStreamOptions::leading_channels`]: the stream begins with
+    /// channels alone, and no objects have come in what is held of it.
+    #[error("no objects come in the first 64 MiB of a stream that begins with channels alone")]
+    ObjectsTooFar,
     /// The start of the stream contradicts itself on its columns.
     #[error("the object PCM width or metadata column assignments disagree with the programme")]
     ColumnMismatch,
@@ -481,8 +589,11 @@ pub fn decode_object_reader<R: Read>(
         Codec::TrueHd => ObjectDecoder::TrueHd(Box::default()),
         Codec::Ac3 => ObjectDecoder::Joc(Box::new(JocStream::new(options))),
     };
+    let leading = options.leading_channels && input.codec() == Codec::Ac3;
+    let leading = leading.then(|| Box::new(Leading::new(options.on_crc_error.unwrap_or_default())));
     let mut stage = ObjectStage {
         decoder,
+        leading,
         delivery: Delivery::new(sink),
     };
     match Pass::run(input, "object stream", None, &mut [&mut stage]) {
@@ -532,6 +643,10 @@ impl<'a> Delivery<'a> {
         }
     }
 
+    pub(crate) fn programme(&self) -> Option<&Program> {
+        self.programme.as_ref()
+    }
+
     pub(crate) fn samples(&self) -> u64 {
         self.stats.samples
     }
@@ -570,8 +685,20 @@ impl<'a> Delivery<'a> {
         Ok(())
     }
 
+    /// Tells a gap whose place is where the delivery is.
     pub(crate) fn gap(
         &mut self,
+        unit: u64,
+        offset: u64,
+        bytes: u64,
+        samples: Option<u32>,
+    ) -> anyhow::Result<()> {
+        self.gap_at(self.samples(), unit, offset, bytes, samples)
+    }
+
+    pub(crate) fn gap_at(
+        &mut self,
+        at_sample: u64,
         unit: u64,
         offset: u64,
         bytes: u64,
@@ -583,6 +710,7 @@ impl<'a> Delivery<'a> {
             offset,
             bytes,
             samples,
+            at_sample,
         })
     }
 
@@ -591,14 +719,13 @@ impl<'a> Delivery<'a> {
         codec: ObjectCodec,
         rate: u32,
         programme: Program,
+        channels: &[BedChannel],
     ) -> anyhow::Result<()> {
-        let config = ObjectConfig::new(codec, rate, &programme);
-        if config.columns.is_empty() {
+        let config = ObjectConfig::new(codec, rate, &programme, channels);
+        if config.programme_columns() == 0 {
             return Err(ObjectError::NoObjects.into());
         }
-        if codec == ObjectCodec::TrueHd {
-            self.timeline.set_truehd_rate(rate);
-        }
+        self.timeline = config.timeline();
         self.event(ObjectEvent::Opened(&config))?;
         self.config = Some(config);
         self.programme = Some(programme);
@@ -660,15 +787,28 @@ impl<'a> Delivery<'a> {
                 .timeline
                 .payload_start(base, u64::from(p.offset), &p.oamd);
             let size_ok = damf::is_whole(&p.oamd);
-            if p.oamd.object_element().is_none() {
-                self.damaged(unit, 1, "incomplete OAMD payload")?;
-            } else if size_ok
-                && self
-                    .timeline
+            // before the first objects behind channels one of another
+            // programme says nothing of theirs, and is not the first
+            let own = self.programme.as_ref().expect("configuration opened");
+            let others = pcm.programme_columns() < pcm.columns.len() && !own.is_of(&p.oamd.program);
+            // every payload an object decode counts as an error, once
+            let pushed = if others {
+                Err(ProgramError::ProgramChanged(String::new()))
+            } else {
+                self.timeline
                     .push(&p.oamd, base, u64::from(p.offset), |_| {})
-                    .is_err()
-            {
-                self.damaged(unit, 1, "OAMD does not match the active metadata programme")?;
+            };
+            if let Err(e) = pushed {
+                let reason = match e {
+                    ProgramError::NoObjectElement => "incomplete OAMD payload",
+                    ProgramError::BrokenFirst { .. } => {
+                        "damaged OAMD payload before the first of the programme"
+                    }
+                    ProgramError::ProgramChanged(_) => {
+                        "OAMD does not match the active metadata programme"
+                    }
+                };
+                self.damaged(unit, 1, reason)?;
             }
             refs.push(OamdRef {
                 unit,
@@ -719,7 +859,19 @@ enum ObjectDecoder {
 
 struct ObjectStage<'a> {
     decoder: ObjectDecoder,
+    /// Holds an E-AC-3 stream until it is known how it begins.
+    leading: Option<Box<Leading>>,
     delivery: Delivery<'a>,
+}
+
+impl ObjectStage<'_> {
+    /// Delivers what was held of the stream.
+    fn play_leading(&mut self) -> anyhow::Result<()> {
+        match (self.leading.take(), &mut self.decoder) {
+            (Some(leading), ObjectDecoder::Joc(stream)) => leading.play(stream, &mut self.delivery),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl Stage for ObjectStage<'_> {
@@ -732,6 +884,12 @@ impl Stage for ObjectStage<'_> {
                 let input = oadec_eac3::FrameInput::new(unit.bytes, header)
                     .at(unit.offset)
                     .with_crc(unit.crc);
+                if let Some(leading) = &mut self.leading {
+                    return match leading.frame(&input, unit.crc)? {
+                        true => self.play_leading(),
+                        false => Ok(()),
+                    };
+                }
                 stream.take(&input, &mut self.delivery)
             }
             _ => unreachable!("the stage and framer follow the same codec"),
@@ -739,6 +897,12 @@ impl Stage for ObjectStage<'_> {
     }
 
     fn lost(&mut self, frame: &LostFrame<'_>) -> anyhow::Result<()> {
+        if let Some(leading) = &mut self.leading {
+            return match leading.lost(frame)? {
+                true => self.play_leading(),
+                false => Ok(()),
+            };
+        }
         if let ObjectDecoder::Joc(stream) = &mut self.decoder {
             stream.lost(&frame.input(), &mut self.delivery)?;
         }
@@ -746,12 +910,19 @@ impl Stage for ObjectStage<'_> {
     }
 
     fn gap(&mut self, gap: &Ac3Gap) {
+        if let Some(leading) = &mut self.leading {
+            return leading.gap(*gap);
+        }
         if let ObjectDecoder::Joc(stream) = &mut self.decoder {
             stream.gap(*gap);
         }
     }
 
     fn finish(&mut self, end: &PassEnd) -> anyhow::Result<()> {
+        if let Some(leading) = &mut self.leading {
+            leading.finish()?;
+            self.play_leading()?;
+        }
         match &mut self.decoder {
             ObjectDecoder::Joc(stream) => stream.finish(&mut self.delivery)?,
             ObjectDecoder::TrueHd(stream) => {
@@ -905,10 +1076,18 @@ impl TrueHdStream {
             }
         }
         // A parsed payload from a damaged extension can still be useful to
-        // the receiver, but cannot establish a new column assignment.
-        for p in payloads.iter().filter(|p| {
-            extra_errors == 0 && damf::is_whole(&p.oamd) && p.oamd.object_element().is_some()
-        }) {
+        // the receiver, but cannot establish a new column assignment. The
+        // first can where the timeline takes the programme of it; behind it,
+        // one that is whole.
+        for p in payloads.iter().filter(|_| extra_errors == 0) {
+            let establishes = if self.saw_metadata {
+                damf::is_whole(&p.oamd) && p.oamd.object_element().is_some()
+            } else {
+                names_programme(&p.oamd, active.elements())
+            };
+            if !establishes {
+                continue;
+            }
             let current = Program::from_oamd(&p.oamd);
             if damf::same_columns(active, &current, false).is_err() {
                 return if self.saw_metadata && out.config.is_some() {
@@ -925,6 +1104,7 @@ impl TrueHdStream {
                 ObjectCodec::TrueHd,
                 rate,
                 programme.expect("first unit carries a major sync"),
+                &[],
             )?;
         }
         let timing = decoder.timing();
@@ -998,5 +1178,28 @@ mod tests {
         let mut rows = Vec::new();
         prepare_truehd_rows(&mut rows, &pcm, 3, false);
         assert_eq!(rows, [0x7f_ffff, -0x80_0000, 9]);
+    }
+
+    /// The channels ahead of the objects are no programme: without an element
+    /// there is nothing to open.
+    #[test]
+    fn r21_p8b_channels_ahead_are_no_programme() {
+        struct Unopened;
+        impl ObjectSink for Unopened {
+            fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+                panic!("{event:?}")
+            }
+        }
+        let none = Program {
+            beds: Vec::new(),
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 0,
+        };
+        let mut sink = Unopened;
+        let mut delivery = Delivery::new(&mut sink);
+        let end = delivery.open(ObjectCodec::Eac3Joc, 48_000, none, &[BedChannel::L]);
+        let end = end.unwrap_err().downcast::<ObjectError>();
+        assert!(matches!(end, Ok(ObjectError::NoObjects)), "{end:?}");
     }
 }

@@ -38,7 +38,7 @@ mod tracks;
 pub use demux::Demux;
 pub use error::{Error, Fault};
 pub use reader::{Ending, Summary, TrackReader};
-pub use timing::{Anomaly, AnomalyKind, Timing};
+pub use timing::{Anomaly, AnomalyKind, Stamp, Timing};
 pub use tracks::{Codec, Track, TrackKey, TrackKind, Unsupported};
 
 /// The four bytes a Matroska file begins with: the id of its EBML header.

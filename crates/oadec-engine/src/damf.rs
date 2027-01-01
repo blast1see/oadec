@@ -13,11 +13,11 @@ use anyhow::{Context, Result, bail};
 use oadec_emdf::container::{self, PAYLOAD_ID_OAMD};
 use oadec_emdf::oamd::{BedChannel, Oamd, TRIM_CONFIGS, TrimConfig};
 use oadec_render::{Element, ElementSpec, program_elements};
-use oadec_spatial::program::ISF_TYPES;
+use oadec_spatial::program::{ISF_TYPES, names_programme};
 use oadec_spatial::staged::Closed;
 use oadec_spatial::{
     AdmError, AdmOptions, AdmWriter, DamfError, DamfOptions, DamfWriter, Event, Interpolation,
-    IsfPolicy, LossLedger, Program, Timeline, WarpMode, declared_trim, declared_warp,
+    IsfPolicy, LossLedger, PayloadCheck, Program, Timeline, WarpMode, declared_trim, declared_warp,
 };
 use oadec_truehd::channel::ExtraChannelMeaning;
 use oadec_truehd::{
@@ -32,6 +32,7 @@ use crate::input;
 use crate::integrity::{Reason, Verdict, WrittenOutput};
 use crate::render::{Level, RenderTiming};
 use crate::source::Source;
+use crate::spool::EventSpool;
 use crate::threads::Sections;
 use crate::vouch::{Ear, Lookout};
 
@@ -303,6 +304,7 @@ fn open_truehd_sink(
     input: &crate::output::OutputGuard,
 ) -> Result<Sink> {
     timeline.set_truehd_rate(rate);
+    timeline.set_columns(program.elements());
     open_sink_for(dir, name, program, rate, opts, first, timeline, input)
 }
 
@@ -446,11 +448,11 @@ const AHEAD_CHUNK: usize = 64 << 10;
 /// The first payloads of a TrueHD stream, read before the output opens.
 #[derive(Debug, Default)]
 struct Ahead {
-    /// The first payload that parses, whole or not: the one the timeline
-    /// takes the programme of, and the one [`same_columns`] judges.
+    /// The first payload the timeline takes, whole or not: the one the
+    /// programme is that of ([`names_programme`]).
     first: Option<Oamd>,
-    /// The first whole one ([`is_whole`]), whose warp mode and trim
-    /// configurations the output declares ([`wants_whole`]).
+    /// The first whole one ([`is_whole`]) of those it takes, whose warp mode
+    /// and trim configurations the output declares ([`wants_whole`]).
     whole: Option<Oamd>,
     /// The access units the pass read.
     units: u64,
@@ -538,10 +540,11 @@ struct AheadPass {
     session: Option<Session>,
     clock: Option<(clock::Clock, bool)>,
     config: Option<StreamConfig>,
-    /// The programme of the first major sync, which the output is laid out
-    /// by; `None` where the first unit declares none, which the decode
-    /// refuses.
+    /// The programme of the first major sync that declares one, which the
+    /// output is laid out by; `None` up to it.
     sync: Option<Program>,
+    /// Judges the payloads as the timeline does.
+    payloads: PayloadCheck,
     /// The first payload moves an element of `sync` ([`same_columns`]).
     refused: bool,
     /// The channels of the presentation as the units read so far left them.
@@ -610,6 +613,7 @@ impl AheadPass {
                 .then(|| (clock::Clock::default(), opts.keep_duplicates)),
             config: None,
             sync: None,
+            payloads: PayloadCheck::default(),
             refused: false,
             channels: Channels::default(),
             ahead: Ahead::default(),
@@ -638,7 +642,7 @@ impl AheadPass {
             }
             Err(_) => None,
         };
-        if self.ahead.units == 1 {
+        if self.sync.is_none() {
             self.sync = au
                 .as_ref()
                 .and_then(|au| au.major_sync.as_ref())
@@ -679,8 +683,18 @@ impl AheadPass {
 
     /// Takes `oamd`, a payload of the stream, read past [`AHEAD_UNITS`]
     /// (`past`) or not: the first whole one, and the first one in the first
-    /// second, judged against the major sync as it is taken.
+    /// second, judged against the major sync as it is taken. One the timeline
+    /// refuses is neither, and moves no element. Before a major sync nothing
+    /// says how many columns there are, and only a whole one is taken.
     fn met(&mut self, oamd: Oamd, past: bool) {
+        match &self.sync {
+            Some(sync) => self.payloads.set_columns(sync.elements()),
+            None if !is_whole(&oamd) => return,
+            None => {}
+        }
+        if self.payloads.take(&oamd).is_err() {
+            return;
+        }
         if self.ahead.whole.is_none() && is_whole(&oamd) {
             self.ahead.whole = Some(oamd.clone());
         }
@@ -1210,7 +1224,7 @@ pub(crate) struct Sink {
 
 enum Writer {
     Damf(DamfWriter),
-    Adm(AdmWriter),
+    Adm(AdmWriter<EventSpool>),
     Render(Box<crate::render::RenderWriter>),
 }
 
@@ -1303,7 +1317,8 @@ impl Sink {
                 options.creator = "Created using Dolby equipment".to_string();
             }
             let path = dir.join(format!("{name}.wav"));
-            match AdmWriter::create(&path, program, rate, &options) {
+            let events = EventSpool::beside(&path);
+            match AdmWriter::create_with(&path, program, rate, &options, events) {
                 Ok(w) => Ok(Self::new(Writer::Adm(w), program, rate)),
                 Err(AdmError::IsfNotRepresentable { count, isf_type }) => {
                     bail!("{}", isf_hint(count, &isf_type))
@@ -1412,7 +1427,11 @@ impl Sink {
             Writer::Damf(w) => w.push_event(event),
             Writer::Adm(w) => {
                 w.push_event(event);
-                Ok(())
+                // an event that is not kept fails the run here, not at its end
+                w.events_error().map_or(Ok(()), |e| {
+                    let said = format!("writing {}: {e}", w.path().display());
+                    Err(io::Error::new(e.kind(), said))
+                })
             }
             Writer::Render(w) => w.push_event(event, truehd),
         }
@@ -1722,6 +1741,8 @@ pub struct Written {
     /// ended.
     earlier: Vec<SetDone>,
     splits: Vec<Split>,
+    /// The track of a Matroska file the stream was read from.
+    pub(crate) track: Option<crate::source::MkvTrack>,
 }
 
 /// The checks of `verify` beside an object decode of a TrueHD stream: on a
@@ -2977,6 +2998,7 @@ pub fn write(
                         // takes away what was written (below)
                         if timeline.program.is_none()
                             && let Some(ps) = &program_from_sync
+                            && names_programme(&oamd, ps.elements())
                         {
                             same_columns(ps, &Program::from_oamd(&oamd), opts.render.is_some())?;
                         }
@@ -3247,6 +3269,7 @@ pub fn write(
         check: check.verdict(),
         segment_checksum_faults: metadata_clock.checksum_faults,
         invalid_branches,
+        track: source.track().cloned(),
         earlier,
         splits: sets.splits,
     })
@@ -4771,6 +4794,128 @@ mod tests {
         dir
     }
 
+    /// The object state and place of the `k`th event of the sink tests.
+    fn spooled_event(k: u64, x: f32) -> Event {
+        Event {
+            id: 10,
+            sample_pos: k * 100,
+            state: oadec_spatial::ElementState::Object(oadec_spatial::program::ObjectState {
+                active: true,
+                pos: [x, k as f32 / 100.0, 0.0],
+                snap: false,
+                elevation: true,
+                zones: 0,
+                size: [0.0; 3],
+                importance: 1.0,
+                gain: oadec_emdf::oamd::Gain::Db(0),
+                ramp: 250,
+                trim_bypass: false,
+                screen_factor: 0.0,
+                depth_factor: 0.25,
+            }),
+            previous: None,
+        }
+    }
+
+    /// An ADM file whose events the system will not keep fails as a file that
+    /// cannot be written does, names the file and leaves nothing: at the event
+    /// where the spool cannot be made or written, and as the file is closed
+    /// where it cannot be read.
+    #[test]
+    fn r21_p2_an_adm_file_whose_events_are_not_kept_leaves_no_file() {
+        let dir = temp_dir("sink-spool-refused");
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        for (name, doing, at_once) in [
+            ("spool-not-made", "making a spool file in ", true),
+            ("spool-not-written", "writing the spool file ", true),
+            ("spool-not-read", "reading the spool file ", false),
+        ] {
+            for end in ["finish", "drop"] {
+                let opts = sink_options(true);
+                let mut sink =
+                    Sink::create(&dir, name, &program, 48_000, &opts, None, None).unwrap();
+                sink.write_frames([[1i32, 2]; 500].iter().map(|r| &r[..]), 2)
+                    .unwrap();
+                let pushed = (0..4000).try_for_each(|k| sink.push_event(&spooled_event(k, 0.5)));
+                assert_eq!(pushed.is_err(), at_once, "{name}");
+                let said = match (pushed, end) {
+                    (_, "drop") => {
+                        // not whole, and not kept as partial either
+                        drop(sink);
+                        None
+                    }
+                    (Err(e), _) => {
+                        assert_eq!(sink.discard(), Vec::<String>::new());
+                        let e = anyhow::Error::from(e);
+                        assert!(is_failed_write(&e), "{e:#}");
+                        Some(e)
+                    }
+                    (Ok(()), _) => Some(sink.finish(4000).unwrap_err()),
+                };
+                if let Some(e) = said {
+                    let said = format!("{e:#}");
+                    let file = dir.join(format!("{name}.wav"));
+                    assert!(
+                        said.contains(&format!("writing {}: {doing}", file.display())),
+                        "{said}"
+                    );
+                }
+                assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{name} {end}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The parts of a split output are written side by side with the same
+    /// element ids, and each has its own events and no others.
+    #[test]
+    fn r21_p2_the_parts_of_an_adm_output_have_events_of_their_own() {
+        let dir = temp_dir("sink-spool-parts");
+        let program = Program {
+            beds: vec![vec![BedChannel::LFE]],
+            isf_index: None,
+            isf_objects: 0,
+            dynamic_objects: 1,
+        };
+        let write = |names: &[&str]| {
+            let mut sinks: Vec<(f32, Sink)> = names
+                .iter()
+                .map(|name| {
+                    let opts = sink_options(true);
+                    let sink =
+                        Sink::create(&dir, name, &program, 48_000, &opts, None, None).unwrap();
+                    (if name.starts_with('a') { -0.25 } else { 0.75 }, sink)
+                })
+                .collect();
+            for k in 0..40 {
+                for (x, sink) in &mut sinks {
+                    sink.push_event(&spooled_event(k, *x)).unwrap();
+                    sink.write_frames([[1i32, 2]; 100].iter().map(|r| &r[..]), 2)
+                        .unwrap();
+                }
+            }
+            let written = sinks.into_iter().map(|(_, sink)| {
+                let path = sink.finish(40).unwrap().shown;
+                let bytes = std::fs::read(&path).unwrap();
+                std::fs::remove_file(path).unwrap();
+                bytes
+            });
+            written.collect::<Vec<_>>()
+        };
+        let parts = write(&["a.spool-at-once", "b.spool-at-once"]);
+        assert!(parts[0] != parts[1]);
+        // the same as each alone, its events in memory
+        assert!(parts[0] == write(&["a"])[0]);
+        assert!(parts[1] == write(&["b"])[0]);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// An object output of a stream that cannot be read further is partial,
     /// as a render is: every set of it, whichever codec the objects come in;
     /// one without its audio is not kept. The files that were there stay.
@@ -5016,30 +5161,122 @@ mod tests {
     }
 
     /// Round 10 (G8c R1): a first payload that moves an element of the
-    /// programme of the major sync ends the pass ahead where it is read,
-    /// whole or not: the stream is refused there, and the first whole
+    /// programme of the major sync ends the pass ahead where it is read, whole
+    /// or of as many elements: the stream is refused there, and the first whole
     /// payload, wanted here, would name nothing. One that agrees and is not
-    /// whole leaves the pass looking for the first whole one.
+    /// whole leaves the pass looking for the first whole one. One that is not
+    /// whole and of another number of elements says nothing of the programme
+    /// (round 21, P8a), and moves none.
     #[test]
     fn a_first_payload_that_moves_an_element_ends_the_pass_ahead() {
         let stale = Oamd::parse(&ka10_payload(1, true)).unwrap();
-        assert!(!is_whole(&stale));
+        let whole = Oamd::parse(&ka10_payload(1, false)).unwrap();
+        assert!(!is_whole(&stale) && is_whole(&whole));
         let agrees = Program::from_oamd(&stale);
-        let moved = Program {
+        let more = Program {
             beds: vec![vec![BedChannel::LFE]],
             ..agrees.clone()
         };
+        let mut moved = more.clone();
+        moved.dynamic_objects -= 1;
+        assert_eq!(moved.elements(), agrees.elements());
         let warp = Options {
             warp: Some(Warp::Stream),
             ..sink_options(false)
         };
-        for (sync, refused) in [(agrees, false), (moved, true)] {
+        for (first, sync, taken, refused) in [
+            (&stale, &agrees, true, false),
+            (&stale, &moved, true, true),
+            (&stale, &more, false, false),
+            (&whole, &more, true, true),
+        ] {
             let mut pass = AheadPass::new(&warp, wants_whole(&warp));
-            pass.sync = Some(sync);
-            pass.met(stale.clone(), false);
-            assert!(pass.ahead.first.is_some() && pass.ahead.whole.is_none());
-            assert_eq!(pass.reads_on(), !refused, "refused: {refused}");
+            pass.sync = Some(sync.clone());
+            pass.met(first.clone(), false);
+            assert_eq!(pass.ahead.first.is_some(), taken, "{sync:?}");
+            assert_eq!(pass.reads_on(), !refused, "{sync:?}");
         }
+    }
+
+    /// The pass ahead takes for the first payload the one the timeline does,
+    /// and for the first whole one the first of that programme: what is
+    /// refused is neither, however whole it is.
+    #[test]
+    fn r21_p8a_the_pass_ahead_takes_the_payloads_the_timeline_does() {
+        let of = |stale: bool, more: usize, objects: bool| {
+            let mut oamd = Oamd::parse(&ka10_payload(1, stale)).unwrap();
+            oamd.program.dynamic_objects += more;
+            if !objects {
+                oamd.elements.remove(0);
+            }
+            oamd
+        };
+        let next = of(false, 0, true);
+        let warp = Options {
+            warp: Some(Warp::Stream),
+            ..sink_options(false)
+        };
+        let begun = || {
+            let mut pass = AheadPass::new(&warp, true);
+            pass.sync = Some(Program::from_oamd(&next));
+            pass
+        };
+        for broken in [of(true, 1, true), of(false, 1, false), of(false, 0, false)] {
+            let mut pass = begun();
+            pass.met(broken, false);
+            assert!(pass.ahead.first.is_none() && pass.ahead.whole.is_none());
+            assert!(!pass.refused && pass.reads_on());
+            pass.met(next.clone(), false);
+            assert_eq!(pass.ahead.first, Some(next.clone()));
+            assert_eq!(pass.ahead.whole, Some(next.clone()));
+            assert!(!pass.reads_on());
+        }
+        // the first of the programme is not whole, and the first whole one is
+        // of another: the one after it is looked for, past the first second too
+        for past in [false, true] {
+            let mut pass = begun();
+            pass.met(of(true, 0, true), false);
+            pass.met(of(false, 1, true), past);
+            assert!(pass.ahead.first.is_some() && pass.ahead.whole.is_none());
+            pass.met(next.clone(), past);
+            assert_eq!(pass.ahead.whole, Some(next.clone()));
+        }
+    }
+
+    /// A set can begin at a unit without a major sync, where the clock alone is
+    /// followed: the programme is that of the first that comes, and up to it a
+    /// payload is taken where it is whole.
+    #[test]
+    fn r21_p8a_the_pass_ahead_looks_for_the_first_major_sync() {
+        let units = units_in(fixture_bytes("authored-scene.mlp"));
+        let begins = |unit: &oadec_truehd::Unit| {
+            let parsed = AccessUnit::parse(&unit.bytes, None).ok();
+            parsed.and_then(|(au, _)| au.major_sync)
+        };
+        let later = (units.iter().skip(1))
+            .position(|unit| begins(unit).is_some())
+            .unwrap()
+            + 1;
+        let sync = begins(&units[later]).unwrap();
+        let options = Options {
+            metadata_only: true,
+            ..sink_options(false)
+        };
+        let mut pass = AheadPass::new(&options, true);
+        for unit in &units[1..later] {
+            assert!(pass.take(unit) && pass.sync.is_none());
+        }
+        let mut stale = Oamd::parse(&ka10_payload(1, true)).unwrap();
+        pass.met(stale.clone(), false);
+        assert!(pass.ahead.first.is_none());
+        pass.take(&units[later]);
+        assert_eq!(pass.sync, program_from_major_sync(&sync).ok());
+        // and with it, one of another count that is not whole is none
+        let mut pass = AheadPass::new(&options, true);
+        pass.sync = program_from_major_sync(&sync).ok();
+        stale.program.dynamic_objects = pass.sync.as_ref().unwrap().elements() + 1;
+        pass.met(stale, false);
+        assert!(pass.ahead.first.is_none());
     }
 
     /// The programme the pass ahead judges the first payload by is that of

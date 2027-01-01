@@ -88,9 +88,8 @@ pub struct Post<T> {
     /// Set by the first frame that signals the tool. Until then frames are
     /// still delayed, so the first correction has its history.
     seen: bool,
-    /// The frames in the buffer came with their samples. A buffer holds
-    /// frames of one kind, with samples or without: a frame of the other
-    /// kind starts it over.
+    /// The last frame came with its samples. Frames without may come before
+    /// the ones with them; the other way round the buffer starts over.
     listening: bool,
 }
 
@@ -171,15 +170,15 @@ impl<T> Post<T> {
     /// Adds one decoded frame and its transient parameters. `meta` comes back
     /// from [`Post::pop`] with the frame's samples.
     pub fn push(&mut self, meta: T, pcm: &[Vec<f32>], transproc: &[Option<Transient>]) {
-        if self.buf.len() != pcm.len() || !self.listening {
+        if self.buf.len() != pcm.len() {
             // A channel count change invalidates every index into the buffer,
             // so start over rather than mix two layouts. `Decoder` settles on a
             // layout change already; this is the belt to that pair of braces.
-            // Frames nobody listened to have no samples in it to be mixed
-            // with.
             self.start_over(pcm.len());
-            self.listening = true;
         }
+        // The buffer begins after the frames nobody listened to: they wait
+        // on as they did, and no correction reaches into them.
+        self.listening = true;
         let start = self.end;
         let len = pcm.first().map_or(0, Vec::len);
         for (dst, src) in self.buf.iter_mut().zip(pcm) {

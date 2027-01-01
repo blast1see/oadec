@@ -58,6 +58,15 @@ pub struct TapOptions {
     /// ([`GapRule`]). [`GapRule::Ignore`] by default, the decode;
     /// [`GapRule::ResetRamp`] is what `--joc-compat dolby` does.
     pub gap: GapRule,
+    /// Take a stream that begins with channels alone from its first frame on,
+    /// as a render does and the object reader under
+    /// [`crate::object_stream::ObjectStreamOptions::leading_channels`]. The
+    /// frames before the first objects run through the banks without a
+    /// matrix: they give their downmix and no object. The first objects then
+    /// go on from there as in a render, with their own matrix and no ramp,
+    /// whatever the three rules above say. Off by default: such a stream is
+    /// refused, and every other decodes the same either way.
+    pub leading_channels: bool,
 }
 
 impl TapOptions {
@@ -100,8 +109,9 @@ fn take<T>(
 /// `--joc-compat standard|dolby|dolby-unmuted` sets the three rules of the
 /// mode, and
 /// `--splice reset-ramp|mute-keep-own`, `--gap ignore|reset-ramp`,
-/// `--reset-banks`, `--first-frame-own` and `--clip-gain-own` change one
-/// each over it. What is left in `args` is the stream and the directory.
+/// `--reset-banks`, `--first-frame-own`, `--clip-gain-own` and
+/// `--leading-channels` change one each over it. What is left in `args` is the
+/// stream and the directory.
 ///
 /// # Errors
 /// A switch without its value or with one it does not take, and anything
@@ -133,6 +143,7 @@ pub fn tap_args(args: &mut Vec<String>) -> Result<(TapOptions, bool), String> {
     };
     let mut measure = TapOptions::compat(compat);
     measure.reset_banks = flag("--reset-banks");
+    measure.leading_channels = flag("--leading-channels");
     if flag("--first-frame-own") {
         measure.first_frame = FirstFrame::OwnMatrix;
     }
@@ -463,7 +474,11 @@ fn interleaved(path: &Path, columns: &[&[f64]]) -> std::io::Result<()> {
 ///   offsets as coded), `null` for an object it does not carry and for a
 ///   frame without a payload, and `steep_reading` the reading of the steep
 ///   switch (`measured` or `as-printed`): together they say where a frame's
-///   last slot is not its last data point.
+///   last slot is not its last data point. Under
+///   [`TapOptions::leading_channels`], and only there, `leading_channels` is
+///   true and `frames_before_objects` counts the frames before the first JOC
+///   payload that was used: their matrices and objects are zero, and
+///   `frame0.json` and the fields of the first frame are of them.
 ///
 /// Slots run from the first slot of the first frame; an object sample `i` is
 /// synthesis output sample `i + object_delay`. The decode is one of its own:
@@ -580,7 +595,7 @@ fn dump(
         bail!("the stream gave the tap no JOC payload to start from");
     };
     let first_frame_read = tap.first_frame_read.unwrap_or(false);
-    let index = json!({
+    let mut index = json!({
         "what": "the JOC object path of oadec, slot by slot (eac3_objects::tap_to_dir)",
         "planes": {
             "downmix.f64": ["slot", "ch", "sb", "re_im"],
@@ -625,6 +640,12 @@ fn dump(
         "slot_fields": ["frame", "ts", "seq_count", "reset", "flush", "clip_gain_before", "clip_gain"],
         "slots": tap.slots,
     });
+    if measure.leading_channels {
+        let frames = index["frame_objects"].as_array().into_iter().flatten();
+        let before = frames.take_while(|frame| frame.is_null()).count();
+        index["leading_channels"] = json!(true);
+        index["frames_before_objects"] = json!(before);
+    }
     fs::write(dir.join("index.json"), serde_json::to_vec(&index)?)?;
     Ok(())
 }

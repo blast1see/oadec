@@ -15,9 +15,8 @@ Give it one audio track. It can:
   track. This is how a Blu-ray TrueHD Atmos track becomes E-AC-3 Atmos.
 
 `oadec` does not encode. It reads raw audio tracks and the audio tracks of
-Matroska files ([MKV](docs/matroska.md)); from an MP4 file the audio track has
-to be extracted first. Tracks without Atmos (TrueHD, DVD-Audio MLP, AC-3 and
-E-AC-3) can be checked and decoded too.
+Matroska ([MKV](docs/matroska.md)) and [MP4](docs/mp4.md) files. Tracks without
+Atmos (TrueHD, DVD-Audio MLP, AC-3 and E-AC-3) can be checked and decoded too.
 
 ## Downloads
 
@@ -54,12 +53,12 @@ Extract the archive and open a terminal in its folder. In the examples, write
 `.\oadec.exe` in PowerShell or `./oadec` on Linux and macOS, unless the program
 is on your PATH.
 
-**1. Find the audio track.** `oadec` reads the track out of an MKV file itself:
-`oadec info film.mkv --tracks` lists what there is, and every command below
-takes `film.mkv` in place of `film.thd`, with `--track N` where the file has
-more than one track to choose from. To keep the track as a file of its own,
-list the tracks with MKVToolNix, then extract the audio track by its ID
-(here 1):
+**1. Find the audio track.** `oadec` reads the track out of an MKV or MP4 file
+itself: `oadec info film.mkv --tracks` lists what there is, and every command
+below takes `film.mkv` in place of `film.thd`, with `--track N` where the file
+has more than one track to choose from. To keep the track as a file of its own,
+list the tracks with MKVToolNix, then extract the audio track by its ID (here
+1):
 
 ```text
 mkvmerge -i film.mkv
@@ -90,10 +89,12 @@ a burst that is found is muted, and the run says where (`--on-burst keep` writes
 [damaged access units](docs/truehd.md#damaged-access-units).
 
 A damaged E-AC-3 stream decodes too. A damaged frame fades to silence and keeps
-its place, so the sound after it stays in time. Where the stream does not prove
-that a frame was there, its bytes are skipped and the output is shorter. See
-[frames with a failed CRC](docs/eac3.md#a-frame-with-a-failed-crc) and [frames
-whose header does not read](docs/eac3.md#a-syncframe-whose-header-does-not-read).
+its place, so the sound after it stays in time. The exception is a long run of
+very short damaged frames: the silence for them has a limit, and past it what
+follows comes earlier. Where the stream does not prove that a frame was there,
+its bytes are skipped and the output is shorter. See [frames with a failed
+CRC](docs/eac3.md#a-frame-with-a-failed-crc) and [frames whose header does not
+read](docs/eac3.md#a-syncframe-whose-header-does-not-read).
 
 The report names the places where frames or access units are missing. With
 `--fill-missing`, `decode` writes silence there, where the stream proves how
@@ -145,8 +146,8 @@ oadec decode film.thd --format adm -o out/film
 oadec decode film.ec3 --format damf -o out/film-joc
 ```
 
-To write only the header and the metadata of a DAMF set, without decoding
-audio, add `--metadata-only`. Use a new output name: an existing
+To write only the header and the metadata of a DAMF set, without its audio
+file, add `--metadata-only`. Use a new output name: an existing
 `.atmos.audio` file is not replaced. See [metadata
 only](docs/output.md#damf-metadata-only).
 
@@ -234,8 +235,8 @@ The documents below are in `docs/` of the [repository](https://github.com/blast1
 - [Status and verification](docs/status.md)
 - [Sample outputs](docs/output.md), [streaming](docs/streaming.md) and [rendering](docs/render.md)
 - [Conformance rules](docs/conformance-rules.md) and [exit codes](docs/exit-codes.md)
-- [Matroska input](docs/matroska.md)
-- [Checking a finished master](docs/master-check.md)
+- [Matroska input](docs/matroska.md) and [MP4 input](docs/mp4.md)
+- [Checking a finished master](docs/master-check.md) and [comparing object metadata](docs/compare-metadata.md)
 - Format notes for [TrueHD](docs/truehd.md), [object metadata](docs/oamd.md), [E-AC-3](docs/eac3.md) and [JOC](docs/joc.md)
 - [Dolby tool usage](docs/dolby-tools.md) and the [conformance matrix](docs/audit/conformance-matrix.md)
 - [Testing tools](docs/testing-tools.md) and [performance](docs/performance.md)

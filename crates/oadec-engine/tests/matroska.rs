@@ -263,6 +263,32 @@ fn damage_is_counted_once_for_all_readers() {
     assert!(track.is_faulty() && !track.is_cut());
 }
 
+/// What lies behind the end of the file is found by a reader that goes there,
+/// and one that stops at the last byte of the track does not take it back.
+#[test]
+fn what_is_behind_the_file_stays_seen() {
+    let stream = fixture("truehd-20-44k.thd");
+    let frames = mkv::frames(&stream, true);
+    let blocks: Vec<Vec<u8>> = frames
+        .iter()
+        .map(|frame| simple(2, 0, Lacing::None, &[frame]))
+        .collect();
+    let mut bytes = mkv::file(
+        &[mkv::track(2, AUDIO, "A_TRUEHD", &[])],
+        &[mkv::cluster(0, &blocks)],
+    );
+    bytes.extend([0x55; 40]);
+    let file = Temp::new("behind", &bytes);
+    let source = Source::named(&file.0, None).unwrap();
+    let track = source.track().unwrap();
+    read_by(source.open().unwrap(), 500);
+    let seen = (track.to_json(), track.said());
+    assert!(seen.0["container"]["data_after_segment"].is_u64());
+    let mut reader = source.open().unwrap();
+    reader.read_exact(&mut vec![0; stream.len()]).unwrap();
+    assert_eq!((track.to_json(), track.said()), seen);
+}
+
 /// Of many damaged places the first are listed, and all are counted.
 #[test]
 fn many_damaged_places_are_counted_and_not_kept() {
@@ -437,4 +463,56 @@ fn a_call_of_the_library_knows_the_file() {
             assert_eq!(report.info["track"]["container"]["end"], end, "{name}");
         }
     }
+}
+
+/// What a decode of the library finds has the damage of the file in it, once,
+/// with the samples and with the objects of either family; the same frames
+/// from no file have none.
+#[test]
+fn the_findings_of_a_decode_have_the_file_once() {
+    use oadec_engine::api::{
+        ObjectOptions, PcmBytes, PcmOptions, Verdict, decode_objects, decode_pcm,
+    };
+    let dir = std::env::temp_dir().join(format!("oadec-mkv-findings-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, codec) in [
+        ("authored-scene.ec3", "A_EAC3"),
+        ("authored-scene.mlp", "A_TRUEHD"),
+    ] {
+        let stream = fixture(name);
+        let block = |frame: &&[u8]| simple(2, 0, Lacing::None, &[frame]);
+        let blocks: Vec<u8> = mkv::frames(&stream, codec == "A_TRUEHD")
+            .iter()
+            .flat_map(block)
+            .collect();
+        let bad = el(
+            SIMPLE_BLOCK,
+            &[&[0x82, 0, 0, 0x04, 1][..], &[1, 2, 3]].concat(),
+        );
+        let bytes = mkv::file(
+            &[mkv::track(2, AUDIO, codec, &[])],
+            &[mkv::cluster(0, &[blocks, bad])],
+        );
+        let file = Temp::new("found", &bytes);
+        let found = |source: &Source| {
+            let (pcm, objects) = (PcmOptions::default(), ObjectOptions::default());
+            let mut samples = PcmBytes::default();
+            let pcm = decode_pcm(source, &pcm, &mut samples, &mut io::sink()).unwrap();
+            let base = dir.join("out");
+            let objects = decode_objects(source, &base, &objects, &mut io::sink()).unwrap();
+            [pcm.findings().unwrap(), objects.findings().unwrap()]
+        };
+        for findings in found(&Source::memory("frames", stream)) {
+            assert_eq!(findings.verdict(), Verdict::Clean, "{name}");
+        }
+        for findings in found(&Source::named(&file.0, None).unwrap()) {
+            assert_eq!(findings.verdict(), Verdict::Faulty, "{name}");
+            assert_eq!(
+                findings.entries(),
+                ["1 damaged places in the Matroska file"],
+                "{name}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

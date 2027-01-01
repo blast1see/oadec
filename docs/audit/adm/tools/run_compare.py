@@ -152,24 +152,43 @@ def _hist(values: list) -> dict:
 
 
 def timecode_roundtrip(a: normalise.Scene) -> dict:
-    """Every rtime/duration re-encoded from its recovered sample must reproduce the string."""
+    """Every rtime/duration written again from the recovered samples must reproduce the string.
+
+    A duration is the difference of two written times, as oadec writes it since
+    round 20: the block's own and the next block's, or the programme end after
+    the last. Rounded on its own it can be 10 us off that.
+    """
     from admaudit import timecode
     fs = a.source["sample_rate"]
     total = mism = inexact_t = inexact_d = 0
     examples = []
     for o in a.objects:
-        for e in o.events:
-            for raw, val in ((e.t_raw, e.t), (e.dur_raw, e.dur)):
+        ends = [e.t for e in o.events[1:]] + [a.source["programme_end"]]
+        for e, end in zip(o.events, ends):
+            for raw, val, again in (
+                (e.t_raw, e.t, lambda: timecode.encode(e.t, fs)),
+                (e.dur_raw, e.dur, lambda: _written_difference(e.t, e.end if end is None else end, fs)),
+            ):
                 if raw is None or val is None:
                     continue
                 total += 1
-                if timecode.encode(val, fs) != raw:
+                text = again()
+                if text != raw:
                     mism += 1
                     if len(examples) < 10:
-                        examples.append({"obj": o.ordinal, "raw": raw, "samples": val, "re_encoded": timecode.encode(val, fs)})
+                        examples.append({"obj": o.ordinal, "raw": raw, "samples": val, "re_encoded": text})
             inexact_t += 0 if e.t_exact else 1
             inexact_d += 0 if e.dur_exact else 1
     return {"timecodes": total, "re_encode_mismatches": mism, "inexact_rtime": inexact_t, "inexact_duration": inexact_d, "examples": examples}
+
+
+def _written_difference(start: int | None, end: int | None, fs: int) -> str | None:
+    """The written time of ``end`` less that of ``start``; None where there is no such duration."""
+    from admaudit import timecode
+    if start is None or end is None or end < start:
+        return None
+    t0, t1 = (timecode.to_seconds(timecode.encode(n, fs)) for n in (start, end))
+    return timecode.encode(int((t1 - t0) / timecode.DECIMAL_UNIT), int(1 / timecode.DECIMAL_UNIT))
 
 
 def main() -> int:

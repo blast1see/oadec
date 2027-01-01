@@ -14,15 +14,18 @@ use oadec_engine::api::{
     ObjectOptions, Objects, OnCrcError, PcmBytes, PcmOptions, Source, VerifyOptions, Warp,
     decode_objects, decode_objects_with, decode_pcm, is_ac3_family, verify, verify_from,
 };
-use oadec_engine::eac3_objects::{DECODER_DELAY, JocCompat, joc_pcm};
+use oadec_engine::eac3_objects::{
+    DECODER_DELAY, JocCompat, JocPcm, JocTap, TapOptions, TapSlot, joc_pcm, joc_pcm_tapped,
+    tap_to_dir,
+};
 use oadec_engine::integrity::Verdict;
 use oadec_engine::object_stream::{
-    ObjectEnd, ObjectEvent, ObjectSink, ObjectStopReason, ObjectStreamOptions, SinkResult,
-    decode_object_reader,
+    ObjectBlock, ObjectColumn, ObjectConfig, ObjectEnd, ObjectError, ObjectEvent, ObjectFinding,
+    ObjectSink, ObjectStopReason, ObjectStreamOptions, SinkResult, Timeline, decode_object_reader,
 };
 use oadec_engine::output::{Container, PcmForm};
-use oadec_engine::render::RenderTo;
-use oadec_render::layout as layout_named;
+use oadec_engine::render::{RenderTiming, RenderTo};
+use oadec_render::{Element, ElementSpec, RenderError, Renderer, Trims, layout as layout_named};
 use oadec_synth::oamd::{
     BasicInfo, Bed, BlockTiming, Coords, ElementBody, ElementMd, GainCode, InfoBlock, MixedProgram,
     ObjectElement, Payload, Position, Program, Ramp, RawBits, RenderInfo, SampleOffset, SizedBlock,
@@ -145,6 +148,10 @@ fn placed(x: u8, y: u8, offset: u8) -> Vec<u8> {
 
 /// [`placed`], with what `part` has of its own.
 fn programme(x: u8, y: u8, offset: u8, part: Part) -> Vec<u8> {
+    described(x, y, offset, part).write().unwrap()
+}
+
+fn described(x: u8, y: u8, offset: u8, part: Part) -> Payload {
     let mut payload = Payload::dynamic(16);
     payload.program = Program::Mixed(MixedProgram {
         content_description: 0b1010,
@@ -210,7 +217,7 @@ fn programme(x: u8, y: u8, offset: u8, part: Part) -> Vec<u8> {
                 disable_per_object: None,
             })));
     }
-    payload.write().unwrap()
+    payload
 }
 
 /// `frame` with the flag of the JOC extension cleared in its `addbsi`: the
@@ -1199,6 +1206,70 @@ fn r20_p7_a_substream_that_ends_with_its_programme_is_no_fault() {
             }
         }
     }
+}
+
+/// Eight bytes that begin as `frame` does and say that this is all of them.
+fn eight_bytes_of(frame: &[u8]) -> Vec<u8> {
+    [&frame[..2], &[frame[2] & !7, 3], &frame[4..6], &[0, 0]].concat()
+}
+
+/// Nor is it where its last groups are silence that is left out: it leaves
+/// with them, before the part that follows.
+#[test]
+fn r21_p1_a_substream_that_ends_in_silence_left_out_is_no_fault() {
+    let wide = seven_objects(10);
+    let core = eight_bytes_of(&wide);
+    let dependent = &wide[independent(&wide)[0].len()..];
+    let short = [core, eight_bytes_of(dependent)].concat();
+    let five = plain("5.1", 12).repeat(2);
+    // the last of 300 is kept, for the samples that the others give
+    for damaged in [3, 300, 306] {
+        let bytes = [&wide[..], &short.repeat(damaged), &five].concat();
+        let (parts, _) = sets("ends-in-silence", &bytes, &split());
+        let said = &parts[0].said;
+        assert_eq!(said.contains("left out"), damaged > 3, "{said}");
+        assert!(
+            !said.contains("stopped supplying frames"),
+            "{damaged}: {said}"
+        );
+        // and where the output ends there
+        for set in [
+            damf("ends-in-silence", &bytes),
+            metadata_only("ends-in-silence", &bytes),
+            written("ends-in-silence", &bytes, &rendered()),
+        ] {
+            let said = &set.said;
+            assert!(
+                !said.contains("stopped supplying frames"),
+                "{damaged}: {said}"
+            );
+        }
+    }
+}
+
+/// The metadata alone is that of the decode of the samples where silence is
+/// left out: behind channels alone, and with objects that move after it.
+#[test]
+fn r21_p1_the_metadata_alone_is_that_of_the_samples() {
+    let mut parts = with(Bare, 0..4);
+    parts[20..].fill(Back);
+    let bytes = stream(&parts);
+    let frames = independent(&bytes);
+    let short = eight_bytes_of(frames[0]);
+    let mut bytes = [frames[..8].concat(), short.repeat(300)].concat();
+    for pair in frames[8..].chunks(2) {
+        // the first of the damaged frames is the end of the sound before
+        bytes.extend([pair.concat(), short.repeat(4)].concat());
+    }
+    let samples = damf("samples-of-silence", &bytes);
+    samples.says("left out");
+    let alone = metadata_only("metadata-of-silence", &bytes);
+    alone.says("left out");
+    assert!(alone.metadata == samples.metadata);
+    assert_eq!(
+        (alone.partial, alone.missing),
+        (samples.partial, samples.missing)
+    );
 }
 
 /// One that is lost out of a programme that goes on is a fault for as long as
@@ -2670,4 +2741,907 @@ fn r20_p7_a_damaged_group_of_fewer_channels_does_not_lay_the_objects_out() {
     assert_eq!((set.verdict, set.partial), (Verdict::Faulty, false));
     assert_eq!(set.rows.len(), 25 * FRAME - DECODER_DELAY);
     assert!(set.rows[FRAME + BANKS..] == own.rows[BANKS..]);
+}
+
+// The channels a stream begins with, for a receiver of the objects (round 21,
+// P8b).
+
+/// A renderer behind the object reader, to 7.1.4: what a receiver has to do
+/// with the channels a stream begins with, and nothing the reader does not
+/// tell it.
+#[derive(Default)]
+struct Player {
+    config: Option<ObjectConfig>,
+    timeline: Timeline,
+    renderer: Option<Renderer>,
+    rows: Vec<Vec<f64>>,
+    /// Every event, a block of samples by its place and its sum.
+    events: Vec<String>,
+    /// The groups the objects begin at, and the samples.
+    begins: Vec<(u64, u64)>,
+    matched: Vec<usize>,
+}
+
+impl Player {
+    fn open(&mut self, config: &ObjectConfig) {
+        let channel = |column: &ObjectColumn| match *column {
+            ObjectColumn::Channel { channel, .. } => Some(channel),
+            _ => None,
+        };
+        let channels: Vec<_> = config.columns.iter().filter_map(channel).collect();
+        let programme = &config.columns[..config.columns.len() - channels.len()];
+        let elements = programme.iter().map(|column| ElementSpec {
+            id: column.element_id(),
+            kind: match *column {
+                ObjectColumn::Bed { channel, .. } => Element::Bed(channel),
+                ObjectColumn::Dynamic { .. } => Element::Object,
+                _ => panic!("{column:?} in {:?}", config.columns),
+            },
+        });
+        let elements: Vec<_> = elements.collect();
+        let layout = layout_named("7.1.4").unwrap();
+        let mut renderer = Renderer::new(layout, &elements)
+            .unwrap()
+            .with_initial_ramp();
+        renderer.add_channels(&channels);
+        self.renderer = Some(renderer);
+        self.timeline = config.timeline();
+        assert!(self.config.replace(config.clone()).is_none());
+    }
+
+    fn play(&mut self, block: &ObjectBlock<'_>) {
+        let renderer = self.renderer.as_mut().unwrap();
+        assert_eq!(block.first_sample, renderer.position());
+        assert_eq!(block.columns, renderer.elements());
+        let input: Vec<f32> = (block.pcm.iter())
+            .map(|&v| v as f32 / 8_388_608.0)
+            .collect();
+        let mut output = vec![0.0; block.frames * 12];
+        renderer.render(&input, &mut output);
+        let row = |row: &[f32; 12]| row.iter().map(|&v| f64::from(v)).collect();
+        self.rows.extend(output.as_chunks().0.iter().map(row));
+    }
+}
+
+impl ObjectSink for Player {
+    fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+        let told = match &event {
+            ObjectEvent::Pcm(block) => {
+                let sum = block
+                    .pcm
+                    .iter()
+                    .fold(0i64, |sum, &v| sum * 31 % 1_000_003 + i64::from(v));
+                format!("pcm {} {} {sum}", block.unit, block.first_sample)
+            }
+            event => format!("{event:?}"),
+        };
+        self.events.push(told);
+        match event {
+            ObjectEvent::Opened(config) => self.open(config),
+            ObjectEvent::Finding(ObjectFinding::ObjectsBegin {
+                unit, at_sample, ..
+            }) => {
+                self.begins.push((unit, at_sample));
+                self.timeline.current.clear();
+                self.renderer.as_mut().unwrap().begin_anew(at_sample);
+            }
+            ObjectEvent::Metadata(update) => {
+                self.matched.push(update.matched_columns);
+                // of other columns than the programme has, the channels before
+                // the objects not counted among them
+                let columns = self.config.as_ref().unwrap().columns.iter();
+                let ahead = |c: &&ObjectColumn| matches!(c, ObjectColumn::Channel { .. });
+                let columns = columns.len() - columns.clone().filter(ahead).count();
+                if update.matched_columns < columns || update.payload.object_count != columns {
+                    return Ok(());
+                }
+                let renderer = self.renderer.as_mut().unwrap();
+                let (oamd, from) = (update.payload, update.first_sample);
+                let offset = u64::from(update.container_offset);
+                let base = update.base_sample;
+                let pushed = self.timeline.push(oamd, base, offset, |event| {
+                    // one of a programme with more elements has no column
+                    let pushed = renderer.push_event(event);
+                    assert!(matches!(pushed, Ok(()) | Err(RenderError::UnknownId(_))));
+                });
+                if pushed.is_ok() {
+                    let program = &oamd.program;
+                    renderer.set_bed_distribution(program.bed_chan_distribute, &program.beds, from);
+                    if let Some(trims) = oamd.trim_element() {
+                        renderer.set_trims(Trims::from_element(trims), from);
+                    }
+                }
+            }
+            ObjectEvent::Pcm(block) => self.play(&block),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// `bytes`, read `piece` bytes at a time.
+struct Pieces<'a>(&'a [u8], usize);
+
+impl std::io::Read for Pieces<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(self.1);
+        self.0.read(&mut buf[..n])
+    }
+}
+
+fn leading() -> ObjectStreamOptions {
+    let mut options = ObjectStreamOptions::default();
+    options.leading_channels = true;
+    options
+}
+
+/// What the reader gives of `bytes`, the same however they arrive.
+fn heard(bytes: &[u8], options: &ObjectStreamOptions) -> (Result<ObjectEnd, ObjectError>, Player) {
+    let [(end, player), pieces] = [usize::MAX, 257].map(|piece| {
+        let mut player = Player::default();
+        let end = decode_object_reader(Pieces(bytes, piece), options, &mut player);
+        (end, player)
+    });
+    assert_eq!(format!("{end:?}"), format!("{:?}", pieces.0));
+    assert!(player.events == pieces.1.events);
+    (end, player)
+}
+
+/// The render of the engine that a receiver without the steps of a player
+/// makes.
+fn render_as_streamed(tag: &str, bytes: &[u8]) -> Set {
+    let mut to = RenderTo::speakers(layout_named("7.1.4").unwrap(), PcmForm::of(Container::Pcm));
+    to.timing = RenderTiming::Stream;
+    let options = ObjectOptions {
+        render: Some(to),
+        ..ObjectOptions::default()
+    };
+    let mut set = written(tag, bytes, &options);
+    // the rows are read as those of six loudspeakers
+    set.rows = set
+        .rows
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|two| two.concat())
+        .collect();
+    set
+}
+
+/// The reader gives `bytes` whole, and what is made of it is what the engine
+/// renders. An error is counted where the render has a fault, and nowhere else
+/// but for what a counter shows to be missing.
+fn plays_as_rendered(tag: &str, bytes: &[u8]) -> Player {
+    plays_as(tag, bytes, bytes, 0..0)
+}
+
+/// [`plays_as_rendered`], the sound that of a render of `clean`, whose frames
+/// are others at the rows `other`: the dither of a frame goes by its last
+/// bytes.
+fn plays_as(tag: &str, bytes: &[u8], clean: &[u8], other: std::ops::Range<usize>) -> Player {
+    let (end, player) = heard(bytes, &leading());
+    let Ok(ObjectEnd::Complete(stats)) = end else {
+        panic!("{tag}: {end:?}")
+    };
+    let set = render_as_streamed(tag, bytes);
+    let clean = render_as_streamed(tag, clean).rows;
+    assert_eq!(player.rows.len(), clean.len(), "{tag}");
+    for (rows, most) in [
+        (0..other.start, 1 << 20),
+        (other.clone(), 1 << 15),
+        (other.end..clean.len(), 1 << 20),
+    ] {
+        let far = apart(&player.rows, &clean, rows);
+        assert!(far <= 1.0 / f64::from(most), "{tag}: {far}");
+    }
+    let missing = |e: &&String| e.starts_with("Finding(Gap") && e.contains(" bytes: 0,");
+    let missing = player.events.iter().filter(missing).count();
+    assert_eq!(
+        stats.errors > missing as u64,
+        set.verdict == Verdict::Faulty,
+        "{tag}: {stats:?}, {}",
+        set.said
+    );
+    player
+}
+
+/// The channels alone that a stream begins with come in columns of their own,
+/// behind those of the programme, and the objects where their metadata has
+/// them first: together they are what a render of the stream plays.
+#[test]
+fn r21_p8b_a_receiver_plays_the_channels_a_stream_begins_with() {
+    let column = |c: &ObjectColumn| matches!(c, ObjectColumn::Channel { .. });
+    for (name, parts, begin) in [
+        ("back", runs(&[(Flat, 8), (Back, 12)]), (8, 0)),
+        ("front", runs(&[(Flat, 8), (Front, 12)]), (8, 320)),
+        ("one", runs(&[(Flat, 1), (Back, 3)]), (1, 0)),
+        // known at the end of the stream alone
+        ("short", runs(&[(Flat, 1), (Back, 1)]), (1, 0)),
+        ("spread", runs(&[(Flat, 3), (Spread, 6)]), (3, 0)),
+        ("untrimmed", runs(&[(Flat, 3), (Untrimmed, 6)]), (3, 0)),
+        (
+            "placeless",
+            runs(&[(Flat, 4), (Placeless, 2), (Back, 8)]),
+            (6, 0),
+        ),
+        (
+            "bare",
+            runs(&[(Flat, 3), (Bare, 2), (Flat, 1), (Back, 6)]),
+            (6, 0),
+        ),
+        // with a fault, which is told
+        ("lost", runs(&[(Flat, 4), (Damaged, 1), (Back, 9)]), (5, 0)),
+        ("hurt", runs(&[(Damaged, 1), (Flat, 5), (Back, 8)]), (6, 0)),
+        (
+            "size",
+            runs(&[(WrongSize, 1), (Flat, 5), (Back, 6)]),
+            (6, 0),
+        ),
+        (
+            "cut",
+            runs(&[(Flat, 4), (Back, 4), (Gone, 1), (Back, 4)]),
+            (4, 0),
+        ),
+    ] {
+        let player = plays_as_rendered(&format!("p8b-{name}"), &stream(&parts));
+        let place = (begin.0, begin.0 * FRAME as u64 + begin.1);
+        assert_eq!(player.begins, [place], "{name}");
+        let columns = &player.config.as_ref().unwrap().columns;
+        // a 5.1 bed and ten objects, and the six channels
+        assert_eq!(columns.len(), 22, "{name}");
+        assert!(columns[16..].iter().all(column), "{name}");
+        assert!(!columns[..16].iter().any(column), "{name}");
+        assert!(columns[16..].iter().all(|c| c.element_id().is_none()));
+        // the columns of the programme are those of the metadata, but of the
+        // group without a payload, whose metadata is of another programme
+        let others = player.matched.iter().filter(|&&n| n != 16).count();
+        assert_eq!(others, usize::from(name == "missing"), "{name}");
+        let timeline = format!("{:?}", player.config.as_ref().unwrap().timeline());
+        assert!(timeline.contains("columns: Some(16)"), "{timeline}");
+        // a payload that is not as it should be is told of its own group
+        let told: Vec<_> = (player.events.iter())
+            .filter(|e| e.contains("invalid EMDF, OAMD or JOC payload"))
+            .collect();
+        let of = match name {
+            "missing" => Some("unit: 4, count: 1,"),
+            "size" => Some("unit: 0, count: 1,"),
+            _ => None,
+        };
+        assert_eq!(told.len(), usize::from(of.is_some()), "{name}: {told:?}");
+        assert!(of.is_none_or(|of| told[0].contains(of)), "{name}: {told:?}");
+        // what is told of the beginning comes before the metadata of its group
+        let at = |start: &str| player.events.iter().position(|e| e.starts_with(start));
+        assert!(at("Opened") < at("Finding(ObjectsBegin"), "{name}");
+        let first = at("Finding(ObjectsBegin") < at("Metadata");
+        assert_eq!(first, name != "missing", "{name}");
+    }
+}
+
+/// Payloads that are damaged begin no objects where channels alone go on behind
+/// them: those play on, and the first objects that are whole come in behind.
+/// Where metadata beside the damage has a place for the objects they have come
+/// in with it, silent, and the channels come back.
+#[test]
+fn r21_p8b_damaged_payloads_among_the_channels_end_nothing() {
+    let at = |unit: u64| (unit, unit * FRAME as u64);
+    let parts = runs(&[(Flat, 3), (WrongSize, 1), (Flat, 3), (Whole, 6)]);
+    let player = plays_as_rendered("p8b-among", &stream(&parts));
+    assert_eq!(player.begins, [at(3), at(7)]);
+}
+
+/// The channels before the objects can be others than those the objects are
+/// made of, and the decoder is laid out for the first: of fewer all are heard
+/// and no fault is told, of more those of the independent substream.
+#[test]
+fn r21_p8b_the_channels_ahead_can_be_others_than_those_of_the_objects() {
+    let (objects, five) = (carrier::fixture(DEPENDENT), carrier::fixture(FIVE));
+    let two = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-20-48000.ec3");
+    let seven = carrier::fixture(TONES);
+    let scene = stream(&[Back; 12]);
+    let player = plays_as_rendered("p8b-fewer", &[&five[..], &objects].concat());
+    let channels = |player: &Player| {
+        let columns = &player.config.as_ref().unwrap().columns;
+        let channels = columns
+            .iter()
+            .filter(|c| matches!(c, ObjectColumn::Channel { .. }));
+        channels.count()
+    };
+    // those of the objects, though the stream begins with six
+    assert_eq!(channels(&player), 8);
+    let player = plays_as_rendered("p8b-two", &[&two[..], &scene].concat());
+    assert_eq!(channels(&player), 6);
+    let told = |e: &&String| e.contains("did not carry the active channel layout");
+    let player = plays_as_rendered("p8b-more", &[&seven[..], &scene].concat());
+    assert_eq!(channels(&player), 6);
+    // the channels of its dependent frames are not heard, which is told
+    let ahead = independent(&seven).len();
+    assert_eq!(player.events.iter().filter(told).count(), ahead);
+    // channels that become fewer can have lost a substream
+    let flat = stream(&[Flat; 6]);
+    let player = plays_as_rendered("p8b-fewer-later", &[&flat[..], &two, &scene].concat());
+    assert_eq!(player.events.iter().filter(told).count(), 1);
+}
+
+/// A channel ahead has a column where the objects are made of it, and not for
+/// being a loudspeaker of the beds: the LFE of 5.1 has none before objects made
+/// of five channels.
+#[test]
+fn r21_p8b_a_channel_ahead_is_one_the_objects_are_made_of() {
+    let mut oamd = described(0, 62, 0, Back);
+    oamd.object_count = 15;
+    let ElementBody::Object(object) = &mut oamd.elements[0].body else {
+        panic!("{oamd:?}")
+    };
+    object.objects.remove(3);
+    let Program::Mixed(program) = &mut oamd.program else {
+        panic!("{oamd:?}")
+    };
+    program.beds = vec![Bed::Standard(0b11_0100_0000)];
+    let oamd = oamd.write().unwrap();
+    let gains = vec![vec![0.5; 5]; 15];
+    let five = plain("5.0", 8);
+    let objects = carrier::with_containers(&five, |g| {
+        let spec = PayloadSpec::dense_static(3, &gains, Quant::Coarse, 2, g as u16 + 8);
+        let joc = write_joc(&spec);
+        Some(carrier::emdf_container(&[
+            (PAYLOAD_ID_OAMD, &oamd),
+            (PAYLOAD_ID_JOC, &joc),
+        ]))
+    })
+    .unwrap();
+    plays_as_rendered("p8b-five", &[&five[..], &objects].concat());
+    let (two, ahead) = (plain("2.0", 8), plain("5.1", 8));
+    let (end, _) = heard(&[&two[..], &ahead, &objects].concat(), &leading());
+    let Ok(ObjectEnd::Stopped { change, .. }) = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!((change.unit, change.reason), (8, ObjectStopReason::Columns));
+    let (end, _) = heard(&[&ahead[..], &objects].concat(), &leading());
+    assert!(matches!(end, Err(ObjectError::Decode(_))), "{end:?}");
+}
+
+/// Metadata of another programme before the first objects says nothing of
+/// theirs: they are heard as without it, though a render of the stream has
+/// them silent, and of all the payloads it alone is told as damage.
+#[test]
+fn r21_p8b_metadata_of_others_before_the_objects_shuts_none_out() {
+    for (before, other, behind) in [(4, Missing, 0), (3, WrongSize, 3)] {
+        let parts = [(Flat, before), (other, 1), (Flat, behind), (Back, 9)];
+        let bytes = stream(&runs(&parts));
+        let ahead = before + 1 + behind;
+        let clean = stream(&runs(&[(Flat, ahead), (Back, 9)]));
+        // the rows the frame overlaps
+        let own = before * FRAME - DECODER_DELAY..(before + 1) * FRAME;
+        let player = plays_as("p8b-others", &bytes, &clean, own);
+        assert_eq!(player.begins, [(ahead as u64, (ahead * FRAME) as u64)]);
+        assert_eq!(player.matched[..2], [0, 16]);
+        let told = |e: &&String| e.contains("OAMD does not match");
+        assert_eq!(player.events.iter().filter(told).count(), 1, "{other:?}");
+        // beside the payload of JOC that is missing or wrong
+        let told = |e: &&String| e.contains("invalid EMDF, OAMD or JOC payload");
+        assert_eq!(player.events.iter().filter(told).count(), 1, "{other:?}");
+        let loud = |rows: &[Vec<f64>]| {
+            let rows = rows[(ahead + 3) * FRAME..].iter().flatten();
+            rows.fold(0.0, |loud: f64, v| loud.max(v.abs()))
+        };
+        assert!(loud(&player.rows) > 0.1);
+        assert!(loud(&render_as_streamed("p8b-shut-out", &bytes).rows) < 1e-6);
+    }
+}
+
+/// A payload of JOC without metadata begins no objects, and none end behind
+/// it.
+#[test]
+fn r21_p8b_matrices_without_metadata_begin_no_objects() {
+    let parts = runs(&[(Flat, 4), (Placeless, 2), (Flat, 4), (Back, 6)]);
+    let player = plays_as_rendered("p8b-matrices", &stream(&parts));
+    assert_eq!(player.begins, [(10, 10 * FRAME as u64)]);
+}
+
+/// The objects begin where their container has their metadata in the frame.
+#[test]
+fn r21_p8b_the_objects_begin_at_the_place_of_their_container() {
+    let gains = vec![vec![0.5; 5]; 15];
+    let oamd = placed(0, 62, 10);
+    let bytes = carrier::with_containers(&stream(&[Back; 6]), |g| {
+        let spec = PayloadSpec::dense_static(3, &gains, Quant::Coarse, 2, g as u16 + 8);
+        let joc = write_joc(&spec);
+        let payloads = [(PAYLOAD_ID_OAMD, &oamd[..]), (PAYLOAD_ID_JOC, &joc)];
+        Some(carrier::emdf_container_at(500, &payloads))
+    });
+    let bytes = [stream(&[Flat; 4]), bytes.unwrap()].concat();
+    let player = plays_as_rendered("p8b-offset", &bytes);
+    assert_eq!(player.begins, [(4, 4 * FRAME as u64 + 500 + 320)]);
+}
+
+/// What is read ahead goes by the same rule for checksums as the delivery:
+/// where damaged frames are decoded, the stream begins with their objects.
+#[test]
+fn r21_p8b_damaged_frames_that_are_decoded_are_read_ahead_so() {
+    let bytes = stream(&runs(&[(Damaged, 2), (Flat, 4), (Back, 6)]));
+    let of = |on: bool| {
+        let mut options = ObjectStreamOptions::default();
+        options.leading_channels = on;
+        options.on_crc_error = Some(OnCrcError::Decode);
+        heard(&bytes, &options)
+    };
+    let ((end, with), (_, without)) = (of(true), of(false));
+    let Ok(ObjectEnd::Stopped { change, .. }) = end else {
+        panic!("{end:?}")
+    };
+    // the scene's own payloads, and those of another programme behind them
+    assert_eq!((change.unit, change.reason), (6, ObjectStopReason::Columns));
+    assert!(with.events == without.events);
+}
+
+/// A delivery is of one part with objects: it ends where they do, as it does
+/// where the stream begins with them, and where a channel ahead has no column.
+#[test]
+fn r21_p8b_a_receiver_of_leading_channels_is_given_one_part() {
+    let parts = runs(&[(Flat, 4), (Back, 6), (Flat, 4), (Back, 4)]);
+    let back = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-31.ec3");
+    let ahead = stream(&[Flat; 6]);
+    let scene = stream(&[Back; 6]);
+    for (bytes, unit, reason) in [
+        (stream(&parts), 10, ObjectStopReason::JocEnded),
+        (
+            [&ahead[..], &back, &scene].concat(),
+            6,
+            ObjectStopReason::Columns,
+        ),
+        (
+            stream(&runs(&[(Flat, 4), (Back, 6), (Bedless, 4)])),
+            10,
+            ObjectStopReason::Columns,
+        ),
+        (
+            stream(&runs(&[(Flat, 4), (Back, 6), (Config, 4)])),
+            10,
+            ObjectStopReason::JocMapping,
+        ),
+    ] {
+        let (end, player) = heard(&bytes, &leading());
+        let Ok(ObjectEnd::Stopped { stats, change, .. }) = end else {
+            panic!("{end:?}")
+        };
+        assert_eq!((change.unit, change.reason), (unit, reason));
+        assert_eq!(
+            stats.samples as usize,
+            unit as usize * FRAME - DECODER_DELAY
+        );
+        if reason == ObjectStopReason::Columns && player.begins.is_empty() {
+            let set = render_as_streamed("p8b-no-place", &bytes);
+            assert!(set.partial && set.rows == player.rows);
+        } else {
+            let whole = render_as_streamed("p8b-part", &frames(&bytes, 0, unit as usize));
+            assert!(apart(&player.rows, &whole.rows, 0..whole.rows.len()) < 1e-6);
+        }
+    }
+    // no channel of the first group has a place
+    let (end, player) = heard(&[&back[..], &scene].concat(), &leading());
+    let Err(ObjectError::Decode(why)) = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(
+        why.to_string(),
+        "frame group 0: a channel before the JOC objects has no loudspeaker"
+    );
+    assert!(player.config.is_none());
+}
+
+/// Nothing is another where the option has nothing to do, and a stream of
+/// channels alone is refused with it and without it, with the same findings.
+/// Without it so is one that begins with channels.
+#[test]
+fn r21_p8b_the_option_changes_no_other_stream() {
+    let mut junk = stream(&[Whole; 6]);
+    let third = independent(&junk)[..3].concat().len();
+    junk.splice(third..third, [0x55; 333]);
+    let mut lost = stream(&[Whole; 6]);
+    let third = independent(&lost)[..2].concat().len();
+    lost[third + 2] |= 0xC0;
+    let hurt = |part, n| stream(&runs(&[(Damaged, n), (part, 6)]));
+    for bytes in [
+        stream(&[Whole; 8]),
+        stream(&runs(&[(Whole, 4), (Flat, 4)])),
+        stream(&with(Damaged, [3, 4])),
+        hurt(Whole, 3),
+        junk,
+        lost,
+        carrier::fixture(TONES),
+        carrier::fixture(DEPENDENT),
+        stream(&[Flat; 6]),
+        hurt(Flat, 2),
+    ] {
+        let (without, with) = (
+            heard(&bytes, &ObjectStreamOptions::default()),
+            heard(&bytes, &leading()),
+        );
+        assert_eq!(format!("{:?}", without.0), format!("{:?}", with.0));
+        assert!(without.1.events == with.1.events);
+    }
+    for bytes in [stream(&[Flat; 6]), stream(&runs(&[(Flat, 2), (Back, 6)]))] {
+        let (end, player) = heard(&bytes, &ObjectStreamOptions::default());
+        assert!(matches!(end, Err(ObjectError::NoObjects)), "{end:?}");
+        assert!(player.config.is_none());
+    }
+}
+
+/// Skipped bytes and a syncframe whose header does not read are told of the
+/// part that is held too, at their place.
+#[test]
+fn r21_p8b_what_is_held_of_a_stream_is_told_as_it_came() {
+    let mut bytes = stream(&runs(&[(Flat, 6), (Back, 6)]));
+    let sizes: Vec<_> = independent(&bytes).iter().map(|f| f.len()).collect();
+    let at = |n: usize| sizes[..n].iter().sum::<usize>();
+    bytes[at(4) + 2] |= 0xC0;
+    bytes.splice(at(2)..at(2), [0x55; 333]);
+    let player = plays_as_rendered("p8b-held", &bytes);
+    let gaps: Vec<_> = (player.events.iter())
+        .filter(|e| e.starts_with("Finding(Gap"))
+        .collect();
+    let places = [
+        (2, at(2), 333, 2 * FRAME),
+        (4, at(4) + 333, sizes[4], 4 * FRAME),
+    ];
+    assert_eq!(gaps.len(), places.len(), "{gaps:?}");
+    for (gap, (unit, offset, skipped, at)) in gaps.iter().zip(places) {
+        assert!(gap.contains(&format!("unit: {unit},")), "{gap}");
+        assert!(
+            gap.contains(&format!("offset: {offset}, bytes: {skipped},")),
+            "{gap}"
+        );
+        assert!(gap.contains(&format!("at_sample: {at} ")), "{gap}");
+    }
+}
+
+/// The first problem that is named is one the verdict rests on: a change of
+/// channels that are all heard is none, and what comes behind it is named, of
+/// the programme too. One that is not heard whole is named as it was, behind
+/// one that is as well.
+#[test]
+fn r21_p10_the_first_problem_is_no_change_of_channels_that_are_heard() {
+    const FIRST: &str = "first problem: ";
+    let (objects, five) = (carrier::fixture(DEPENDENT), carrier::fixture(FIVE));
+    let bytes = [&five[..], &objects, &[0; 7]].concat();
+    let set = render("first-problem", &bytes);
+    set.says("7 bytes skipped");
+    set.is_silent_about("mid-stream channel layout changes");
+    set.is_silent_about("the programme changed");
+    // a dependent frame that is there twice, behind the change
+    let (head, tail) = objects.split_at(8 * 4608);
+    let twice = [&five[..], head, &tail[2304..4608], tail].concat();
+    let set = render("first-problem-twice", &twice);
+    set.says("1 substream frames repeated within one group");
+    set.is_silent_about("the programme changed");
+    set.says(&format!("{FIRST}group 19, dependent substream 0:"));
+    // two channels among the six are a change, whatever is heard whole
+    let two = plain("2.0", 2);
+    let cut = [&five[..], &two, &objects].concat();
+    let set = render("first-problem-cut", &cut);
+    assert!(others_told(&set) > 0, "{}", set.said);
+    set.says(&format!("{FIRST}group 12: the programme changed from"));
+    let behind = [plain("5.1", 2), two].concat();
+    let both = [&five[..], &objects[..4 * 4608], &behind, &objects].concat();
+    let set = render("first-problem-both", &both);
+    assert!(others_told(&set) > 0, "{}", set.said);
+    set.says(&format!("{FIRST}group 18: the programme changed from"));
+}
+
+/// What `set` says went wrong first.
+fn first_problem(set: &Set) -> Option<&str> {
+    let mut lines = set.said.lines();
+    lines.find_map(|line| line.strip_prefix("first problem: "))
+}
+
+/// A channel that is not heard is named as the first problem though the
+/// decoder counts no change there: the output is of others than the programme
+/// began with, or its channels have changed among those that are.
+#[test]
+fn r21_p10_channels_that_are_cut_are_a_first_problem() {
+    let layout = layout_named("7.1.4").unwrap();
+    let wide = ObjectOptions {
+        render: Some(RenderTo::speakers(layout, PcmForm::of(Container::Pcm))),
+        ..options()
+    };
+    let (tones, scene) = (carrier::fixture(TONES), carrier::fixture(SCENE));
+    let objects = stream(&[Back; 4]);
+    let names = |all: &str| format!("{:?}", all.split(' ').collect::<Vec<_>>());
+    let five = names("L C R Ls Rs LFE");
+    let seven = names("L C R Ls Rs LFE Lrs Rrs");
+    let of_seven =
+        format!("group 0: not all of the channels {seven} are heard in an output made of {five}");
+    for (what, bytes, told, first) in [
+        // the objects are heard whole, or the output ends before a change
+        (
+            "five",
+            [&tones[..], &scene[..5 * BYTES]].concat(),
+            40,
+            &of_seven,
+        ),
+        // and the substream that leaves with the channels is no fault
+        (
+            "six",
+            [&tones[..], &scene[..6 * BYTES]].concat(),
+            40,
+            &of_seven,
+        ),
+        (
+            "alone",
+            [&objects[..], &plain("2.0", 2), &plain("5.1", 2)].concat(),
+            1,
+            &format!("group 6: the channels changed to {five}"),
+        ),
+    ] {
+        for (tag, options) in [("5.1", None), ("7.1.4", Some(&wide))] {
+            let tag = format!("cut-{what}-{tag}");
+            let set = options.map_or_else(
+                || render(&tag, &bytes),
+                |options| written(&tag, &bytes, options),
+            );
+            assert_eq!(others_told(&set), told, "{tag}: {}", set.said);
+            assert_eq!(first_problem(&set), Some(&first[..]), "{tag}: {}", set.said);
+        }
+    }
+}
+
+/// A substream that leaves with its part is no fault, and neither named as the
+/// first problem nor in the way of one; one that is lost inside a part is named
+/// as the decoder says it, behind one that left as well.
+#[test]
+fn r21_p10_a_substream_that_leaves_is_no_first_problem() {
+    let held = |group: u64| {
+        format!(
+            "group {group}, dependent substream 0: still held back with 6 groups waiting, so the \
+             substream was flushed and reset"
+        )
+    };
+    let (high, five) = (carrier::fixture(DEPENDENT), plain("5.1", 10));
+    let few = &high[..4 * 4608];
+    let junk = [few, &five, &[0; 7]].concat();
+    let set = render("leaves", &junk);
+    set.says("7 bytes skipped");
+    assert_eq!(first_problem(&set), None, "{}", set.said);
+    let set = render("leaves-behind", &[&plain("5.1", 2)[..], &junk].concat());
+    set.says("7 bytes skipped");
+    assert_eq!(first_problem(&set), None, "{}", set.said);
+    let parts = [few, &five, few, &[0; 7]].concat();
+    let (parts, _) = sets("leaves-split", &parts, &split());
+    assert_eq!(first_problem(&parts[0]), None, "{}", parts[0].said);
+    let (head, tail) = high.split_at(7 * 4608);
+    let twice = [few, &five, head, &tail[2304..4608], tail].concat();
+    let set = render("leaves-twice", &twice);
+    set.says("1 substream frames repeated within one group");
+    let first = first_problem(&set).unwrap_or_default();
+    assert!(
+        first.starts_with("group 20, dependent substream 0: a second"),
+        "{}",
+        set.said
+    );
+    let hurt = three_substreams(true, 5..20);
+    for (what, ahead, group) in [
+        ("alone", Vec::new(), 4),
+        ("behind-channels", five.clone(), 14),
+        ("behind-another", [few, &five].concat(), 18),
+    ] {
+        let set = render(&format!("lost-{what}"), &[&ahead[..], &hurt].concat());
+        set.says("1 substreams flushed after they stopped supplying frames");
+        assert_eq!(
+            first_problem(&set),
+            Some(&held(group)[..]),
+            "{what}: {}",
+            set.said
+        );
+    }
+}
+
+/// What a tap is told of every slot of the stream: its frame, whether that has
+/// a payload, how loud its downmix and its objects are, and the matrix of the
+/// first object that has one.
+#[derive(Default)]
+struct Slots(Vec<(u64, bool, f64, f64, Vec<f64>)>);
+
+impl JocTap for Slots {
+    fn slot(&mut self, slot: &TapSlot<'_>) {
+        if slot.flush {
+            return;
+        }
+        let loud = |of: &[[oadec_joc::Complex; 64]]| -> f64 {
+            of.iter().flatten().map(|c| c.re.abs() + c.im.abs()).sum()
+        };
+        let matrix = slot.matrix(0).unwrap().iter().flatten().copied();
+        self.0.push((
+            slot.frame,
+            slot.payload.is_some(),
+            loud(slot.downmix),
+            loud(slot.objects),
+            matrix.collect(),
+        ));
+    }
+}
+
+fn tapped(source: &Source, leading_channels: bool) -> anyhow::Result<(JocPcm, Slots)> {
+    tapped_as(source, leading_channels, JocCompat::Standard)
+}
+
+fn tapped_as(
+    source: &Source,
+    leading_channels: bool,
+    compat: JocCompat,
+) -> anyhow::Result<(JocPcm, Slots)> {
+    let measure = TapOptions {
+        leading_channels,
+        ..TapOptions::compat(compat)
+    };
+    let mut slots = Slots::default();
+    let pcm = joc_pcm_tapped(source, &options(), measure, &mut slots)?;
+    Ok((pcm, slots))
+}
+
+/// A tap takes a stream that begins with channels alone from its first frame
+/// on where it is asked to: those frames have their downmix and no object, and
+/// the objects go on from there as in a render, with their own matrix at once.
+#[test]
+fn r21_p10_a_tap_can_begin_with_channels_alone() {
+    let bytes = stream(&runs(&[(Flat, 4), (Back, 12), (Flat, 3)]));
+    let source = Source::memory("tap", bytes.clone());
+    let refused = tapped(&source, false).err().expect("refused").to_string();
+    assert_eq!(refused, "the first frame carries no JOC payload");
+    let (pcm, slots) = tapped(&source, true).unwrap();
+    // the objects end the dump, as they do where they begin the stream
+    assert_eq!((pcm.frames, pcm.splices, pcm.seq_gaps), (16, 0, 0));
+    assert_eq!(slots.0.len(), 16 * 24);
+    let (before, behind) = slots.0.split_at(4 * 24);
+    for (frame, payload, downmix, objects, matrix) in &before[24..] {
+        assert!(!payload && *downmix > 0.0 && *objects == 0.0, "{frame}");
+        assert!(matrix.iter().all(|m| *m == 0.0), "{frame}");
+    }
+    let full = &slots.0[10 * 24].4;
+    assert!(full.iter().any(|m| *m != 0.0));
+    // past the slots the matrices are held back by
+    for (frame, payload, _, _, matrix) in &behind[8..] {
+        assert!(*payload && matrix == full, "{frame}");
+    }
+    // and what is of the objects alone is what a stream of them has
+    let whole = joc_pcm(&Source::memory("whole", stream(&[Back; 16])), &options()).unwrap();
+    assert_eq!(pcm.objects.len(), whole.objects.len());
+    let from = 6 * FRAME;
+    for (a, b) in pcm.objects.iter().zip(&whole.objects) {
+        assert_eq!(a.len(), b.len());
+        assert!(a[..3 * FRAME].iter().all(|v| *v == 0.0));
+        let far = a[from..].iter().zip(&b[from..]);
+        assert!(far.map(|(a, b)| (a - b).abs()).fold(0.0, f64::max) < 1e-9);
+    }
+    assert!(pcm.core == whole.core, "the core is that of the frames");
+    // a stream that is read once is taken as well
+    let (once, _) = tapped(&piped("tap", &bytes), true).unwrap();
+    assert!(once.objects == pcm.objects && once.core == pcm.core);
+}
+
+/// The channels ahead of the objects can be fewer than those these are made
+/// of, and damage can come before them.
+#[test]
+fn r21_p10_a_tap_of_leading_channels_has_those_of_the_objects() {
+    let (objects, five) = (carrier::fixture(DEPENDENT), carrier::fixture(FIVE));
+    let bytes = [&five[..], &objects].concat();
+    let (pcm, slots) = tapped(&Source::memory("tap-fewer", bytes), true).unwrap();
+    let alone = joc_pcm(&Source::memory("tap-alone", objects), &options()).unwrap();
+    assert_eq!(pcm.channels, alone.channels);
+    assert_eq!(pcm.core.len(), 8);
+    let names: Vec<_> = pcm.channels.iter().map(|c| c.name()).collect();
+    for (core, name) in pcm.core.iter().zip(&names) {
+        let silent = core[..11 * FRAME].iter().all(|v| *v == 0.0);
+        let own = ["L", "C", "R", "Ls", "Rs", "LFE"].contains(name);
+        assert_eq!(silent, !own, "{name} of {names:?}");
+    }
+    assert_eq!(slots.0.iter().filter(|slot| slot.1).count(), 24 * 24);
+    let hurt = stream(&runs(&[(Damaged, 1), (Flat, 3), (Back, 4)]));
+    let (pcm, slots) = tapped(&Source::memory("tap-hurt", hurt), true).unwrap();
+    // the damaged frame is silence ahead of the first slot
+    assert_eq!((pcm.frames, slots.0.len()), (8, 7 * 24));
+    assert_eq!(pcm.objects[0].len(), 8 * FRAME - DECODER_DELAY);
+}
+
+/// Asked or not, a stream that begins with objects gives the same dump, and
+/// one that has none is refused; the index says where channels were asked for.
+#[test]
+fn r21_p10_leading_channels_change_no_other_tap() {
+    let root = std::env::temp_dir().join(format!("oadec-r21-p10-tap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dump = |name: &str, parts: &[Part], leading_channels: bool| {
+        let dir = root.join(name);
+        let measure = TapOptions {
+            leading_channels,
+            ..TapOptions::default()
+        };
+        let source = Source::memory(name, stream(parts));
+        tap_to_dir(&source, &dir, &options(), measure)?;
+        let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+        let index: serde_json::Value = serde_json::from_slice(&read("index.json")).unwrap();
+        let planes = ["downmix", "matrix", "objects", "pcm_objects", "pcm_core"];
+        anyhow::Ok((index, planes.map(|plane| read(&format!("{plane}.f64")))))
+    };
+    let parts = runs(&[(Whole, 4), (Missing, 1), (Whole, 2), (Flat, 2)]);
+    let (off, plain) = dump("off", &parts, false).unwrap();
+    let (mut on, asked) = dump("on", &parts, true).unwrap();
+    assert!(plain == asked);
+    assert_eq!(off.get("leading_channels"), None);
+    assert_eq!(off.get("frames_before_objects"), None);
+    let fields = on.as_object_mut().unwrap();
+    assert_eq!(fields.remove("leading_channels"), Some(true.into()));
+    assert_eq!(fields.remove("frames_before_objects"), Some(0.into()));
+    assert_eq!(on, off);
+    let (index, _) = dump("flat", &runs(&[(Flat, 3), (Whole, 2)]), true).unwrap();
+    assert_eq!(index["frames_before_objects"], 3);
+    assert_eq!(index["first_frame_read"], false);
+    let none = dump("none", &[Flat; 4], true).unwrap_err().to_string();
+    assert_eq!(none, "the first frame carries no JOC payload");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Payloads that begin no objects leave the channels ahead as they were: a tap
+/// takes them, and the first objects behind them, as one of channels alone up
+/// to there, and so does a render.
+#[test]
+fn r21_p10_a_tap_goes_on_with_channels_behind_payloads_that_begin_no_objects() {
+    let seven = carrier::groups(&carrier::fixture(TONES)).unwrap().len();
+    let seven = &carrier::fixture(TONES)[..3 * carrier::fixture(TONES).len() / seven];
+    let ahead =
+        |parts: &[(Part, usize)]| [&stream(&runs(parts))[..], seven, &stream(&[Back; 6])].concat();
+    // and one whose count goes on elsewhere: behind frames that are gone
+    let matrices = |gone| {
+        let parts = [
+            (Flat, 3),
+            (Placeless, 2),
+            (Flat, 3),
+            (Gone, gone),
+            (Back, 6),
+        ];
+        stream(&runs(&parts))
+    };
+    let clean = |gone| stream(&runs(&[(Flat, 8), (Gone, gone), (Back, 6)]));
+    for (what, bytes, clean, begin) in [
+        ("matrices", matrices(0), clean(0), 8),
+        ("count", matrices(6), clean(6), 8),
+        (
+            "seven",
+            ahead(&[(Flat, 3), (WrongSize, 1)]),
+            ahead(&[(Flat, 4)]),
+            7,
+        ),
+    ] {
+        for compat in [JocCompat::Standard, JocCompat::Dolby] {
+            let tap = |bytes: &[u8]| {
+                let source = Source::memory("tap-ends", bytes.to_vec());
+                tapped_as(&source, true, compat).unwrap()
+            };
+            let ((pcm, slots), (whole, own)) = (tap(&bytes), tap(&clean));
+            assert_eq!(
+                (whole.splices, whole.seq_gaps),
+                (0, 0),
+                "{what}, {compat:?}"
+            );
+            assert_eq!((pcm.splices, pcm.seq_gaps), (0, 0), "{what}, {compat:?}");
+            assert!(pcm.core == whole.core, "{what}, {compat:?}");
+            let at = begin * 24;
+            assert_eq!(slots.0.len(), own.0.len());
+            for (a, b) in slots.0[at..].iter().zip(&own.0[at..]).skip(8) {
+                assert!(a.4 == b.4, "{what}, {compat:?}, {}", a.0);
+            }
+            // past what the filter banks hold
+            let from = (begin + 1) * FRAME;
+            for (a, b) in pcm.objects.iter().zip(&whole.objects) {
+                let far = a[from..].iter().zip(&b[from..]).map(|(a, b)| (a - b).abs());
+                assert!(far.fold(0.0, f64::max) < 1e-9, "{what}, {compat:?}");
+            }
+        }
+        if what == "seven" {
+            // a render takes the metadata of that payload for the programme
+            // (docs/streaming.md), and a tap reads none
+            continue;
+        }
+        let tag = format!("tap-ends-{what}");
+        let (a, b) = (render(&tag, &bytes).rows, render(&tag, &clean).rows);
+        assert!(apart(&a, &b, (begin + 1) * FRAME..a.len()) < 1e-6, "{what}");
+    }
 }

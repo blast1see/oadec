@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "oadec compare --metadata --json",
+  "description": "Fields, differences and reasons can be added: a reader passes over those it does not know. A comparison that is not made has the document of a failed run instead, which exit-codes.md describes. Samples count on the clock of A.",
+  "type": "object",
+  "required": ["a", "b", "sample_rate", "offset", "map", "compared", "same_up_to", "differences", "time_share", "elements", "objects_only_in_a", "objects_only_in_b", "bed_only_in_a", "bed_only_in_b", "shift", "map_sought", "better_map", "verdict", "exit_code"],
+  "properties": {
+    "a": {"$ref": "#/$defs/side"},
+    "b": {"$ref": "#/$defs/side"},
+    "sample_rate": {"type": "integer", "minimum": 1},
+    "offset": {"description": "Sample T of A was held against sample T + offset of B", "type": "integer"},
+    "map": {
+      "description": "The object of B each object of A was held against, by their ids; null for none",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["a", "b"],
+        "properties": {
+          "a": {"type": "integer", "minimum": 0},
+          "b": {"type": ["integer", "null"], "minimum": 0}
+        },
+        "additionalProperties": false
+      }
+    },
+    "compared": {
+      "description": "The time both have",
+      "type": "object",
+      "required": ["first_sample", "samples"],
+      "properties": {
+        "first_sample": {"type": "integer", "minimum": 0},
+        "samples": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    },
+    "same_up_to": {
+      "description": "The largest differences that count as none",
+      "type": "object",
+      "required": ["position", "gain_db", "size"],
+      "properties": {
+        "position": {"type": "number"},
+        "gain_db": {"type": "number"},
+        "size": {"type": "number"}
+      },
+      "additionalProperties": false
+    },
+    "differences": {
+      "description": "What differs anywhere; empty for the verdict equal. length also where a side without its audio has events past the end of the other",
+      "type": "array",
+      "items": {"enum": ["position", "gain", "size", "activity", "metadata", "objects", "bed", "length"]}
+    },
+    "time_share": {"description": "The share of the time of all elements in which anything differs", "type": "number", "minimum": 0},
+    "elements": {
+      "description": "Every element of A with its partner in B: bed channels, then objects",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["a", "b", "bed", "time_share", "position", "gain_db", "size", "activity", "metadata"],
+        "properties": {
+          "a": {"description": "The id in A", "type": "integer", "minimum": 0},
+          "b": {"description": "The id in B", "type": "integer", "minimum": 0},
+          "bed": {"description": "The name of a bed channel; null for an object", "type": ["string", "null"]},
+          "time_share": {"type": "number", "minimum": 0},
+          "position": {"$ref": "#/$defs/field"},
+          "gain_db": {"$ref": "#/$defs/field"},
+          "size": {"$ref": "#/$defs/field"},
+          "activity": {"$ref": "#/$defs/time"},
+          "metadata": {"$ref": "#/$defs/time"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "objects_only_in_a": {"$ref": "#/$defs/names"},
+    "objects_only_in_b": {"$ref": "#/$defs/names"},
+    "bed_only_in_a": {"$ref": "#/$defs/names"},
+    "bed_only_in_b": {"$ref": "#/$defs/names"},
+    "shift": {
+      "description": "A constant shift of B, which is told and never applied",
+      "type": "object",
+      "required": ["found", "reason", "samples", "matched", "matched_share", "time_share_with_it"],
+      "properties": {
+        "found": {"type": "boolean"},
+        "reason": {"description": "Why none was found; none_fits also where the one that brings the arrivals together leaves more than half of the difference", "enum": [null, "few_changes", "repeats", "none_fits"]},
+        "samples": {"description": "The --offset it asks for; where none was found, a candidate: that of the most arrivals or the best share", "type": ["integer", "null"]},
+        "matched": {"description": "Arrivals it brings together", "type": ["integer", "null"], "minimum": 0},
+        "matched_share": {"description": "Their share of the arrivals of both", "type": ["number", "null"], "minimum": 0},
+        "time_share_with_it": {"description": "time_share under that --offset; null where it was not tried", "type": ["number", "null"], "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "map_sought": {"description": "Another mapping was looked for; false where the objects are too many", "type": "boolean"},
+    "better_map": {"description": "A --map that fits much better, which is not applied", "type": ["string", "null"]},
+    "verdict": {"enum": ["equal", "different"]},
+    "exit_code": {"description": "7 for equal sides too, where one has a fault", "enum": [0, 7]}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "side": {
+      "type": "object",
+      "required": ["file", "kind", "samples", "bed", "objects", "events", "faults"],
+      "properties": {
+        "file": {"type": "string"},
+        "kind": {"enum": ["stream", "damf"]},
+        "samples": {"description": "null for a DAMF set without its audio", "type": ["integer", "null"], "minimum": 0},
+        "bed": {"type": "array", "items": {"type": "string"}},
+        "objects": {"description": "The DAMF ids", "type": "array", "items": {"type": "integer", "minimum": 0}},
+        "events": {"type": "integer", "minimum": 0},
+        "faults": {"description": "What is wrong with the stream or its Matroska or MP4 file", "type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    },
+    "names": {"type": "array", "items": {"type": "string"}},
+    "field": {
+      "type": "object",
+      "required": ["largest", "sample", "a", "b", "mean", "time_share"],
+      "properties": {
+        "largest": {"description": "The largest difference: of a position that on any one axis", "type": "number", "minimum": 0},
+        "sample": {"description": "Where it is", "type": ["integer", "null"], "minimum": 0},
+        "a": {"description": "The value of A there: three coordinates of a position, a gain in dB (null for silence), a size", "type": ["array", "number", "null"], "items": {"type": "number"}},
+        "b": {"type": ["array", "number", "null"], "items": {"type": "number"}},
+        "mean": {"description": "The mean difference over the time compared", "type": "number", "minimum": 0},
+        "time_share": {"description": "The share of the time in which it counts", "type": "number", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "time": {
+      "description": "activity: one side alone is active; metadata: one side alone has any",
+      "type": "object",
+      "required": ["sample", "time_share"],
+      "properties": {
+        "sample": {"description": "The first of them", "type": ["integer", "null"], "minimum": 0},
+        "time_share": {"type": "number", "minimum": 0}
+      },
+      "additionalProperties": false
+    }
+  }
+}

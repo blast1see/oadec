@@ -830,6 +830,7 @@ fn a_dump_records_its_switches_and_the_first_frame_analysed() {
             clip_gain_start: ClipGainStart::OwnValue,
             splice: SpliceRule::MuteKeepOwn,
             gap: GapRule::ResetRamp,
+            leading_channels: false,
         },
     );
     assert_eq!(index["first_frame"], "own-matrix");
@@ -1654,6 +1655,7 @@ fn the_tap_example_reads_its_switches() {
             "--reset-banks",
             "--first-frame-own",
             "--clip-gain-own",
+            "--leading-channels",
             "--no-dither",
             "--joc-compat",
             "standard",
@@ -1666,6 +1668,7 @@ fn the_tap_example_reads_its_switches() {
                 clip_gain_start: ClipGainStart::OwnValue,
                 splice: SpliceRule::ResetRamp,
                 gap: GapRule::ResetRamp,
+                leading_channels: true,
             },
             false,
             left

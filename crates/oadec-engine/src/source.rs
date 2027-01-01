@@ -7,9 +7,13 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Context as _;
 
+mod container;
+mod stamps;
 mod track;
 
-pub use track::{MkvTrack, Tracks, arriving, is_matroska, is_matroska_file, opened};
+pub use container::{Container, is_matroska, is_matroska_file};
+pub use stamps::{Step, Timestamps, Unmeasured};
+pub use track::{ContainerTrack, MkvTrack, Tracks, arriving, opened};
 
 /// What a command line writes for standard input where it would name a file.
 pub const STDIN: &str = "-";
@@ -33,7 +37,7 @@ const HEAD: usize = crate::eac3::SNIFF_BYTES;
 /// something that opens again at its beginning as often as it is asked, and
 /// that a second thread can hold: a clone of one is the same stream.
 ///
-/// The stream can be a track of a Matroska file ([`Source::track`]). What is
+/// The stream can be a track of a Matroska or an MP4 file ([`Source::track`]). What is
 /// read is then the bytes of the track alone, and the offsets and sizes told
 /// of the stream are those of the track.
 #[derive(Debug, Clone)]
@@ -45,8 +49,8 @@ pub struct Source {
     watcher: Option<Arc<dyn Watcher>>,
     redirected_input: crate::output::OutputGuard,
     record: crate::integrity::Record,
-    /// The track of a Matroska file the stream is, where it is one.
-    track: Option<MkvTrack>,
+    /// The track of a file the stream is, where it is one.
+    track: Option<ContainerTrack>,
 }
 
 /// Who is told how far a walk over a source has got.
@@ -142,7 +146,7 @@ enum From {
     Pieces(Arc<[Box<[u8]>]>),
     /// A stream that can be read past its head once (see [`Source::once`]).
     Once(Arc<OnceStream>),
-    /// The track of the Matroska file at the path; which, [`Source::track`]
+    /// The track of the file at the path; which, [`Source::track`]
     /// has.
     Track(PathBuf),
 }
@@ -231,14 +235,14 @@ impl Source {
     }
 
     /// The stream a command line names: the file at `path`, or standard
-    /// input where the path is `-`. Of a Matroska file it is the track
-    /// numbered `track`, or the one that is chosen without a number
-    /// (docs/matroska.md). A named pipe can be read once, so it is taken into
+    /// input where the path is `-`. Of a Matroska or an MP4 file it is the
+    /// track numbered `track`, or the one that is chosen without a number
+    /// (docs/matroska.md, docs/mp4.md). A named pipe can be read once, so it is taken into
     /// memory as standard input is.
     ///
     /// # Errors
     /// What [`Source::stdin`] gives, what opening the file gives, and of a
-    /// Matroska file what stands in the way of reading a track of it. A file
+    /// file with tracks what stands in the way of reading a track of it. A file
     /// that is not one is not looked at past its first bytes, and one that is
     /// not there is the complaint of whoever reads it first.
     pub fn named(path: &Path, track: Option<u64>) -> anyhow::Result<Self> {
@@ -256,7 +260,7 @@ impl Source {
                 .map_err(|e| crate::pipeline::read_error(&source.name, e))?;
             return Ok(read.of_track(track));
         }
-        let track = MkvTrack::of_file(open, &source.name, track)?;
+        let track = ContainerTrack::of_file(open, &source.name, track)?;
         Ok(match &track {
             Some(_) => Self {
                 from: From::Track(path.to_path_buf()),
@@ -268,7 +272,7 @@ impl Source {
     }
 
     /// The source as what `track` gives, where there is one.
-    fn of_track(mut self, track: Option<MkvTrack>) -> Self {
+    fn of_track(mut self, track: Option<ContainerTrack>) -> Self {
         if let Some(track) = &track {
             self.name = track.of(&self.name);
         }
@@ -276,7 +280,7 @@ impl Source {
         self
     }
 
-    /// Standard input, read to its end; of a Matroska file, the track that
+    /// Standard input, read to its end; of a file with tracks, the one that
     /// [`Source::named`] would read, and nothing else of it.
     ///
     /// A command reads its stream more than once and a pipe can be read
@@ -285,7 +289,7 @@ impl Source {
     ///
     /// # Errors
     /// When standard input is a terminal, which has no stream to give, when
-    /// reading it fails, and when no track of a Matroska file can be read.
+    /// reading it fails, and when no track of a file that has them can be read.
     pub fn stdin(track: Option<u64>) -> anyhow::Result<Self> {
         let redirected_input = crate::output::OutputGuard::for_stdin()?;
         let (reader, track) = arriving(piped_stdin()?, STDIN_NAME, track)?;
@@ -300,7 +304,7 @@ impl Source {
     ///
     /// # Errors
     /// When standard input is a terminal, when reading its head fails, and
-    /// when no track of a Matroska file can be read.
+    /// when no track of a file that has them can be read.
     pub fn stdin_once(track: Option<u64>) -> anyhow::Result<Self> {
         let redirected_input = crate::output::OutputGuard::for_stdin()?;
         let (reader, track) = arriving(piped_stdin()?, STDIN_NAME, track)?;
@@ -309,10 +313,10 @@ impl Source {
         Ok(source.of_track(track))
     }
 
-    /// The track of a Matroska file the stream is; `None` where the source is
+    /// The track of a file the stream is; `None` where the source is
     /// the stream itself.
     #[must_use]
-    pub const fn track(&self) -> Option<&MkvTrack> {
+    pub const fn track(&self) -> Option<&ContainerTrack> {
         self.track.as_ref()
     }
 
@@ -397,7 +401,7 @@ impl Source {
 
     /// The same stream with someone to tell how far each walk over it has
     /// got. A clone of the source has the same watcher. Of a track it is told
-    /// how far the walk has got in the Matroska file.
+    /// how far the walk has got in the file.
     #[must_use]
     pub fn watched(mut self, watcher: Arc<dyn Watcher>) -> Self {
         self.watcher = Some(match (&self.track, &self.from) {
@@ -611,11 +615,11 @@ pub enum Reader {
     Pieces(Pieces),
     /// A stream read once, as it arrives.
     Once(OnceReader),
-    /// A track of a Matroska file.
+    /// A track of a file.
     Track(TrackReader),
 }
 
-/// A track of a Matroska file opened for reading: its bytes, and nothing else
+/// A track of a file opened for reading: its bytes, and nothing else
 /// of the file.
 pub struct TrackReader(Box<dyn Read + Send>);
 
@@ -864,7 +868,6 @@ mod tests {
     /// behind them says that they do.
     #[test]
     fn a_matroska_file_is_told_from_an_access_unit_that_begins_like_one() {
-        use track::is_matroska;
         let mkv = [0x1a, 0x45, 0xdf, 0xa3];
         for (after, told) in [
             (&[0x9f, 0x42, 0x86, 0x81][..], true),

@@ -6,6 +6,171 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+### Breaking
+
+- `oadec_spatial::ProgramError` has a variant more, `BrokenFirst`: a `match`
+  that names them all needs an arm for it.
+- `oadec_engine::spool::Spool::push` returns `io::Result<u64>`, the place of the
+  record, where it returned `io::Result<()>`.
+- `oadec_eac3::ProgramStats` has the new fields `silence_left_out` and
+  `first_error_beside_changes`, and `oadec_engine::eac3_objects::TapOptions` has
+  `leading_channels`: code that builds one by its fields, or takes it apart
+  without `..`, needs them.
+- `oadec_engine::oamd::OamdSummary` has a private field: it can no longer be
+  built by its fields, or taken apart without `..`, outside the crate.
+
+### Added
+
+- `object_stream` (experimental): `ObjectColumn::element_id`, the id the
+  metadata and the renderer know a column by, and `ObjectConfig::timeline`, a
+  `Timeline` set up for the clock and the columns of the programme. `Timeline`
+  is exported from the module.
+- `object_stream`: `ObjectStreamOptions::leading_channels` delivers the channels
+  an E-AC-3 stream has before its first JOC objects, each in an
+  `ObjectColumn::Channel` behind the columns of the programme. The finding
+  `ObjectsBegin` tells where the objects come in, and
+  `ObjectError::ObjectsTooFar` that none came in the first 64 MiB. Off by
+  default: such a stream is refused with `NoObjects` as before.
+- `object_stream`: `ObjectFinding::Gap` has `at_sample`, the place of the gap in
+  the stream. `first_sample` stays the number of samples delivered when it was
+  told.
+- `oadec_spatial`: `program::names_programme`, `Timeline::set_columns` and
+  `PayloadCheck::set_columns`.
+- **`oadec compare A --metadata B`** says where, and by how much, the object
+  metadata of two files differs: streams, Matroska or MP4 tracks, or DAMF sets.
+  It holds the position, gain, size and activity in force at every sample
+  against each other, ramps included, and gives each element's largest
+  difference, its place, the mean and the share of time. It names a constant
+  shift, where that at least halves the mean difference, or a better mapping of
+  the objects, and applies neither; `--offset` and `--map` do. `--json` has a
+  schema. A set with a number no programme has, or with two values of an
+  element at one sample, is refused; a set without audio that goes on past the
+  end of the other side differs in length. See `docs/compare-metadata.md`.
+- `oadec_spatial::inspect::read_updates` and `updates` read the events of a DAMF
+  set as typed updates (`Elements`, `Set`, `Update`, and the bounds `MAX_RATE`,
+  `MAX_SAMPLE`, `MAX_GAIN_DB` and `MAX_PLACE`).
+- `oadec_render::Renderer::use_player_steps` and `set_player_warp`: the steps of
+  the `player` render below, for a program that renders by itself.
+- **An MP4 file as input.** `decode`, `info`, `verify`, `emdf`, `oamd`,
+  `compare` and the other commands that take a TrueHD, AC-3 or E-AC-3 track of a
+  Matroska file take one of an MP4 file too, plain or fragmented, from a file or
+  a pipe; `--track N` is its `track_ID`. What the file is, is told by its
+  content. The edit list is reported and not applied to the sound, an encrypted
+  track is refused, and what is wrong with the file is in every report once.
+  `docs/mp4.md` says what is read and what is not. The reader is a crate of its
+  own, `oadec-mp4`. In a JSON report the `default` and `uid` of such a track are
+  null, and its `container` has the `format` `MP4` and fields of its own.
+- The adaptive hybrid transform of E-AC-3 is held to a second reading of the
+  standard, written without sight of the decoder: the pointers, gains, codes and
+  coefficients of 25 305 real frames agree, but for the choices `docs/eac3.md`
+  lists. The decoder is unchanged.
+- A decode of a Matroska or MP4 file says where its sound lies: when it begins, and
+  where the timestamps of the file leave a gap or an overlap or drift away from
+  it. It is `timestamps` in the `container` of a report, and a line on standard
+  error where there is something to say. Where the timestamps cannot be held
+  against the sound, the report says why and gives no measurement. Neither the
+  output nor the exit code changes. `oadec_mkv::TrackReader::read_stamped` tells
+  of each block as it begins, and `ContainerTrack::timestamps` gives what was
+  found.
+- `TapOptions::leading_channels` (the hidden `--joc-tap-leading-channels`, and
+  `--leading-channels` of `examples/joc_tap.rs`): the tap of the JOC objects
+  takes a stream that begins with channels alone from its first frame, where it
+  refuses one otherwise. `oadec_eac3::program::layout_change_message` is the
+  text of a change of channels.
+- `oadec_truehd::extract::Framer` finds the access units of a stream in bytes
+  that are somebody else's, as an `Extractor` does in its own.
+- `oadec_engine::output::OutputGuard::and` puts two guards together: an output is
+  written over the file of neither.
+- `AdmWriter::events_error` gives the first error of the event store before
+  `finish` does, and `Spool::record` reads a record back from the place
+  `Spool::push` gave.
+- `oadec_eac3::SilenceAllowance` and `ProgramDecoder::with_silence_allowance`: a
+  limit on the silence for damaged frames. A `ProgramDecoder` has none unless it
+  is given one. What was left out before a group is in `silence_left_out`,
+  `groups_left_out` and `departed_left_out` of its `ProgramFrame`, and
+  `oadec_engine` has `StreamEnd::silence_left_out_samples`.
+- `departure` and `departure_left_out` of `oadec_eac3::ProgramFrame` say of the
+  first substream that ended with a group, or with the last one left out before
+  it, what `ProgramStats::first_error` would.
+
+### Changed
+
+- **A decode of a damaged E-AC-3 stream writes no more silence than the stream
+  has room for.** Frame groups with nothing but silence in the place of damaged
+  frames have 4.002 seconds, once in a stream, and 16 samples for each byte of
+  the damaged independent syncframes. A group past that is left out, but never
+  the first. The end of a sound right before the damage is kept as long as the
+  sound frames before it had bytes enough; behind silence such an end is left
+  out with its group, 5.3 ms as a rule and never more than 32 ms. A file of 15
+  KB with 1 000 damaged frames of eight bytes decodes to 6.8 seconds where it
+  gave 32. Only streams with many damaged and very short frames are affected,
+  and what follows such a stretch comes earlier in the output. What is left out
+  is said (`program.silence_left_out`, and `silence_left_out_samples` in the
+  JSON report), and the exit code is 7 as before. `info`, `verify` and
+  a `compare` of the audio count every frame. See `docs/eac3.md`.
+- `--metadata-only` leaves out the same groups. On a damaged file that uses up
+  the limit it takes several times the processor time it took.
+- **The `player` render of TrueHD at 48 kHz to 7.1.2, 5.1.4 and 5.1.2** pans and
+  trims objects on steps of 1/32768 of the room, with a trim factor read from
+  the reference renderer's output. This holds for objects with nothing but a
+  position, automatic trims, and a stream whose warp mode is `warping` or not
+  named; everything else is rendered as before. Over 308 positions of an object
+  at rest the largest error falls from about -87 dBFS to -160 dBFS. A first
+  sealed exam did not pass; a second, with one change and new positions, did. No
+  exam was sealed for moving objects, and film content was not compared in these
+  layouts. Samples change by at most -67 dBFS in the streams compared.
+- `--format adm` keeps 4 MiB of object events in memory and the rest in a
+  temporary file beside the output, which is gone however the run ends. A stream
+  of 1.9 million events took 40 MiB where it took 136. The files written are the
+  same. A temporary file that cannot be made, written or read ends the run with
+  exit code 2 and leaves no output.
+- `oadec_engine::api::Pcm::findings` and `Objects::findings` have what is wrong
+  with the Matroska or MP4 file the stream was read from, as the exit code of
+  `decode` has. A program that adds it by itself with `ContainerTrack::note`
+  counts it twice: leave that call out for these two.
+- `oadec_engine::source::MkvTrack` is another name of `ContainerTrack`.
+
+### Fixed
+
+- The first problem an object decode or a render names is one its verdict rests
+  on. A change of channels that was heard whole, and a dependent substream that
+  ended where its part did, are not counted, and were named all the same in
+  place of what was wrong.
+- The help of a command that reads no track of a file (`rules`, `master-check`,
+  `thd-demux` and the like) no longer lists `--track`, which it refuses as
+  before. That of `--no-bed-conform` and `--all-events` says that they are of
+  ADM too, and that of `--render` how bed channels are trimmed on 9.1.6.
+- A decode of JOC objects to files names the source when it cannot open it to
+  guard it against being written over.
+- A TrueHD Atmos stream whose first Object Audio Metadata payload is broken (it
+  has no object element, or it does not fit its declared size and describes
+  another number of elements than the major sync) was held to that payload:
+  every sound payload after it was refused, so a render, a DAMF and an ADM left
+  the objects where the broken one had put them, or silent, and one that moved a
+  column had the stream refused. The broken payload is now one error, nothing of
+  it is used, and the metadata begins with the next.
+- `verify`, `oamd`, `emdf`, `compare` and every decode count the same payloads
+  of such a stream and come to the same exit code. A stream whose payloads all
+  describe another number of elements than the major sync, the first of them
+  broken, was clean and is not (exit 7).
+- `object_stream` counts every payload an object decode counts as an error as
+  damage, and refuses a first payload that moves a column as the decode does
+  (`ColumnMismatch`).
+- The warning that a Matroska file goes on after its end is not lost where the
+  track is read again and that reader stops at its last byte.
+- `decode --format damf`, `--format adm` and `--render` with `--report FILE`
+  write the report where the input was renamed or deleted after it was read. The
+  run ended with exit 2, no report and an error that named no file, although the
+  output was whole; it now ends with the exit code of its verdict. The report is
+  still never written over the input, over a file that has taken its name since,
+  or over the output. An input whose name is there and cannot be opened still
+  fails the report, and the error names both files and says so where the output
+  is complete.
+- An object output with `--report FILE` names an input that is not there.
+- The report of an object output is no longer written over the loss report of a
+  later set (`--on-layout-change split --loss-report`) that its name has come to
+  lead to.
+
 ## [0.23.0] - 2026-12-30
 
 ### Breaking

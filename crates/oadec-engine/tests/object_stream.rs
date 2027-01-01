@@ -17,9 +17,9 @@ use oadec_engine::{
     api::{ObjectOptions, OnBurst, Source, VerifyOptions, decode_objects, verify},
     integrity::DeliveryStatus,
     object_stream::{
-        CarrierCrc, ObjectCodec, ObjectColumn, ObjectConfig, ObjectEnd, ObjectError, ObjectEvent,
-        ObjectFinding, ObjectSink, ObjectStop, ObjectStopReason, ObjectStreamOptions, OnCrcError,
-        SinkResult, decode_object_reader,
+        BedChannel, CarrierCrc, ObjectCodec, ObjectColumn, ObjectConfig, ObjectEnd, ObjectError,
+        ObjectEvent, ObjectFinding, ObjectSink, ObjectStop, ObjectStopReason, ObjectStreamOptions,
+        OnCrcError, SinkResult, decode_object_reader,
     },
     output::not_taken_back,
     stream::{
@@ -54,8 +54,8 @@ struct Capture {
     /// The unit told of last, and what of it: 0 a finding, 1 metadata, 2 PCM.
     place: (u64, u8),
     change: Option<ObjectStop>,
-    /// The unit and the first sample of each gap.
-    gaps: Vec<(u64, u64)>,
+    /// The unit of each gap, the samples delivered before it and its place.
+    gaps: Vec<(u64, u64, u64)>,
     /// What the findings come to in `ObjectStats::errors`.
     errors: u64,
 }
@@ -101,10 +101,13 @@ impl Capture {
         let delivered = (self.pcm.len() / columns) as u64;
         match *finding {
             ObjectFinding::Gap {
-                unit, first_sample, ..
+                unit,
+                first_sample,
+                at_sample,
+                ..
             } => {
                 assert_eq!(first_sample, delivered, "{finding:?}");
-                self.gaps.push((unit, first_sample));
+                self.gaps.push((unit, first_sample, at_sample));
                 self.errors += 1;
             }
             ObjectFinding::Branch { first_sample, .. }
@@ -144,12 +147,13 @@ impl Capture {
         assert_eq!(stats.payloads as usize, self.payloads.len());
         assert_eq!(stats.errors, self.errors);
         // the place of a gap, where the unit after it brings metadata
-        for &(unit, first_sample) in &self.gaps {
+        for &(unit, first_sample, at_sample) in &self.gaps {
+            match config.codec {
+                ObjectCodec::TrueHd => assert_eq!(at_sample, first_sample),
+                _ => assert!(at_sample >= first_sample),
+            }
             for payload in self.payloads.iter().filter(|p| p.0 == unit) {
-                match config.codec {
-                    ObjectCodec::TrueHd => assert_eq!(payload.2, first_sample),
-                    _ => assert!(payload.2 >= first_sample),
-                }
+                assert_eq!(payload.2, at_sample);
             }
         }
     }
@@ -602,8 +606,8 @@ fn joc_bytes_behind_a_group_are_told_apart_from_its_lost_core() {
     let gaps = out.events.iter().filter(|e| e.starts_with("Finding(Gap"));
     let gaps: Vec<_> = gaps.collect();
     let ends = [
-        format!("bytes: {}, samples: None }})", cores[10].len()),
-        "bytes: 0, samples: Some(1536) })".to_string(),
+        format!("bytes: {}, samples: None,", cores[10].len()),
+        "bytes: 0, samples: Some(1536),".to_string(),
     ];
     assert_eq!(gaps.len(), 2, "{gaps:?}");
     for (gap, end) in gaps.iter().zip(ends) {
@@ -873,6 +877,58 @@ fn joc_flushes_the_old_configuration_before_stopping() {
     assert!(out.payloads.iter().all(|p| p.0 < 3));
 }
 
+/// The silence left out before a group is told behind the samples of the group
+/// before it, also where the group ends the objects.
+#[test]
+fn r21_p1_silence_left_out_is_told_in_its_place() {
+    let scene = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let sound = |n: usize| &scene[n * 1792..][..1792];
+    let short = [&scene[..2], &[scene[2] & !7, 3], &scene[4..6], &[0, 0]].concat();
+    let channels = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-51-hybrid-coupled.ec3");
+    let header = oadec_eac3::FrameHeader::parse(&channels).unwrap();
+    let start = [sound(0), sound(1), &short.repeat(306)].concat();
+    // 4.002 seconds and 128 samples for each of the frames; the last is left out
+    let kept = (192_096 + 306 * 128) / 1536;
+    for (next, ends) in [(sound(2), false), (&channels[..header.frame_bytes], true)] {
+        let bytes = [&start[..], next].concat();
+        let (end, out) = read(&bytes, &[4096]);
+        let (stats, unit) = match &end {
+            ObjectEnd::Complete(stats) => (stats, None),
+            ObjectEnd::Stopped { stats, change, .. } => (stats, Some(change.unit)),
+            _ => panic!("{end:?}"),
+        };
+        assert_eq!(unit, ends.then_some(2 + kept), "{end:?}");
+        let groups = 2 + kept + u64::from(!ends);
+        assert_eq!(stats.samples, groups * 1536 - 256);
+        // of each frame that it is damaged, and the samples left out
+        assert_eq!(out.errors, stats.errors);
+        assert!(out.errors > (306 - kept) * 1536, "{}", out.errors);
+    }
+    // the last one is left out where another sampling frequency begins
+    let other = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-20-32000.ec3");
+    let (end, out) = read(&[&start[..], &other].concat(), &[4096]);
+    let ObjectEnd::Stopped { stats, change, .. } = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(change.reason, ObjectStopReason::SampleRate);
+    assert_eq!(stats.samples, (2 + kept) * 1536 - 256);
+    assert!(out.errors > (306 - kept) * 1536, "{}", out.errors);
+
+    // before the first object the reader goes on at the other frequency: what
+    // was left out before it is told once, and not of the decoder behind it
+    let first = carrier::fixture("../oadec-eac3/tests/fixtures/eac3-20-48000.ec3");
+    let header = oadec_eac3::FrameHeader::parse(&first).unwrap();
+    let first = &first[..header.frame_bytes];
+    let short = [&first[..2], &[first[2] & !7, 3], &first[4..6], &[0, 0]].concat();
+    // behind silence the reader waits for the first object
+    let bytes = [&short[..], first, &short.repeat(306), first, &other].concat();
+    let options = ObjectStreamOptions::default();
+    let mut out = Capture::default();
+    let end = decode_object_reader(&bytes[..], &options, &mut out);
+    assert!(matches!(end, Err(ObjectError::NoObjects)), "{end:?}");
+    assert!(out.errors > (306 - kept) * 1536, "{}", out.errors);
+}
+
 /// A frame carries one JOC payload (TS 103 420, table 55). Where it carries
 /// two, the objects are those of the first, as `emdf.payload_frequency` says.
 #[test]
@@ -1123,36 +1179,39 @@ fn pushed_in_pieces_a_stream_ends_where_the_sampling_frequency_changes() {
 #[test]
 fn incorrectly_sized_oamd_is_delivered_with_its_validity_flag() {
     let bytes = carrier::fixture(FIXTURE_512);
-    let (ObjectEnd::Complete(clean), _) = read(&bytes, &[873]) else {
-        panic!("fixture did not complete");
-    };
     let joc = carrier::joc_payloads(&bytes);
-    let mut spec = payload_spec(1);
-    let actual_size = spec.write().unwrap().len();
-    spec.elements[0].size = ElementSize::Bytes(16);
-    let mut partial = spec.write().unwrap();
-    partial.truncate(actual_size);
-    let bytes = carrier::with_containers(&bytes, |group| {
-        (group == 2).then(|| {
-            carrier::emdf_container(&[
-                (PAYLOAD_ID_OAMD, &partial),
+    let header = oadec_emdf::joc::JocHeader::parse(joc[0].as_ref().unwrap()).unwrap();
+    let whole = payload(header.num_objects);
+    // the size is no error; another programme is one, whatever the size, as in
+    // an object decode
+    for (objects, errors) in [(header.num_objects, 0), (1, 1)] {
+        let mut spec = payload_spec(objects);
+        let actual_size = spec.write().unwrap().len();
+        spec.elements[0].size = ElementSize::Bytes(16);
+        let mut partial = spec.write().unwrap();
+        partial.truncate(actual_size);
+        let bytes = carrier::with_containers(&bytes, |group| {
+            Some(carrier::emdf_container(&[
+                (PAYLOAD_ID_OAMD, if group == 2 { &partial } else { &whole }),
                 (PAYLOAD_ID_JOC, joc[group].as_ref().unwrap()),
-            ])
+            ]))
         })
-    })
-    .unwrap();
-    let (end, out) = read(&bytes, &[873]);
-    let ObjectEnd::Complete(stats) = end else {
-        panic!("{end:?}")
-    };
-    assert_eq!(stats.errors, clean.errors);
-    assert!(
-        !out.events
-            .iter()
-            .any(|e| e.contains("incomplete OAMD payload"))
-    );
-    assert!(out.events.iter().any(|e| e.contains("size_ok: false")));
-    assert!(out.payloads.iter().any(|p| p.0 > 2));
+        .unwrap();
+        let (end, out) = read(&bytes, &[873]);
+        let ObjectEnd::Complete(stats) = end else {
+            panic!("{end:?}")
+        };
+        assert_eq!(stats.errors, errors);
+        let decoded = render::written(&format!("size-{objects}"), &bytes, &Default::default());
+        assert_eq!(decoded.1, errors);
+        assert!(
+            !out.events
+                .iter()
+                .any(|e| e.contains("incomplete OAMD payload"))
+        );
+        assert!(out.events.iter().any(|e| e.contains("size_ok: false")));
+        assert!(out.payloads.iter().any(|p| p.0 > 2));
+    }
 }
 
 #[test]
@@ -1810,6 +1869,76 @@ fn the_fields_of_a_payload_place_its_blocks_and_ramps() {
     }
 }
 
+/// The id of a column leads to its events and not back, and there is none
+/// for ISF and for an index past the last id.
+#[test]
+fn a_column_has_an_id_that_is_no_key() {
+    let bed = |instance, channel| ObjectColumn::Bed { instance, channel }.element_id();
+    let object = |index| ObjectColumn::Dynamic { index }.element_id();
+    let (format, index) = (Some(0), 0);
+    assert_eq!(ObjectColumn::Isf { format, index }.element_id(), None);
+    assert_eq!(bed(0, BedChannel::LFE), Some(3));
+    assert_eq!(bed(1, BedChannel::LFE), Some(3));
+    assert_eq!((object(0), object(119)), (Some(10), Some(129)));
+    assert_eq!(object(120), bed(0, BedChannel::Tfl));
+    let last = u32::MAX as usize - 10;
+    assert_eq!((object(last), object(last + 1)), (Some(u32::MAX), None));
+    assert_eq!(object(usize::MAX), None);
+}
+
+/// Each timeline of the configuration is a new one, which has the payloads on
+/// the clock of the PCM and gives their events the ids of the columns.
+#[test]
+fn the_timeline_of_a_configuration_places_the_events_of_its_columns() {
+    #[derive(Default)]
+    struct Places(Option<ObjectConfig>, usize);
+    impl ObjectSink for Places {
+        fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+            if let ObjectEvent::Opened(config) = event {
+                self.0 = Some(config.clone());
+            }
+            let (ObjectEvent::Metadata(m), Some(config)) = (event, &self.0) else {
+                return Ok(());
+            };
+            let mut timeline = config.timeline();
+            let begins = |block: usize| {
+                let timing = &m.payload.object_element().unwrap().timing;
+                let steps = 32 * u64::from(timing.blocks[block].block_offset_factor);
+                m.first_sample + steps * u64::from(config.block_offset_factor)
+            };
+            let mut ids = Vec::new();
+            let offset = u64::from(m.container_offset);
+            timeline.push_with_block(
+                m.payload,
+                m.base_sample,
+                offset,
+                false,
+                |event, block, _| {
+                    assert_eq!(event.sample_pos, begins(block));
+                    if block == 0 {
+                        ids.push(Some(event.id));
+                    }
+                },
+            )?;
+            let columns = config.columns.iter().map(ObjectColumn::element_id);
+            assert!(columns.eq(ids));
+            self.1 += 1;
+            Ok(())
+        }
+    }
+    let scene = |name: &str| carrier::fixture(&format!("../oadec-cli/tests/fixtures/{name}"));
+    for bytes in [
+        truehd(48_000, 21),
+        truehd(96_000, 21),
+        scene("authored-scene.mlp"),
+        scene("authored-scene.ec3"),
+    ] {
+        let mut places = Places::default();
+        decode_object_reader(&bytes[..], &ObjectStreamOptions::default(), &mut places).unwrap();
+        assert!(places.1 > 10);
+    }
+}
+
 /// A gap of a JOC stream is told with what was delivered until then, which is
 /// behind its place: the synthesis holds samples back, and before the
 /// programme opens the silence it begins with is not delivered yet. The place
@@ -1828,7 +1957,7 @@ fn a_joc_gap_is_told_behind_its_place() {
     for bytes in [junk, cut] {
         let (_, out) = read(&bytes, &[4096]);
         // the number is that of this decoder and no promise
-        assert_eq!(out.gaps, [(9, 12_351)]);
+        assert_eq!(out.gaps, [(9, 12_351, 9 * 1536)]);
         assert_eq!(base_of(&out, 9), 9 * 1536);
     }
 
@@ -1839,7 +1968,7 @@ fn a_joc_gap_is_told_behind_its_place() {
     *core.last_mut().unwrap() ^= 1;
     let bytes = [&core.repeat(5)[..], &[0x55; 123], &scene].concat();
     let (_, out) = read(&bytes, &[4096]);
-    let [(unit, 0)] = out.gaps[..] else {
+    let [(unit, 0, _)] = out.gaps[..] else {
         panic!("{:?}", out.gaps)
     };
     let told = |start: &str| out.events.iter().position(|e| e.starts_with(start));
@@ -1848,6 +1977,81 @@ fn a_joc_gap_is_told_behind_its_place() {
         out.events[told("Finding(Gap").unwrap()].contains(&format!("bytes: {},", core.len() + 123))
     );
     assert_eq!((unit, base_of(&out, unit)), (4, 4 * 1536));
+}
+
+/// The place of a JOC gap is told where nothing else says it: before a group
+/// without metadata, before the programme opens, before the group the delivery
+/// stops at and behind silence that was left out. Behind the last group it is
+/// the end of the delivery.
+#[test]
+fn r21_p8b_a_joc_gap_has_its_place() {
+    const JUNK: [u8; 333] = [0x55; 333];
+    let clean = carrier::fixture(FIXTURE_512);
+    let at: Vec<usize> = (carrier::groups(&clean).unwrap().iter())
+        .map(|group| group[0].0)
+        .collect();
+    let junk_at = |bytes: &[u8], at: usize| [&bytes[..at], &JUNK, &bytes[at..]].concat();
+
+    // a group whose container says nothing of the objects
+    let bare = carrier::with_containers(&clean, |group| {
+        (group == 9).then(|| carrier::emdf_container(&[(2, &[0; 4])]))
+    })
+    .unwrap();
+    let (_, out) = read(&junk_at(&bare, at[9]), &[4096]);
+    assert!(out.payloads.iter().all(|p| p.0 != 9));
+    assert_eq!(out.gaps, [(9, 12_351, 9 * 1536)]);
+
+    // the group of another programme, which is not delivered
+    let joc = carrier::joc_payloads(&clean);
+    let changed = payload(1);
+    let other = carrier::with_containers(&clean, |group| {
+        (group == 3).then(|| {
+            carrier::emdf_container(&[
+                (PAYLOAD_ID_OAMD, &changed),
+                (PAYLOAD_ID_JOC, joc[group].as_ref().unwrap()),
+            ])
+        })
+    })
+    .unwrap();
+    let (end, out) = read(&junk_at(&other, at[3]), &[4096]);
+    assert!(matches!(end, ObjectEnd::Stopped { .. }), "{end:?}");
+    assert_eq!(out.gaps, [(3, 3 * 1536 - 256, 3 * 1536)]);
+
+    // behind the last group
+    let (_, out) = read(&junk_at(&clean, clean.len()), &[4096]);
+    let (groups, all) = (at.len() as u64, at.len() as u64 * 1536 - 256);
+    assert_eq!(out.gaps, [(groups, all, all)]);
+
+    // damaged groups before the first of the programme, and more of them than
+    // are held until it comes, which are silence ahead of a group; the last of
+    // them is among the bytes left out
+    let scene = fixture_of_other_objects();
+    let groups = carrier::groups(&scene).unwrap();
+    let mut core = scene[..groups[0][0].1.frame_bytes].to_vec();
+    *core.last_mut().unwrap() ^= 1;
+    let (_, out) = read(&[&core.repeat(5)[..], &JUNK, &scene].concat(), &[4096]);
+    assert_eq!(out.gaps, [(4, 0, 4 * 1536)]);
+    let (_, out) = read(&[&core.repeat(70)[..], &JUNK, &scene].concat(), &[4096]);
+    assert_eq!(out.gaps, [(0, 0, 69 * 1536)]);
+    assert_eq!(out.payloads[0].2, 69 * 1536);
+
+    // silence without end, of which the most is left out
+    let mut short = scene[..8].to_vec();
+    short[2] &= !7;
+    short[3] = 3;
+    short[6..].fill(0);
+    let kept = (192_096 + 1023 * 128) / 1536;
+    let second = groups[2][0].0;
+    let bytes = [&scene[..second], &short.repeat(1023)].concat();
+    let third = bytes.len();
+    let bytes = junk_at(&[&bytes, &scene[second..]].concat(), third);
+    let (_, out) = read(&bytes, &[4096]);
+    let [(unit, told, place)] = out.gaps[..] else {
+        panic!("{:?}", out.gaps)
+    };
+    // no number is given to a group that is left out
+    assert_eq!((unit, place), (2 + kept, (2 + kept) * 1536));
+    assert!(told < place, "{told}");
 }
 
 /// Behind missing access units the samples are what was decoded, a burst with
@@ -1875,7 +2079,7 @@ fn a_burst_after_a_loss_is_delivered_as_decoded() {
     assert!(
         out.events
             .iter()
-            .any(|e| e.starts_with("Finding(Gap") && e.ends_with("bytes: 0, samples: Some(40) })"))
+            .any(|e| e.starts_with("Finding(Gap") && e.contains("bytes: 0, samples: Some(40),"))
     );
     // to the next restart header, that of unit 125, which is 124 now; from
     // there the decode to files lies later by what it fills the gap with
@@ -2066,5 +2270,62 @@ fn an_output_whose_last_remark_cannot_be_said_is_partial() {
         let units = if cut == 0 { UNITS } else { UNITS - 1 };
         assert_eq!(lengths[0], 40 * units as u64, "cut {cut}");
         assert_eq!(lengths[0], lengths[1], "cut {cut}");
+    }
+}
+
+/// Silence the limit leaves out is told where it is missing, also behind the
+/// last group, and is no gap: the sequence counter follows on over 1023
+/// frames, one turn of it. The objects are those of the files.
+#[test]
+fn r21_p1_silence_left_out_is_told_and_is_no_gap() {
+    let clean = carrier::fixture("../oadec-cli/tests/fixtures/authored-scene.ec3");
+    let groups = carrier::groups(&clean).unwrap();
+    let at = |n: usize| groups[n][0].0;
+    let mut short = clean[..8].to_vec();
+    short[2] &= !7;
+    short[3] = 3;
+    short[6..].fill(0);
+    let damaged = short.repeat(1023);
+    // 4.002 seconds and 128 samples for each of the frames of 1536
+    let kept = |frames: u64| (192_096 + frames * 128) / 1536;
+    for (name, bytes, sound, unit) in [
+        (
+            "middle",
+            [&clean[..at(2)], &damaged, &clean[at(2)..at(8)]],
+            8,
+            2,
+        ),
+        ("end", [&clean[..at(2)], &damaged, &[]], 2, 2 + kept(1023)),
+    ] {
+        let bytes = bytes.concat();
+        let (ObjectEnd::Complete(stats), out) = read(&bytes, &[343, 8192, 7]) else {
+            panic!("{name}: the damage stopped the reader");
+        };
+        assert_eq!(stats.samples, (sound + kept(1023)) * 1536 - 256, "{name}");
+        assert!(out.gaps.is_empty(), "{name}: {:?}", out.gaps);
+        let of_event = |e: &String| -> u64 {
+            let count = e.split("count: ").nth(1).unwrap();
+            count.split(',').next().unwrap().parse().unwrap()
+        };
+        let told: Vec<_> = (out.events.iter())
+            .filter(|e| e.contains("samples of silence left out"))
+            .collect();
+        let samples: u64 = told.iter().map(|e| of_event(e)).sum();
+        assert_eq!(samples, (1023 - kept(1023)) * 1536, "{name}");
+        let last = told.last().unwrap();
+        assert!(
+            last.contains(&format!("unit: {}", unit.max(2 + kept(1023)))),
+            "{name}: {last}"
+        );
+
+        if name == "end" {
+            continue; // the files are made alike
+        }
+        assert!(out.pcm == damf_pcm(&bytes, "silence"));
+        let opts = oadec_engine::damf::Options::default();
+        let source = Source::memory(name, bytes);
+        let pcm = oadec_engine::eac3_objects::joc_pcm(&source, &opts).unwrap();
+        assert_eq!(pcm.seq_gaps, 0, "{name}");
+        assert_eq!(pcm.objects[0].len() as u64, stats.samples, "{name}");
     }
 }

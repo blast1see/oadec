@@ -3,7 +3,8 @@
 Facts about AC-3 / Enhanced AC-3 (ETSI TS 102 366 V1.4.1) that the decoder
 relies on and that took a measurement or a second reading to pin down.
 Clause numbers refer to that document unless another is named; "measured"
-means checked on the streams listed under `docs/evidence/`.
+means checked on the streams recorded under `docs/audit/evidence/` and, for
+September 2026, `docs/evidence/`.
 
 Two coding tools are not described the same way in every edition of the
 standard, so this file names the document each time: **ETSI TS 102 366**
@@ -131,9 +132,9 @@ four are the same specification, and for enhanced coupling they disagree.
     transform across the blocks has nothing to give them. What Dolby's
     decoder gives them has since been read, and a decode draws it unless it
     is told not to (below).
-  - **Frames of fewer than six blocks** and **a substream converted from
-    AC-3** are in no stream at hand. The first take the states of the blocks
-    they have; the second is taken as the independent substream it is.
+  - **Frames of fewer than six blocks** and **a substream converted from AC-3**
+    were in no stream of this measurement. The first take the states of the
+    blocks they have; the second is taken as the independent substream it is.
 
   **The fill of a hybrid-transform coupling channel.** Dolby's Reference
   Player 4.3 gives a coefficient without bits of a coupling channel coded
@@ -361,7 +362,7 @@ four are the same specification, and for enhanced coupling they disagree.
   | 7.1 library stream, core | -1,0 -0,3 | 40,2 42,4 |
   | the same, side and rear | 1,8 2,1 2,0 2,2 | 50,2 49,4 47,3 49,3 |
   | DEE 7.1 384 noise, core | -1,2 -0,5 | 89,4 83,2 |
-  | the same, side and rear | 1,7 1,6 1,2 1,5 | 50,2 48,8 46,0 44,8 |
+  | the same, side and rear | 1,7 1,6 1,2 1,5 | 52,3 51,8 50,8 49,5 |
   | DEE 7.1 448 noise, core | -0,1 0,6 | 91,6 90,8 |
   | the same, side and rear | 1,8 1,7 1,4 1,7 | 50,6 50,2 50,2 49,9 |
 
@@ -377,8 +378,8 @@ four are the same specification, and for enhanced coupling they disagree.
   share part of their signal, encoded by the Dolby Encoding Engine 5.2.1
   (`pcm_to_ddp`, `encoder_mode` `ddp71`), the core coupled from bin 61 and the dependent
   substream from bin 37 in every block, 75 frame groups measured. With
-  `--aht-coupling-fill dolby` the side and rear pairs of the 384 kbit/s
-  stream stand at 52,3 51,8 50,8 49,5; the rest is unchanged. Forty groups
+  `--aht-coupling-fill none` the side and rear pairs of the 384 kbit/s
+  stream stand at 50,2 48,8 46,0 44,8; the rest is unchanged. Forty groups
   of that stream are the coupled 7.1 fixture of the tests; the fill changes
   nothing in those forty. The command-line encoder of Dolby Media Encoder
   4.0.1 writes no 7.1 with an E-AC-3 core. In its Blu-ray mode it writes one
@@ -1085,32 +1086,82 @@ block at each end. A syncframe whose own header does not read is concealed the
 same way where it can be told
 ([below](#a-syncframe-whose-header-does-not-read)).
 
-At the start of a stream the decoder awaits a trustworthy access unit for
-at least two seconds of coded duration, within a 16 MiB input limit. A unit
-that arrives in time establishes the prefix's channel layout. If the bound
-or end of stream arrives first without a usable layout, the decoder keeps
-the healthy frames and releases the unresolved syncframes. Their CRC failures
-are counted in the default decode. The decoder then counts the samples of
-unresolved starting cores without keeping their bytes. It writes that duration
-as silence when a trustworthy layout becomes available. A later unit can
-establish the layout if delivery has yet to open, or update it for outputs
-that follow layout changes. An entirely damaged stream can produce no audio.
-If a 7.1 stream starts with healthy cores and more than two seconds of
+At the start of a stream the decoder awaits a trustworthy access unit for at
+least two seconds of coded duration, within a 16 MiB input limit. A unit that
+arrives in time establishes the prefix's channel layout. If the bound or end of
+stream arrives first without a usable layout, the decoder keeps the healthy
+frames and releases the unresolved syncframes. Their CRC failures are counted
+in the default decode. The decoder then counts the samples of unresolved
+starting cores without keeping their bytes. It writes that duration as silence,
+up to the limit below, when a trustworthy layout becomes available. A later
+unit can establish the layout if delivery has yet to open, or update it for
+outputs that follow layout changes. An entirely damaged stream can produce no
+audio. If a 7.1 stream starts with healthy cores and more than two seconds of
 damaged dependents, a fixed-layout WAVE delivery stays at 5.1, while split
-delivery writes a second file when the 7.1 layout returns.
-When a particular programme or every programme is requested, a stream whose CRC
-failures leave none to identify is reported with the CRC count and exits 2.
-An all-programmes report includes the input's unresolved CRC failures
-separately from the verdicts of the programmes it could identify.
-In a two-programme stream, frequent damage after a missing second-programme
-core can still shorten that programme if its slot can no longer be identified.
+delivery writes a second file when the 7.1 layout returns. When a particular
+programme or every programme is requested, a stream whose CRC failures leave
+none to identify is reported with the CRC count and exits 2. An all-programmes
+report includes the input's unresolved CRC failures separately from the
+verdicts of the programmes it could identify. In a two-programme stream,
+frequent damage after a missing second-programme core can still shorten that
+programme if its slot can no longer be identified.
 
-JOC matrices, clip gain and object metadata already read from valid frames
-hold through a concealed carrier. It supplies no metadata events. An initial
-run of concealed carriers takes its full place on the object timeline. Once
-usable JOC and OAMD describe the programme, object audio begins with silence
-for that interval and fades in over its first block. Without a usable
-programme, object output ends with an error.
+JOC matrices, clip gain and object metadata already read from valid frames hold
+through a concealed carrier. It supplies no metadata events. An initial run of
+concealed carriers takes its place on the object timeline, up to the limit
+below. Once usable JOC and OAMD describe the programme, object audio begins
+with silence for that interval and fades in over its first block. Without a
+usable programme, object output ends with an error.
+
+**The silence has a limit.** A syncframe can be eight bytes long and stand for
+1 536 samples, so a small damaged file used to become an output of any length:
+1 000 such frames between four sound ones, 15 168 bytes, gave 32 seconds of
+silence and 115 MB of DAMF. A decode now writes 4.002 seconds of silence for
+damaged frames, once in a stream and at the rate of the output, whatever a
+damaged frame says of its own, and 16 samples more for each byte of the
+independent syncframes it conceals. A syncframe of six blocks and 96 bytes,
+24 kbit/s at 48 kHz, pays for itself, so the limit is met by frames below any
+bit rate a programme has. A frame group past it is left out:
+
+- The first frame group of a programme is always written, once in a stream: the
+  output begins with it, and at its sampling frequency. Past the limit it adds
+  1 536 samples at most.
+- Only a group that is silence can be. A group stays where a sound dependent
+  substream gives the output a channel; with `--core-only` the core alone
+  counts.
+- A concealed syncframe after a sound one can have the end of the sound in it.
+  A group with a sample in its channels that is not zero stays where the limit
+  is used up too, as long as the bytes of the run of sound independent
+  syncframes before it gave 16 samples each for it. 96 bytes are enough for one
+  group of six blocks. Where a dependent substream has sound too and ends after
+  the core, the run pays twice, and a core of 96 bytes behind a used up limit
+  loses the end of the second.
+- Behind silence, before the group or left out there, such a sample keeps no
+  group: with silence put between the two it is not the end of the sound any
+  more, but a piece of it on its own. At 48 kHz that is 5.3 ms, the overlap of
+  its last block, or more with transient pre-noise processing, which reaches
+  further back; it is never more than the 32 ms of the group.
+- The groups after it are what they were without the limit, to the bit. The
+  silence before the first layout is cut to the sample.
+- Where a stream of several programmes begins damaged, a syncframe past the
+  first 4.002 seconds that two of them could count gives nothing for its bytes:
+  the silence at the beginning can then be shorter than the bytes would allow.
+- What is left of the 4.002 seconds goes on where the sampling frequency
+  changes. Under `--programme all` each programme has its own.
+- The JOC sequence counter is taken over the groups left out, so they are no
+  missing part, and `--fill-missing` puts nothing in their place.
+
+The output is then shorter than the stream says. The decode counts the samples
+(`program.silence_left_out`, and `silence_left_out_samples` in the JSON
+report), `delivery.length.exact` is false, and it exits 7:
+
+```text
+integrity: 1000 CRC failures, 1000 E-AC-3 syncframes concealed after CRC failure, 1216512 samples of silence left out, more than the damaged E-AC-3 syncframes have room for
+```
+
+`info`, `verify` and a `compare` of the audio count every frame, and so does a
+`ProgramDecoder` that was given no `SilenceAllowance`. `compare --metadata`
+reads a stream as `decode --format damf --metadata-only` does, with the limit.
 
 `decode --on-crc-error decode` reads the body even when the checksum fails,
 as in 0.19.0. A decode that delivers output with CRC failures reports them and
@@ -1219,8 +1270,9 @@ if frames follow each other in its first 64 KiB: four of them, each with a
 header that reads and the next sync word where it ends, or fewer that end with
 the stream itself, but not one alone. A sync word is two bytes and stands in
 any 64 KiB by chance, so it says nothing by itself. A TrueHD stream is looked
-for first, and an MP4 file is refused as before: its frames are not
-one run of bytes. The bytes before the first frame are skipped and told
+for first, and an MP4 file is no such stream: its frames are not one run of
+bytes, and a track of it is read by its list of samples ([`mp4.md`](mp4.md)).
+The bytes before the first frame are skipped and told
 (`frame.sync` and `frame.skipped`, exit 7), of a file as of a pipe, and the
 output is that of the stream from its first whole frame on. Up to 0.21.0 a
 stream had to begin with the sync word, and any other was refused (exit 2).
@@ -1281,7 +1333,8 @@ exited 0. The tests are `crates/oadec-cli/tests/cli_rate_change.rs`.
 ## A frame that will not decode
 
 A frame of the independent substream that will not decode keeps its place. A
-frame of silence is written for it, so a decode is as long as its stream and
+frame of silence is written for it, within
+[the limit silence has](#a-frame-with-a-failed-crc), so a decode is as long as its stream and
 what follows the frame is where it belongs in time. The silence is a frame of
 coefficients that are all zero, taken through the transform like any other:
 the frame before it fades out over the block the two share, and the frame
@@ -1531,14 +1584,18 @@ Most of what the sections above say was found against other decoders, and a
 test written by the author of the code it tests repeats the author's reading.
 `tools/eac3_reference` is a second reading: a program that works out the
 stages of a decode from the text of TS 102 366 V1.4.1 alone, written without
-sight of this decoder and frozen before the two were compared.
-`crates/oadec-eac3/src/reference_tests.rs` holds the decoder to it.
+sight of this decoder and frozen before the two were compared. Its first part
+has the stages every channel goes through; `hybrid/aht.py` was written a round
+later, in the same way, for the adaptive hybrid transform.
+`crates/oadec-eac3/src/reference_tests.rs` holds the decoder to both.
 
 **What is verified this way.** The tables of the allocation, the frame
 strategies, the sub-bands and default structures and the notch are compared
 row by row, and the window with table 6.33. The stages are compared on chosen
 cases, which visit a part of the rows of some tables: 249 of the 256 of
-`latab`, all 64 of `baptab`, and two of the 32 notches.
+`latab`, all 64 of `baptab`, and two of the 32 notches. Of the hybrid transform
+the pointer table, the widths, the constants of table E.2.6 and all 956 vectors
+of clause E.3 are compared.
 
 | Stage | Clause | Agreement |
 |---|---|---|
@@ -1550,6 +1607,10 @@ cases, which visit a part of the rows of some tables: 249 of the 256 of
 | Inverse transform, long and short, and the overlap | 6.9.4, steps 1 to 6 without the saturation | within 1e-12 of the sum of the coefficients, with this decoder's window |
 | The window | table 6.33 | within 6e-6, of five decimals printed |
 | Spectral extension, with its notch | E.2.6 | within 1e-12 of the sum of what it is made from |
+| Hybrid transform: which channels send a bit for it, and in which order | E.1.2.3, E.2.4.2 | exact |
+| Its pointers | E.2.4.3 | exact |
+| Its gains, codes and vectors, and where a payload lies among the mantissas of the other channels | E.1.2.4, E.2.4.2, E.2.4.4 | exact, every bit position |
+| Its mantissas and the transform across the six blocks | E.2.4.4, E.2.4.5 | as far as the 2^-15 a mantissa is cut to, cosines of 13 bits and the 15 bits of a coefficient allow; with those three cuts applied to the reference, and the mirror of a large code below nought, equal |
 
 The dither and the noise of the extension are the decoder's own in these
 tests: the standard leaves them open, and the reference takes them as given.
@@ -1566,6 +1627,38 @@ the decoder would then have been misread for both. The order of the stages was
 the decoder's as well: that rematrixing comes before the extension rests on
 the measurement against Dolby's decoder above, and is not shown by this
 comparison.
+
+**Frames with the hybrid transform** were left out of that and compared a round
+later: all 25 305 in 13 files, 25 273 by content, of which 15 036 have spectral
+extension and 2 493 enhanced coupling. The bits that say which channels have the
+transform, the exponents, the pointers, the gains, every code and the end of
+every channel and block were read by the reference out of the bits of the frame
+and are the same, but for the pointers named below, and of the 49,5 million
+coefficients behind the transform the 42,0 million that have bits are those of
+the table above, and the others nought on both sides. What the reference was
+told is as before. On 51 of the frames, the first, the middle and the last of
+each kind in each file, the reference was followed further, through coupling,
+rematrixing, extension and the inverse transform to the samples, and nothing but
+the precision of the coefficients lies between the two.
+
+In a frame with enhanced coupling that goes as far as the reference does. The
+exponents, pointers, gains, codes and the six coefficients of the enhanced
+coupling channel itself are compared, and the channels that are not coupled. What
+the coupled channels get out of it, and the extension and the samples made from
+that, are not: the synthesis is not in the reference.
+
+Two things the first comparison had left open were looked at on the same frames.
+The coefficients an extension copies from are those the reference names, for
+each of 15,7 million copied. And the low-frequency compensation of an enhanced
+coupling channel, below, sets the two allocations apart, and nothing else was
+found to: of 14 958 the 12 785 in which none of the bands up to 20 lies 256
+above the one before are the same at every step. In the other 2 173 the
+excitation differs below band 22, by no more than the compensation that step
+sets off, and nothing differs from there on. In 2 072 of them a pointer differs
+as well, and the reference read those channels with the decoder's pointers. The
+frames written for the tests that have the transform in an enhanced coupling
+channel are chosen without that step: what it does to a pointer is held by the
+decoder's own tests, not by the reference.
 
 Where the two differ, the difference is one this page describes:
 
@@ -1587,6 +1680,21 @@ Where the two differ, the difference is one this page describes:
   The tests compare such a channel from band 22 on.
 - A mantissa code above its range is read as the highest of the range; the
   standard gives it no value.
+- A composite gain of the hybrid transform of 27 to 31 has a first digit the
+  standard gives no gain. The length of the codes behind it is then unknown, and
+  the decoder refuses the frame; the reference stops there as well. None of the
+  25 305 frames has one.
+- The lowest code of the hybrid transform's plain quantizer has no value in the
+  standard. The decoder gives it what the formula of the others would. It is in
+  none of those frames.
+- A large code below nought is the mirror of the one above it here, where table
+  E.2.6 prints a rounded constant for each side: less than 1,25 units of 2^-15
+  apart.
+- The dither of a channel with the hybrid transform goes in behind the transform,
+  block by block, which the reference has as its second reading, and a coupling
+  channel's behind the coupling. Both were measured on Dolby's decoder.
+- Left and right of a rematrixed channel with the hybrid transform are rounded by
+  the exponents the coefficients come out with, not by those of the stream.
 - The clause saturates its output. This decoder hands out what the transform
   gives.
 - Exponents come in groups of three, and the last group of a channel can reach
@@ -1599,10 +1707,11 @@ Where the two differ, the difference is one this page describes:
 reason above, and in the tests because their frames come from a writer that
 knows the syntax as the decoder does (`tools/eac3_reference/frames.py`). A
 field that writer and decoder both take for another would not show. Neither do
-the adaptive hybrid transform and its pointers, the synthesis of enhanced
-coupling, in either profile, transient pre-noise processing, and the generators
-of the dither and the noise. The sign of a phase flag has been compared on
-written frames only: no stream at hand has one set.
+the synthesis of enhanced coupling, in either profile, transient pre-noise
+processing, and the generators of the dither and the noise. What the coefficients
+without bits of a hybrid-transform coupling channel get is measured, not in the
+standard, and the reference says only which they are. The sign of a phase flag
+has been compared on written frames only: no stream at hand has one set.
 
 ## Delta bit allocation, on frames written for it
 
@@ -1732,7 +1841,7 @@ decoded.
 `verify` had no rule for the last three when this was written. It warns of each
 since: `audblk.parameter_reuse`, `audblk.delta_reserved` and
 `audblk.delta_range`. A warning leaves the exit code of `verify` and of `decode`
-at 0, unless `verify --fail-on warning` asks for 7.
+at 0, unless `verify --fail-on warning` or `--fail-on info` asks for 7.
 
 ### What it gave the tests
 
@@ -1895,9 +2004,9 @@ the core would write at. No sample, verdict or exit code changes with it.
 A length is given where everything it rests on is seen: the two groups the
 counter does not follow on between touch, byte to byte; each has one JOC
 payload, in a carrier whose checksum holds; both are as long; and the counter
-moves on by no more than half a turn. That is what a stream has where groups
-were cut out of it. In every other case the place is told and the length is
-not known (`null`):
+skips no more than half a turn, 511 groups. That is what a stream has where
+groups were cut out of it. In every other case the place is told and the length
+is not known (`null`):
 
 - Other bytes lie between the two groups, those of another programme among
   them. `verify`, and a decode under
@@ -1924,7 +2033,7 @@ there tells nothing of what is behind it.
 The groups after the place follow the ones before it, and their object
 metadata stays on their samples. `decode --fill-missing` puts silence there
 where the counters beside the place bear the length out, and nowhere in a
-stream without JOC or in one of several programmes
+stream without JOC or where frames of another programme lie between the groups
 ([`truehd.md`](truehd.md#filling-what-is-missing)).
 
 ### The same container in a TrueHD access unit

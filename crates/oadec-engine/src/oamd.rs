@@ -16,6 +16,7 @@ use oadec_emdf::oamd::{
     Distance, Element, Gain, ISF_RINGS, Oamd, ProgramAssignment, Status, TrimConfig,
     isf_object_names,
 };
+use oadec_spatial::PayloadCheck;
 use oadec_truehd::{AccessUnit, ExtraKind, StreamConfig};
 use serde::Serialize;
 
@@ -110,7 +111,11 @@ pub struct OamdSummary {
     pub alternate_object_data: u64,
     pub payloads_with_extended: u64,
     pub payloads_with_unknown_elements: u64,
+    /// That of the first payload an object decode can use.
     pub program: Option<ProgramSummary>,
+    /// Which that is.
+    #[serde(skip)]
+    check: PayloadCheck,
     /// Payloads whose programme does not have the elements of the first.
     pub program_changes: u64,
     /// What the text calls a unit: "access unit" in TrueHD, "frame" in
@@ -288,8 +293,10 @@ impl OamdSummary {
         if oamd.alternate_object_data_present {
             self.alternate_object_data += 1;
         }
+        // the programme is that of the first payload that can be used
+        let taken = self.check.take(oamd).is_ok();
         match &self.program {
-            None => self.program = Some(program),
+            None if taken => self.program = Some(program),
             Some(p) if !p.same_elements(&program) => self.program_changes += 1,
             _ => {}
         }
@@ -599,6 +606,12 @@ fn walk_truehd(
             }
         };
         config = Some(cfg);
+        if summary.program.is_none()
+            && let Some(ms) = &au.major_sync
+            && let Ok(declared) = crate::damf::program_from_major_sync(ms)
+        {
+            summary.check.set_columns(declared.elements());
+        }
         let Some(extra) = &au.extra else {
             return Ok(());
         };
@@ -1072,7 +1085,8 @@ impl Report {
 mod tests {
     use super::*;
     use oadec_emdf::oamd::{
-        Balance, ELEMENT_TRIM, ElementMd, ProgramAssignment, TrimConfig, TrimElement,
+        Balance, ELEMENT_OBJECT, ELEMENT_TRIM, ElementMd, ObjectElement, ProgramAssignment,
+        TrimConfig, TrimElement, UpdateTiming,
     };
 
     /// The ISF type of a programme is named with its objects, all six of
@@ -1137,7 +1151,6 @@ mod tests {
         };
         let with = |program: ProgramAssignment| Oamd {
             program,
-            elements: Vec::new(),
             ..payload(plain.clone(), false, false)
         };
         let base = ProgramAssignment {
@@ -1172,6 +1185,25 @@ mod tests {
     }
 
     fn payload(trim: TrimElement, alternate: bool, distribute: bool) -> Oamd {
+        let element = |id, element| ElementMd {
+            id,
+            size_bytes: 1,
+            alternate_id: None,
+            discard_unknown: false,
+            element,
+            size_ok: true,
+            padding_bits: 0,
+            padding_zero: true,
+        };
+        // without it no output can use the payload
+        let objects = Element::Object(ObjectElement {
+            timing: UpdateTiming {
+                sample_offset: 0,
+                blocks: Vec::new(),
+            },
+            reserved: None,
+            objects: Vec::new(),
+        });
         Oamd {
             version: 0,
             object_count: 2,
@@ -1180,16 +1212,10 @@ mod tests {
                 ..ProgramAssignment::default()
             },
             alternate_object_data_present: alternate,
-            elements: vec![ElementMd {
-                id: ELEMENT_TRIM,
-                size_bytes: 1,
-                alternate_id: None,
-                discard_unknown: false,
-                element: Element::Trim(trim),
-                size_ok: true,
-                padding_bits: 0,
-                padding_zero: true,
-            }],
+            elements: vec![
+                element(ELEMENT_OBJECT, objects),
+                element(ELEMENT_TRIM, Element::Trim(trim)),
+            ],
             padding_bits: 0,
             padding_zero: true,
         }

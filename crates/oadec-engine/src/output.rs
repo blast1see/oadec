@@ -698,13 +698,14 @@ fn special_file(error: &io::Error) -> bool {
 }
 
 /// Guards a file input when opening the files a decode writes. Pipes and
-/// streams supplied in memory use the default, empty guard.
+/// streams supplied in memory use the default, empty guard. Of two guards put
+/// together ([`OutputGuard::and`]) both files are guarded.
 #[derive(Clone, Debug, Default)]
 pub struct OutputGuard {
     #[cfg(unix)]
-    identity: Option<(u64, u64)>,
+    identity: Vec<(u64, u64)>,
     #[cfg(windows)]
-    input: Option<std::sync::Arc<File>>,
+    input: Vec<std::sync::Arc<File>>,
     /// Where the end of the input is looked at once it has been read.
     ending: Ending,
     /// Where the outputs of the input say what they came to.
@@ -722,6 +723,20 @@ impl OutputGuard {
     #[must_use]
     pub fn recorded(mut self, record: &Record) -> Self {
         self.record = record.clone();
+        self
+    }
+
+    /// This guard, which keeps the file of `other` as well: where a name has
+    /// come to lead to another file than the one that was read. The record and
+    /// the end of the input stay those of this one.
+    #[must_use]
+    pub fn and(mut self, other: Self) -> Self {
+        #[cfg(unix)]
+        self.identity.extend(other.identity);
+        #[cfg(windows)]
+        self.input.extend(other.input);
+        #[cfg(not(any(unix, windows)))]
+        drop(other);
         self
     }
 
@@ -813,7 +828,7 @@ impl OutputGuard {
         {
             use std::os::unix::fs::MetadataExt as _;
             Ok(Self {
-                identity: Some((metadata.dev(), metadata.ino())),
+                identity: vec![(metadata.dev(), metadata.ino())],
                 ending: Ending::of(std::sync::Arc::new(File::open(path)?)),
                 record: Record::default(),
             })
@@ -822,7 +837,7 @@ impl OutputGuard {
         {
             let input = std::sync::Arc::new(File::open(path)?);
             Ok(Self {
-                input: Some(input.clone()),
+                input: vec![input.clone()],
                 ending: Ending::of(input),
                 record: Record::default(),
             })
@@ -845,7 +860,7 @@ impl OutputGuard {
         {
             use std::os::unix::fs::MetadataExt as _;
             Ok(Self {
-                identity: Some((metadata.dev(), metadata.ino())),
+                identity: vec![(metadata.dev(), metadata.ino())],
                 ending: Ending::of(std::sync::Arc::new(file.try_clone()?)),
                 record: Record::default(),
             })
@@ -854,7 +869,7 @@ impl OutputGuard {
         {
             let input = std::sync::Arc::new(file.try_clone()?);
             Ok(Self {
-                input: Some(input.clone()),
+                input: vec![input.clone()],
                 ending: Ending::of(input),
                 record: Record::default(),
             })
@@ -868,11 +883,11 @@ impl OutputGuard {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
         #[cfg(unix)]
-        if self.identity == Some((metadata.dev(), metadata.ino())) {
+        if self.identity.contains(&(metadata.dev(), metadata.ino())) {
             return Err(Self::input_alias(path));
         }
         #[cfg(windows)]
-        if let Some(input) = &self.input {
+        for input in &self.input {
             use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
             // Hard links share a creation time. When the times match, an
             // open that denies read sharing collides with our input reader.
@@ -915,13 +930,13 @@ impl OutputGuard {
     /// writing on Windows. One that another program holds is no error here.
     pub fn check(&self, path: &Path) -> io::Result<()> {
         #[cfg(unix)]
-        if self.identity.is_some()
+        if !self.identity.is_empty()
             && let Ok(metadata) = path.metadata()
         {
             self.check_regular(path, &metadata)?;
         }
         #[cfg(windows)]
-        if self.input.is_some() && path.metadata().is_ok_and(|m| m.is_file()) {
+        if !self.input.is_empty() && path.metadata().is_ok_and(|m| m.is_file()) {
             self.check_writable(path).map_err(|e| {
                 if e.kind() == io::ErrorKind::InvalidInput {
                     e
@@ -944,22 +959,24 @@ impl OutputGuard {
     pub fn check_open_target(&self, path: &Path) -> io::Result<()> {
         let path = base_file(path);
         #[cfg(unix)]
-        if self.identity.is_some()
+        if !self.identity.is_empty()
             && let Ok(metadata) = path.metadata()
             && metadata.is_file()
         {
             self.check_regular(&path, &metadata)?;
         }
         #[cfg(windows)]
-        if let Some(input) = &self.input
+        if !self.input.is_empty()
             && let Ok(metadata) = path.metadata()
             && metadata.is_file()
         {
             use std::os::windows::fs::MetadataExt as _;
-            if metadata.creation_time() == input.metadata()?.creation_time()
-                && Self::same_open_file(input, &File::open(base_file(&path.canonicalize()?))?)?
-            {
-                return Err(Self::input_alias(&path));
+            for input in &self.input {
+                if metadata.creation_time() == input.metadata()?.creation_time()
+                    && Self::same_open_file(input, &File::open(base_file(&path.canonicalize()?))?)?
+                {
+                    return Err(Self::input_alias(&path));
+                }
             }
         }
         #[cfg(not(any(unix, windows)))]
@@ -1010,9 +1027,9 @@ impl OutputGuard {
     /// When the output cannot be opened or would overwrite the input.
     pub fn create(&self, path: &Path) -> io::Result<File> {
         #[cfg(unix)]
-        let guarded = self.identity.is_some();
+        let guarded = !self.identity.is_empty();
         #[cfg(windows)]
-        let guarded = self.input.is_some();
+        let guarded = !self.input.is_empty();
         #[cfg(not(any(unix, windows)))]
         let guarded = false;
         if guarded {
@@ -3185,6 +3202,54 @@ mod tests {
         let stays = std::iter::empty();
         for line in stays.chain([kept]) {
             assert_eq!(said.matches(&line).count(), 1, "{line}\n{said}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Of two guards put together each keeps its file, whichever comes first:
+    /// from an output of its name, and from partial output kept beside one.
+    #[test]
+    fn r21_p11_two_guards_together_keep_both_files() {
+        let dir = temp("two-guards");
+        let file = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, name).unwrap();
+            path
+        };
+        let kept = [file("o.partial.wav"), file("o.partial-2.wav")];
+        // files made in one moment are not told apart where one is open
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTimesExt as _;
+            let hour = std::time::Duration::from_secs(3600);
+            let times = std::fs::FileTimes::new();
+            let times = times.set_created(std::time::SystemTime::now() - hour);
+            let file = File::options().write(true).open(&kept[1]).unwrap();
+            file.set_times(times).unwrap();
+        }
+        let [first, second] = [&kept[0], &kept[1]].map(|p| OutputGuard::for_input(p).unwrap());
+        let none = OutputGuard::default();
+        for guard in [
+            first.clone().and(second.clone()),
+            second.and(none.clone()).and(first.clone()),
+            none.and(first)
+                .and(OutputGuard::for_input(&kept[1]).unwrap()),
+        ] {
+            for path in &kept {
+                assert!(guard.check(path).is_err());
+                assert!(guard.check_open_target(path).is_err());
+                assert!(guard.create(path).is_err());
+                assert!(NewFile::create(path, guard.clone()).is_err());
+            }
+            let mut new = NewFile::create(&dir.join("o.wav"), guard).unwrap();
+            new.write_all(b"new").unwrap();
+            let made = new.finish(Some(Cut::Decode)).unwrap().path;
+            assert_eq!(made, dir.join("o.partial-3.wav"));
+            std::fs::remove_file(made).unwrap();
+            for path in &kept {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                assert_eq!(std::fs::read(path).unwrap(), name.as_bytes());
+            }
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

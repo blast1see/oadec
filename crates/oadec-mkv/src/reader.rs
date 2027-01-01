@@ -6,7 +6,7 @@ use crate::ebml::{self, Home, home, id};
 use crate::error::{Error, Fault};
 use crate::input::{Header, Input};
 use crate::limits;
-use crate::timing::{Clock, Mark, Timing};
+use crate::timing::{Clock, Mark, Stamp, Timing};
 use crate::tracks::Track;
 
 /// The most frames a block laces: their number less one is one byte.
@@ -167,8 +167,8 @@ impl<R> TrackReader<R> {
 
 /// What came of an element.
 enum Step {
-    /// The block of a frame of the track.
-    Block,
+    /// A block of the track, which begins here in the input.
+    Block(u64),
     /// Nothing to give out.
     On,
     /// The end of the track.
@@ -176,8 +176,46 @@ enum Step {
 }
 
 impl<R: Read> TrackReader<R> {
+    /// Reads as [`Read::read`] does, and tells `on` of every block that
+    /// begins: when it does, so before the bytes that follow it, and in the
+    /// order of the track. A block without a byte is told of as well.
+    ///
+    /// # Errors
+    /// Those of [`Read::read`].
+    pub fn read_stamped(&mut self, out: &mut [u8], mut on: impl FnMut(Stamp)) -> io::Result<usize> {
+        let mut done = 0;
+        while done < out.len() {
+            if done == 0
+                && let Some(error) = self.pending.take()
+            {
+                return Err(error.into());
+            }
+            match &self.ending {
+                None => {}
+                Some(Ending::Stopped(error)) if done == 0 => return Err(error.clone().into()),
+                Some(_) => break,
+            }
+            match self.some(&mut out[done..], &mut on) {
+                Ok(0) => self.ending = Some(Ending::Clean),
+                Ok(n) => {
+                    done += n;
+                    self.summary.bytes += n as u64;
+                }
+                Err(error @ Error::Damaged { resumes: true, .. }) => {
+                    self.summary.damages += 1;
+                    self.pending = Some(error);
+                    if done > 0 {
+                        break;
+                    }
+                }
+                Err(error) => self.ending = Some(Ending::Stopped(error)),
+            }
+        }
+        Ok(done)
+    }
+
     /// Some bytes of the track; 0 at its end.
-    fn some(&mut self, out: &mut [u8]) -> Result<usize, Error> {
+    fn some(&mut self, out: &mut [u8], on: &mut impl FnMut(Stamp)) -> Result<usize, Error> {
         loop {
             if self.strip_left > 0 {
                 let from = self.track.stripped.len() - self.strip_left;
@@ -215,7 +253,14 @@ impl<R: Read> TrackReader<R> {
                 self.input.skip_to(target)?;
             }
             match self.element().map_err(|error| self.placed(error))? {
-                Step::Block | Step::On => {}
+                Step::Block(offset) => on(Stamp {
+                    track_offset: self.summary.bytes,
+                    offset,
+                    timestamp_ns: self.clock.last,
+                    tick_ns: self.clock.tick_ns,
+                    frames: self.laces as u64,
+                }),
+                Step::On => {}
                 Step::End => return Ok(0),
             }
         }
@@ -396,7 +441,7 @@ impl<R: Read> TrackReader<R> {
                 self.clock.duration(ticks);
             }
         }
-        Ok(Step::Block)
+        Ok(Step::Block(at))
     }
 
     /// Reads the frame sizes of a block into `sizes`; how many there are.
@@ -477,34 +522,6 @@ impl<R: Read> TrackReader<R> {
 
 impl<R: Read> Read for TrackReader<R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let mut done = 0;
-        while done < out.len() {
-            if done == 0
-                && let Some(error) = self.pending.take()
-            {
-                return Err(error.into());
-            }
-            match &self.ending {
-                None => {}
-                Some(Ending::Stopped(error)) if done == 0 => return Err(error.clone().into()),
-                Some(_) => break,
-            }
-            match self.some(&mut out[done..]) {
-                Ok(0) => self.ending = Some(Ending::Clean),
-                Ok(n) => {
-                    done += n;
-                    self.summary.bytes += n as u64;
-                }
-                Err(error @ Error::Damaged { resumes: true, .. }) => {
-                    self.summary.damages += 1;
-                    self.pending = Some(error);
-                    if done > 0 {
-                        break;
-                    }
-                }
-                Err(error) => self.ending = Some(Ending::Stopped(error)),
-            }
-        }
-        Ok(done)
+        self.read_stamped(out, |_| {})
     }
 }

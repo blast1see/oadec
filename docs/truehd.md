@@ -438,14 +438,18 @@ Dolby's. It does, exactly. Plex ships a licensed Dolby engine
 `title-137-head50m.thd` decoded to the eight-channel presentation, oadec and that
 engine agree on **all 40 606 400 samples**, zero lag, no sample different at
 24 bits. See `docs/evidence/2026-09-09-b.md`.
-- **The object presentation is bit-exact against Dolby.** Dolby's TrueHD
-  element refuses a raw elementary stream but takes the same audio in an MP4,
-  and `out-ch-config=21` with `presentation=16` then writes the coded objects
-  as PCM. Against that, title-137's twelve objects and title-171's sixteen come out
-  identical, every sample: 60 909 600 and 30 720 000 of them, worst difference
-  zero. TrueHD invents nothing at decode time, so two correct decoders have
-  nothing to differ about. `docs/dolby-tools.md` has the pipeline and
-  `docs/evidence/2026-09-10.md` the numbers.
+- **The object presentation is bit-exact against Dolby at a dialogue
+  normalisation of −31 dB.** Dolby's older TrueHD element refuses a raw
+  elementary stream but takes the same audio in an MP4 (that of Reference
+  Player 4.3.0 takes a raw one too, with `dlbtruehdparse
+  align-major-sync=false`), and `out-ch-config=21` with `presentation=16` then
+  writes the coded objects as PCM. Against that, title-137's twelve objects and
+  title-171's sixteen come out identical, every sample: 60 909 600 and 30 720
+  000 of them, worst difference zero. TrueHD invents nothing at decode time, so
+  two correct decoders have nothing to differ about there; at any other
+  dialogue normalisation Dolby's element applies the gain, with dither.
+  `docs/dolby-tools.md` has the pipeline and `docs/evidence/2026-09-10.md` the
+  numbers.
 
 ## Diagnostics
 
@@ -1106,10 +1110,10 @@ the sound of the whole stream, that much earlier. A render with
 A decode gives every access unit its frame at a jump, valid or not, the unit
 the jump is in included, and the output moves on one frame for each unit. The
 one unit left out is a duplicate: a unit whose restart header restates the
-output time of the one before and whose samples repeat it (*Several
-presentations in one pass*, below); `--keep-duplicates` keeps it. No whole track
-of the 122 of one library has such a unit, and what Dolby's decoder does with
-one was not measured.
+output time of the one before and whose samples and substream segments repeat
+it (*Several presentations in one pass*, below); `--keep-duplicates` keeps it.
+No whole track of the 122 of one library has such a unit, and what Dolby's
+decoder does with one was not measured.
 
 Round 10 read eight whole library tracks with both this decoder and truehdd
 0.7.1: 249 jumps, 247 of them valid branches, and in 108 of those the output
@@ -1266,8 +1270,8 @@ out. A place is filled where
 
 * its length is known by the rule of
   [`eac3.md`](eac3.md#what-is-missing-from-the-stream): the two groups touch,
-  byte to byte, have one JOC payload each, and the counter moves on by no more
-  than half a turn, 511 groups;
+  byte to byte, have one JOC payload each, and the counter skips no more than
+  half a turn, 511 groups;
 * the counter followed on in the group before the place, and does in the group
   after the one behind it, so that one group out of its order moves nothing;
 * every frame of these groups passes its checksums, and their JOC payloads
@@ -1276,9 +1280,10 @@ out. A place is filled where
   `dialnorm` and JOC header.
 
 A length that is not known is not guessed: where other bytes lie at the place,
-or a group whose counter does not read, nothing is filled. A stream of several
-programmes is not filled either, whichever of them is decoded: between two
-groups of one lie those of the others, so that they do not touch.
+or a group whose counter does not read, nothing is filled. In a stream of
+several programmes a place is not filled where frames of another programme lie
+between the groups beside it, or before the group after them that bears the
+counter out: they do not touch then.
 
 **All the silence together** is never longer than what was read of the stream
 before it and the longest place there can be, 128 units or 511 groups. Both
@@ -1562,7 +1567,7 @@ The object programme a payload is held to is the one the major syncs
 declare (round 10, I1). A major sync whose CRC holds and that declares
 another programme than the one in force, as two object encodes laid end to
 end do, starts it again: the payloads from there on are judged against the
-first of them and against that major sync, and `evo.oamd_unusable` and
+first usable one of them and against that major sync, and `evo.oamd_unusable` and
 `evo.program_mismatch` say nothing of them. Before, every payload after such
 a change was judged against the first payload of the stream, and a decode
 that split at the change exited 7 on them. A programme the payloads change

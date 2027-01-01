@@ -56,7 +56,10 @@ Anything that makes the delivered output untrustworthy:
   other beds or another number of objects than the first payload of the
   stream did (of a TrueHD stream, the first since the major sync that
   declared the programme: a sound major sync that declares another one
-  starts the comparison again);
+  starts the comparison again). The first is the first that can say what the
+  programme is ([`oamd.md`](oamd.md)): a broken one before it of another number
+  of elements than the audio has channels is one such error, and the sound ones
+  after it are none;
   A payload that codes the reserved `object_size_idx` 3, or whose extended
   object element comes before its object element, is not one of these: it
   was refused (exit 7) up to 0.9.1 and is read since, the size marked and
@@ -86,6 +89,10 @@ Anything that makes the delivered output untrustworthy:
 - a dependent substream that was seen and whose channels did not reach the
   output, an unreadable custom channel map, a dependent substream misaligned
   with its independent one, or a channel layout that changed mid-stream;
+- silence for damaged E-AC-3 frames that a decode left out, being more than
+  4.002 seconds and 16 samples for each of their bytes, and once a frame group
+  ([`eac3.md`](eac3.md#a-frame-with-a-failed-crc)); `verify` counts every frame,
+  and has the damage itself to say;
 - a substream frame repeated inside one frame group, or a substream that
   stopped supplying frames and was flushed so that the groups after it could
   be delivered, leaving a group without its frame. To the object outputs and
@@ -94,7 +101,7 @@ Anything that makes the delivered output untrustworthy:
   substreams can follow there (from round 20). Between two groups of one part
   it is one, whatever the substream carried.
 
-Three things are deliberately **not** faults. A second programme in the bit
+Several things are deliberately **not** faults. A second programme in the bit
 stream is legal (clause E.2.8.3) and skipping it is what a decoder should do,
 so it is printed and not counted. A frame that ends inside its own tail is out
 of spec but decodes to audio that FFmpeg, Dolby and oadec all agree on, so it
@@ -127,10 +134,12 @@ not care: `crates/oadec-fuzz` changes the streams of the repository at random,
 puts each to every command, and holds their answers to the sentences of this
 page ([`testing-tools.md`](testing-tools.md)).
 
-A Matroska file that is cut or damaged is a fault of every command that reads
-a track of it, whatever the track itself says; before the first byte of the
-track it is an error (exit 2). [`matroska.md`](matroska.md#a-file-that-is-cut-or-damaged)
-has the cases, and what is a warning instead.
+A Matroska or MP4 file that is cut or damaged is a fault of every command that
+reads a track of it, whatever the track itself says; before the first byte of
+the track it is an error (exit 2).
+[`matroska.md`](matroska.md#a-file-that-is-cut-or-damaged) and
+[`mp4.md`](mp4.md#a-file-that-is-cut-or-damaged) have the cases, and what is a
+warning instead.
 
 ## What a fault does
 
@@ -162,6 +171,11 @@ integrity: 1 CRC failures, 1 E-AC-3 syncframes concealed after CRC failure
 first problem: frame 22: CRC failure
 the output contains concealed syncframes; `oadec verify` inspects the original frame bodies
 ```
+
+The first problem is one of those the line above it counts. Where a render or
+an object output has the whole sound of a part in other channels than those
+the stream began with, that change is no problem and is not named as one; nor
+is a dependent substream that ends where its part does.
 
 A clean decode prints none of this. There is no flag to turn the verdict off:
 if a permissive mode is ever wanted it should be asked for explicitly, and
@@ -210,8 +224,8 @@ follow from it.
   the repeated access units that `--keep-duplicates` keeps. **It is false
   wherever that is in doubt**: for a partial output, an invalid seamless
   branch, bytes that are no access unit or frame at the start or the end of the
-  stream or between units, a frame that was dropped, a gap or a missing part
-  that was left unfilled, a TrueHD gap that was filled (the timing of the
+  stream or between units, a frame that was dropped, silence for damaged frames
+  that was left out, a gap or a missing part that was left unfilled, a TrueHD gap that was filled (the timing of the
   stream gives its length only modulo 65,536 samples), a failed lossless check
   (it can come of a unit that is not there) and a concealed TrueHD access unit
   at the end (it can be shorter than the silence for it). Units concealed before
@@ -282,7 +296,12 @@ has no report, the document says why:
 `--events`, and only a decode has a `delivery`. An output that was finished
 before the failure is in it: a report that cannot be written does not take
 back the audio. A file named with `--report` is written by a run that has a
-report, and is left as it was by one that has none.
+report, and is left as it was by one that has none. With `--format damf`,
+`--format adm` and `--render`, an input that is gone by the time of the report
+changes neither the report nor the exit code; one whose name is there and
+cannot be looked at (its permissions, say) fails the report with exit 2, and the
+error names both files. That is also so of a deleted input on a file system that
+keeps the name until the last handle is closed (exFAT, a network share).
 
 **Exit 2 with nothing on standard output is a command line that was refused
 before any work was done**, and the reason is on standard error alone. This
@@ -349,7 +368,7 @@ what the format is.
 | Command | 0 | 7 | 2 |
 |---|---|---|---|
 | `verify` | clean | non-conformant; with `--decode`, also a failed lossless check word or a presentation whose decode stopped | could not be read, or holds no stream |
-| `info` | the stream was read | — | could not be read, or holds no stream |
+| `info` | the stream was read | its Matroska or MP4 file is cut or damaged behind the first byte of the track | could not be read, or holds no stream |
 | `emdf`, `oamd` | clean | non-conformant: a fault `verify` finds in the stream, or one in the metadata they read | could not be read, or holds no stream |
 | `decode` (PCM, WAV, CAF, W64, DAMF, ADM, objects) | clean | a fault above, a TrueHD access unit or a frame of AC-3 or E-AC-3 concealed among them | fatal decode failure (a TrueHD one only with `--on-error stop`, or before the first output sample), no access unit or whole syncframe in the file, a configuration change before any output, a DVD-Audio (FBB) stream whose second channel group runs at another rate, an object output asked of an FBB stream or of a TrueHD stream whose first major sync declares no 16-channel presentation, a TrueHD stream whose first Object Audio Metadata places its elements in other columns than its major sync (an object output, `docs/oamd.md`), or an option that does not apply (below) |
 | `decode --format damf\|adm` with a declared loss | -- | 4 (above) | -- |
@@ -357,6 +376,7 @@ what the format is.
 | `decode -o -` | as `decode` | as `decode`, and a change of the channels or the sampling frequency (below) | as `decode`, and an object format, `--format caf` or `w64`, `--split-mono`, a terminal on standard output, or `--report -` (below) |
 | `master-check` | no error; there can be warnings ([`master-check.md`](master-check.md)) | the parts of the master contradict each other, or one is missing | could not be read, is no DAMF set or ADM BWF file, or has something the reader does not take |
 | `compare` | matches and clean | differs, or a fault above | could not be read, holds no stream, or an option that does not apply (below) |
+| `compare --metadata` | the object metadata is equal and both sides are clean | it differs, an object, a bed channel or the length among it, or a fault above on either side | a side could not be read, is an ADM BWF file, holds no object metadata or metadata the reader does not take, the sampling frequencies differ, or `--map` or `--offset` does not fit ([`compare-metadata.md`](compare-metadata.md)) |
 | `thd-demux`, `repair`, `eac3-joc-config`, `eac3-joc-offset`, `eac3-ecpl-inject` | the stream was written; one that ends inside a unit as a partial file with a warning (`repair` copies the cut unit, and its file is whole) | — | could not be read or written, or holds nothing the command works on: no TrueHD access unit (for `thd-demux` also a file in which no major sync holds), no whole syncframe, no frame with coupling to inject into; the file that was there stays |
 
 ## A decode to standard output
@@ -506,6 +526,7 @@ output; [`output.md`](output.md#damf-metadata-only) has its list.
 | `--drop-decoder-delay` (`decode`) | a decode of an AC-3 or E-AC-3 stream to samples (`--format pcm`, `wav`, `caf` or `w64`) | a TrueHD stream, an object output and `--render` |
 | `--no-clip-gain`, `--flat-quadrature`, `--sparse-as-printed`, `--steep-as-printed`, and the hidden `--joc-lag`, `--joc-low-band`, `--joc-low-fir`, `--joc-phase` | the object decode of an E-AC-3 stream: `--format damf` or `adm`, and `--render` | a TrueHD stream, and the channel decode of an E-AC-3 one |
 | `--joc-tap` (hidden) | the object decode of an E-AC-3 stream to `--format damf` or `adm` | a TrueHD stream, a sample output, `--render`, `--metadata-only` and `--on-layout-change split` |
+| `--joc-tap-leading-channels` (hidden) | `--joc-tap`; it changes only the dump of a stream that begins with channels alone | a decode without `--joc-tap` |
 | `--joc-compat` (`decode`) | the object decode of an E-AC-3 stream, `--render` too; elsewhere it changes nothing (above) | `--metadata-only`, of either codec |
 | `--aht-coupling-fill` (`decode`) | an AC-3 or E-AC-3 stream decoded with dither; elsewhere it changes nothing (above) | `--metadata-only`, of either codec |
 | `-p`, `--presentation` (`decode` to samples, `compare`) | a TrueHD stream | an AC-3 or E-AC-3 stream, which has programmes (`--programme`) and no presentations (`--core-only` writes the channels of an independent substream alone) |

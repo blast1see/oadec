@@ -189,6 +189,14 @@ oadec_diag::catalog! {
         summary: "a frame group delivered without the frame of one of its substreams, which never came out of its decoder",
         provenance: [spec(TS_102_366, "E.1.3.1.2"), measured(MATRIX)],
     },
+    /// Silence for damaged frames that a decode left out.
+    ProgramSilenceLeftOut {
+        id: "program.silence_left_out",
+        severity: Error,
+        legacy: None,
+        summary: "samples of silence for damaged frames that a decode left out, more than 4.002 seconds and 16 samples for each byte of them, and once a frame group; `verify` counts every frame and never fires it",
+        provenance: [measured("docs/eac3.md")],
+    },
     /// A frame without its EMDF container.
     EmdfMissingContainer {
         id: "emdf.missing_container",
@@ -226,7 +234,7 @@ oadec_diag::catalog! {
         id: "oamd.unusable",
         severity: Error,
         legacy: Some("oamd_unusable"),
-        summary: "an Object Audio Metadata payload that parses and has no object element, or describes other beds or another number of objects than the first payload of the stream: an object output can make nothing of it and says so",
+        summary: "an Object Audio Metadata payload that parses and has no object element, or describes other beds or another number of objects than the first payload that says what the programme of the stream is: an object output can make nothing of it and says so",
         provenance: [measured(PARITY), measured(MATRIX)],
     },
     /// An element whose declared size is not its size.
@@ -234,7 +242,7 @@ oadec_diag::catalog! {
         id: "oamd.stale_size",
         severity: Warning,
         legacy: Some("oamd_stale_sizes"),
-        summary: "an element of an Object Audio Metadata payload whose declared size is not the size its syntax takes; counted, and no verdict rests on it",
+        summary: "an element of an Object Audio Metadata payload whose declared size is not the size its syntax takes; counted, and the default verdict does not rest on it",
         provenance: [spec(TS_103_420, "clause 5"), measured(MATRIX)],
     },
     /// An Object Audio Metadata payload of another syntax version.
@@ -498,7 +506,7 @@ oadec_diag::catalog! {
         id: "frame.five_eighths",
         severity: Warning,
         legacy: None,
-        summary: "an AC-3 frame's syncinfo, bsi and blocks 0 and 1 run past the first five eighths of the frame, which crc1 covers, or the mantissas of block 5 begin inside them: a decoder that starts at that point reads what it has not checked",
+        summary: "an AC-3 frame's syncinfo, bsi and blocks 0 and 1 run past the first five eighths of the frame, which crc1 covers, or the mantissas of block 5, the declared auxiliary data and the error check take more than the last three eighths: a decoder that starts at that point reads what it has not checked",
         provenance: [spec(TS_102_366, "4.5, items 1 and 2; 6.10.1, Table 6.34"), measured(R10_CENSUS)],
     },
     /// Substreams out of their order (round 10).
@@ -674,7 +682,8 @@ mod tests {
             }
         }
         // the ones that came with their names: a sampling frequency that
-        // changes (round 19), what an Object Audio Metadata
+        // changes (round 19), silence a decode left out (round 21), what an
+        // Object Audio Metadata
         // payload is read on past, what a container declares of its
         // protection, what round 7 holds a container's syntax to, and the
         // sequence counter of the JOC payloads
@@ -682,6 +691,7 @@ mod tests {
             named_first,
             [
                 "program.rate_change",
+                "program.silence_left_out",
                 "oamd.version",
                 "oamd.reserved_value",
                 "oamd.unknown_element",
@@ -764,11 +774,14 @@ mod tests {
     ///
     /// Round 19 adds a sampling frequency that changes in the middle of the
     /// stream (`program.rate_change`), an error as a change of its channels
-    /// (`program.layout_change`) is.
+    /// (`program.layout_change`) is, and round 21 the silence for damaged
+    /// frames a decode left out (`program.silence_left_out`), an error as a
+    /// frame that is missing is.
     #[test]
     fn a_rule_that_came_with_its_name_is_information() {
-        const EXCEPTIONS: [(&str, Severity); 28] = [
+        const EXCEPTIONS: [(&str, Severity); 29] = [
             ("program.rate_change", Severity::Error),
+            ("program.silence_left_out", Severity::Error),
             ("oamd.version", Severity::Warning),
             ("oamd.reserved_value", Severity::Warning),
             ("oamd.unknown_element", Severity::Warning),
@@ -814,6 +827,7 @@ mod tests {
             excepted,
             [
                 "program.rate_change",
+                "program.silence_left_out",
                 "oamd.version",
                 "oamd.reserved_value",
                 "oamd.unknown_element",
@@ -861,9 +875,8 @@ mod tests {
         }
     }
 
-    /// The three things `verify` counts and a delivery does not, the fourth
-    /// being the same thing in a dependent substream; and a rule that fails
-    /// no stream.
+    /// The things `verify` counts and a delivery does not, and the rules that
+    /// fail no stream.
     #[test]
     fn what_is_no_fault_of_a_delivery_is_these_and_no_other() {
         let not: Vec<&str> = RuleId::ALL

@@ -104,10 +104,9 @@ The encoder re-times and clusters the metadata (the TrueHD encode carries
 11 objects, the JOC encode 15, both with 1536-sample ramps), so the decoded
 outputs are compared with each other and against what the scene makes certain
 (track identity by frequency, event order, the ramps the profile replaces), not
-sample by sample with the authoring master. DEE applies the authored gain into
-the object audio and writes 0 dB, so the −6 dB object arrives 6 dB quieter with
-no gain field; that is the encoder's behaviour, established in the remediation
-report of 2026-09-10.
+sample by sample with the authoring master. DEE neither applies nor
+carries the authored gain: the 1760 Hz tone of the −6 dB object is at −30 dBFS
+in both encodes, as it was authored, and no gain field says otherwise.
 
 ## Regenerating
 

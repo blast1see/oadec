@@ -330,12 +330,12 @@ impl Under {
 
 /// A bed channel or an object as the header lists it.
 #[derive(Debug, Default)]
-struct Listed {
-    line: u64,
+pub(super) struct Listed {
+    pub(super) line: u64,
     object: bool,
     /// The name of a bed channel.
-    channel: Option<String>,
-    id: Option<String>,
+    pub(super) channel: Option<String>,
+    pub(super) id: Option<String>,
 }
 
 /// The `.atmos` file.
@@ -345,8 +345,8 @@ pub(super) struct Header {
     pub(super) metadata: Option<String>,
     pub(super) audio: Option<String>,
     fps: Option<(u64, String)>,
-    beds: Vec<Vec<Listed>>,
-    objects: Vec<Listed>,
+    pub(super) beds: Vec<Vec<Listed>>,
+    pub(super) objects: Vec<Listed>,
     /// Lines that do not read.
     pub(super) bad: Held,
 }
@@ -479,7 +479,7 @@ impl Header {
 
 /// A value of an event: numbers are compared as numbers, however written.
 #[derive(Debug, Clone, PartialEq)]
-enum Value {
+pub(super) enum Value {
     Number(f64),
     List(Vec<f64>),
     Word(String),
@@ -510,7 +510,7 @@ impl Value {
 
     /// Whether a field named `key` takes it. A field that is not known takes
     /// anything.
-    fn fits(&self, key: &str) -> bool {
+    pub(super) fn fits(&self, key: &str) -> bool {
         match (key, self) {
             ("active" | "snap" | "elevation" | "trimBypass", v) => {
                 matches!(v, Self::Word(w) if w == "true" || w == "false")
@@ -542,19 +542,19 @@ impl std::fmt::Display for Value {
     }
 }
 
-type Fields = Vec<(Cow<'static, str>, Value)>;
+pub(super) type Fields = Vec<(Cow<'static, str>, Value)>;
 
 /// One event as the file has it.
 #[derive(Debug, Default)]
-struct Event {
-    line: u64,
-    id: Option<String>,
+pub(super) struct Event {
+    pub(super) line: u64,
+    pub(super) id: Option<String>,
     /// The ID is its own, and not that of the event before it.
     named: bool,
-    sample: Option<String>,
-    fields: Fields,
+    pub(super) sample: Option<String>,
+    pub(super) fields: Fields,
     /// A field given twice in the event itself, and its other value.
-    twice: Option<(Cow<'static, str>, Value, Value)>,
+    pub(super) twice: Option<(Cow<'static, str>, Value, Value)>,
 }
 
 /// The fields given to an element at one sample.
@@ -650,7 +650,7 @@ fn put(held: &mut Fields, new: Fields) -> Option<(Cow<'static, str>, Value, Valu
 
 /// Reads the metadata file: its rate, then each event to `take`. Lines that
 /// do not read go to `bad`.
-fn events(
+pub(super) fn events(
     from: impl Read,
     mut bad: impl FnMut(Finding),
     mut take: impl FnMut(Event) -> Result<(), CheckError>,
@@ -1129,14 +1129,17 @@ pub(super) fn check_bed(channels: &[Option<BedChannel>], report: &mut Report, pa
     }
 }
 
+/// A `sampleRate`, which is a whole number however it is written.
+pub(super) fn rate_of(text: &str) -> Option<u32> {
+    number(text)
+        .filter(|r| r.fract() == 0.0 && *r >= 1.0 && *r <= f64::from(u32::MAX))
+        .map(|r| r as u32)
+}
+
 /// Holds the rate of the metadata to that of the audio, and adds the events
 /// past the end, which are so only on one clock.
 fn check_rate(rate: Option<(u64, String)>, report: &mut Report, beyond: Held) {
-    let said = rate
-        .as_ref()
-        .and_then(|(_, r)| number(r))
-        .filter(|r| r.fract() == 0.0 && *r >= 1.0 && *r <= f64::from(u32::MAX))
-        .map(|r| r as u32);
+    let said = rate.as_ref().and_then(|(_, r)| rate_of(r));
     let (Some((line, text)), Some(said)) = (&rate, said) else {
         let finding = Finding::new(
             Rule::Value,

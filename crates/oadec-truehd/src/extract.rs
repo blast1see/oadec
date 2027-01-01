@@ -75,32 +75,72 @@ pub struct ExtractStats {
     pub foreign_syncs: u64,
 }
 
-/// Streaming access-unit extractor.
+/// The bytes of a stream that are at hand, for a [`Framer`] to find units in.
 #[derive(Debug)]
+pub struct Window<'a> {
+    /// The bytes.
+    pub buf: &'a [u8],
+    /// Stream offset of `buf[0]`.
+    pub base: u64,
+    /// Read position within `buf`.
+    pub pos: usize,
+    /// What is counted along the way.
+    pub stats: &'a mut ExtractStats,
+}
+
+impl Window<'_> {
+    /// Bytes not yet consumed.
+    const fn pending(&self) -> usize {
+        self.buf.len() - self.pos
+    }
+
+    fn find_sync(&self, from: usize) -> Option<usize> {
+        let hay = &self.buf[from..];
+        hay.windows(4)
+            .position(|w| w == [0xF8, 0x72, 0x6F, 0xBA] || w == [0xF8, 0x72, 0x6F, 0xBB])
+            .map(|i| from + i)
+    }
+}
+
+/// An access unit a [`Framer`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Frame {
+    /// Where it is in the bytes at hand.
+    pub range: std::ops::Range<usize>,
+    /// See [`Unit::has_major_sync`].
+    pub has_major_sync: bool,
+}
+
+/// Finds the access units of a stream in bytes that are somebody else's: what
+/// an [`Extractor`] goes by, without a copy of them.
+#[derive(Debug, Default)]
+pub struct Framer {
+    locked: bool,
+    /// The last major sync that verified.
+    sync: Option<MajorSync>,
+    ever_locked: bool,
+    /// The sync pattern of the stream, from the first major sync locked onto.
+    format_sync: Option<u32>,
+    /// What has been passed over since the last unit an [`Extractor`] handed
+    /// out.
+    gap: Option<Gap>,
+    /// Sync was found again since that unit: the next one is
+    /// where, however many reads it takes to arrive.
+    resync_pending: bool,
+}
+
+/// Streaming access-unit extractor.
+#[derive(Debug, Default)]
 pub struct Extractor {
     buf: Vec<u8>,
     /// Stream offset of `buf[0]`.
     base: u64,
     /// Read position within `buf`.
     pos: usize,
-    locked: bool,
-    substreams: Option<u8>,
-    ever_locked: bool,
-    /// The sync pattern of the stream, from the first major sync locked onto.
-    format_sync: Option<u32>,
-    /// What has been passed over since the last unit handed out.
-    gap: Option<Gap>,
-    /// Sync was found again since the last unit handed out: the next one is
-    /// where, however many reads it takes to arrive.
-    resync_pending: bool,
+    framer: Framer,
     /// Statistics so far.
     pub stats: ExtractStats,
-}
-
-impl Default for Extractor {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 /// Bytes needed at a candidate major sync before it can be parsed (the largest
@@ -115,62 +155,247 @@ fn is_usable(sync: &MajorSync) -> bool {
 
 /// Checks the nibble parity of the header plus directory of the unit `au`.
 fn header_parity_ok(au: &[u8], major_sync_len: usize, substreams: u8) -> bool {
-    let dir_start = 4 + major_sync_len;
-    let mut off = dir_start;
+    let mut parity = oadec_bits::xor_bytes(&au[..4]);
+    let directory = au.get(4 + major_sync_len..).unwrap_or_default();
+    let mut words = directory.as_chunks::<2>().0.iter();
     for _ in 0..substreams {
-        let Some(&first) = au.get(off) else {
+        let Some([first, second]) = words.next() else {
             return false;
         };
-        off += if first & 0x80 != 0 { 4 } else { 2 };
+        parity ^= first ^ second;
+        if first & 0x80 != 0 {
+            let Some([third, fourth]) = words.next() else {
+                return false;
+            };
+            parity ^= third ^ fourth;
+        }
     }
-    if off > au.len() {
-        return false;
-    }
-    let parity = oadec_bits::xor_bytes(&au[..4]) ^ oadec_bits::xor_bytes(&au[dir_start..off]);
     oadec_bits::fold_nibble(parity) == 0xF
 }
 
-impl Extractor {
-    /// Creates an empty extractor.
+impl Framer {
+    /// The bytes the last search left are the beginning of a unit, of which
+    /// the rest is to come: it is not known yet whether it is a good one.
     #[must_use]
-    pub fn new() -> Self {
-        Self {
-            buf: Vec::new(),
-            base: 0,
-            pos: 0,
-            locked: false,
-            substreams: None,
-            ever_locked: false,
-            format_sync: None,
-            gap: None,
-            resync_pending: false,
-            stats: ExtractStats::default(),
-        }
+    pub const fn is_locked(&self) -> bool {
+        self.locked
     }
 
-    /// What has been passed over since the last unit handed out, if anything:
-    /// after [`Extractor::finish`], the damage at the end of the stream that
-    /// no unit followed.
-    pub fn take_gap(&mut self) -> Option<Gap> {
-        self.gap.take()
+    /// The major sync in force for the last unit handed out.
+    #[must_use]
+    pub const fn major_sync(&self) -> Option<&MajorSync> {
+        self.sync.as_ref()
     }
 
     /// The gap being built, opened at the current position if there is none.
-    fn gap_here(&mut self) -> &mut Gap {
-        let offset = self.base + self.pos as u64;
+    fn gap_here(&mut self, at: &Window<'_>) -> &mut Gap {
+        let offset = at.base + at.pos as u64;
         self.gap.get_or_insert(Gap {
             offset,
             ..Gap::default()
         })
     }
 
-    fn note_crc_failure(&mut self) {
-        self.stats.major_sync_crc_failures += 1;
-        self.gap_here().major_sync_crc_failures += 1;
+    fn note_crc_failure(&mut self, at: &mut Window<'_>) {
+        at.stats.major_sync_crc_failures += 1;
+        self.gap_here(at).major_sync_crc_failures += 1;
     }
 
-    fn note_foreign_in_gap(&mut self) {
-        self.gap_here().foreign_syncs += 1;
+    fn note_foreign_in_gap(&mut self, at: &Window<'_>) {
+        self.gap_here(at).foreign_syncs += 1;
+    }
+
+    fn skip_to(&mut self, at: &mut Window<'_>, new_pos: usize) {
+        if new_pos > at.pos {
+            let n = (new_pos - at.pos) as u64;
+            at.stats.skipped_bytes += n;
+            self.gap_here(at).bytes += n;
+            at.pos = new_pos;
+        }
+    }
+
+    /// Searches for a verified major sync from the current position. Returns `true`
+    /// when locked, `false` when more data is needed.
+    fn acquire(&mut self, at: &mut Window<'_>, at_end: bool) -> Result<bool> {
+        loop {
+            let Some(sync_at) = at.find_sync(at.pos) else {
+                // keep the last seven bytes: a pattern might straddle the next push
+                let keep_from = at.buf.len().saturating_sub(7).max(at.pos);
+                self.skip_to(at, keep_from);
+                return Ok(false);
+            };
+            // A major sync sits four bytes into its unit. One nearer than
+            // that to where the search starts has no unit to give: the
+            // stream begins inside its header, or it is the major sync of
+            // the unit just refused, whose first byte the search has passed.
+            // It is still met and counted for what it is, here and nowhere
+            // else, but it is not locked onto: locking onto the second kind
+            // a byte late read a header out of the middle of the real one.
+            let unit_at = sync_at.checked_sub(4).filter(|&unit| unit >= at.pos);
+            if at.buf.len() - sync_at < MAJOR_SYNC_PROBE && !at_end {
+                if let Some(unit_at) = unit_at {
+                    self.skip_to(at, unit_at);
+                }
+                return Ok(false);
+            }
+            let pattern = u32::from_be_bytes([
+                at.buf[sync_at],
+                at.buf[sync_at + 1],
+                at.buf[sync_at + 2],
+                at.buf[sync_at + 3],
+            ]);
+            if self.format_sync.is_some_and(|f| f != pattern) {
+                // the other format's pattern inside a stream locked on one:
+                // four bytes met by chance, whatever follows them
+                at.stats.foreign_syncs += 1;
+                self.note_foreign_in_gap(at);
+                self.skip_to(at, sync_at + 1);
+                continue;
+            }
+            match (MajorSync::parse(&at.buf[sync_at..]), unit_at) {
+                (Ok(ms), Some(unit_at)) if is_usable(&ms) => {
+                    self.skip_to(at, unit_at);
+                    self.locked = true;
+                    self.sync = Some(ms);
+                    // the first verified major sync names the format, TrueHD
+                    // (FBA) or DVD-Audio (FBB), for the rest of the stream
+                    self.format_sync = Some(pattern);
+                    return Ok(true);
+                }
+                // it verifies, and its unit begins before the search does, or
+                // it states substreams no stream has
+                (Ok(ms), _) if ms.crc_ok => self.skip_to(at, sync_at + 1),
+                (Ok(_), _) => {
+                    self.note_crc_failure(at);
+                    self.skip_to(at, sync_at + 1);
+                }
+                (Err(_), _) => self.skip_to(at, sync_at + 1),
+            }
+        }
+    }
+
+    /// Whether a whole access unit with a verified major sync begins in the
+    /// bytes behind the unit at the current position.
+    fn a_unit_follows(&self, at: &Window<'_>) -> bool {
+        let mut from = at.pos + 5;
+        while from < at.buf.len()
+            && let Some(sync_at) = at.find_sync(from)
+        {
+            from = sync_at + 1;
+            let unit = &at.buf[sync_at - 4..];
+            if MajorSync::pattern_at(&unit[4..]) == self.format_sync
+                && let Ok(header) = AuHeader::parse(unit)
+                && let Some(unit) = unit.get(..header.length_bytes())
+                && let Some(Ok(sync)) = unit.get(4..).map(MajorSync::parse)
+                && is_usable(&sync)
+                && header_parity_ok(unit, sync.len_bytes, sync.substreams)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The next access unit of the bytes at hand, whose position it moves
+    /// past it; `Ok(None)` when more data is needed, or, `at_end` of the
+    /// stream, when there is none. What it leaves is to be there again the
+    /// next time, ahead of more.
+    #[inline]
+    pub fn next_frame(&mut self, at: &mut Window<'_>, at_end: bool) -> Result<Option<Frame>> {
+        loop {
+            if !self.locked {
+                if !self.acquire(at, at_end)? {
+                    return Ok(None);
+                }
+                if self.ever_locked {
+                    // kept across calls: the unit sync was found at may not
+                    // have all arrived yet
+                    self.resync_pending = true;
+                    at.stats.resyncs += 1;
+                    self.gap_here(at).resyncs += 1;
+                }
+                self.ever_locked = true;
+            }
+            if at.pending() < 4 {
+                return Ok(None);
+            }
+            let header = AuHeader::parse(&at.buf[at.pos..])?;
+            let len = header.length_bytes();
+            if len < 4 {
+                self.locked = false;
+                self.skip_to(at, at.pos + 1);
+                continue;
+            }
+            if at.pending() < len {
+                if at_end && self.a_unit_follows(at) {
+                    self.locked = false;
+                    self.skip_to(at, at.pos + 1);
+                    continue;
+                }
+                return Ok(None);
+            }
+            let start = at.pos;
+            let mut major_sync_len = 0;
+            let pattern = MajorSync::pattern_at(&at.buf[start + 4..]);
+            let has_major_sync = pattern.is_some() && pattern == self.format_sync;
+            let foreign = pattern.is_some() && !has_major_sync;
+            // A unit refused here is passed over by the search for sync,
+            // which starts a byte on and meets the pattern this unit holds
+            // three bytes later. What the pattern is, a major sync whose CRC
+            // fails or the other format's, is counted there, once; counting
+            // it here as well counted it twice.
+            if has_major_sync {
+                match MajorSync::parse(&at.buf[start + 4..start + len]) {
+                    Ok(ms) if is_usable(&ms) => {
+                        major_sync_len = ms.len_bytes;
+                        self.sync = Some(ms);
+                    }
+                    _ => {
+                        self.locked = false;
+                        self.skip_to(at, start + 1);
+                        continue;
+                    }
+                }
+            }
+            let au = &at.buf[start..start + len];
+            if !self
+                .sync
+                .as_ref()
+                .is_some_and(|of| header_parity_ok(au, major_sync_len, of.substreams))
+            {
+                self.locked = false;
+                self.skip_to(at, start + 1);
+                continue;
+            }
+            at.pos = start + len;
+            at.stats.units += 1;
+            if has_major_sync {
+                at.stats.major_syncs += 1;
+            }
+            if foreign {
+                // valid framing that spells the other pattern: delivered
+                at.stats.foreign_syncs += 1;
+            }
+            return Ok(Some(Frame {
+                range: start..start + len,
+                has_major_sync,
+            }));
+        }
+    }
+}
+
+impl Extractor {
+    /// Creates an empty extractor.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// What has been passed over since the last unit handed out, if anything:
+    /// after [`Extractor::finish`], the damage at the end of the stream that
+    /// no unit followed.
+    pub fn take_gap(&mut self) -> Option<Gap> {
+        self.framer.gap.take()
     }
 
     /// Appends stream bytes.
@@ -195,192 +420,27 @@ impl Extractor {
         self.base + self.pos as u64
     }
 
-    fn find_sync(&self, from: usize) -> Option<usize> {
-        let hay = &self.buf[from..];
-        hay.windows(4)
-            .position(|w| w == [0xF8, 0x72, 0x6F, 0xBA] || w == [0xF8, 0x72, 0x6F, 0xBB])
-            .map(|i| from + i)
-    }
-
-    fn skip_to(&mut self, new_pos: usize) {
-        if new_pos > self.pos {
-            let n = (new_pos - self.pos) as u64;
-            self.stats.skipped_bytes += n;
-            self.gap_here().bytes += n;
-            self.pos = new_pos;
-        }
-    }
-
-    /// Searches for a verified major sync from the current position. Returns `true`
-    /// when locked, `false` when more data is needed.
-    fn acquire(&mut self, at_end: bool) -> Result<bool> {
-        loop {
-            let Some(sync_at) = self.find_sync(self.pos) else {
-                // keep the last seven bytes: a pattern might straddle the next push
-                let keep_from = self.buf.len().saturating_sub(7).max(self.pos);
-                self.skip_to(keep_from);
-                return Ok(false);
-            };
-            // A major sync sits four bytes into its unit. One nearer than
-            // that to where the search starts has no unit to give: the
-            // stream begins inside its header, or it is the major sync of
-            // the unit just refused, whose first byte the search has passed.
-            // It is still met and counted for what it is, here and nowhere
-            // else, but it is not locked onto: locking onto the second kind
-            // a byte late read a header out of the middle of the real one.
-            let unit_at = sync_at.checked_sub(4).filter(|&at| at >= self.pos);
-            if self.buf.len() - sync_at < MAJOR_SYNC_PROBE && !at_end {
-                if let Some(at) = unit_at {
-                    self.skip_to(at);
-                }
-                return Ok(false);
-            }
-            let pattern = u32::from_be_bytes([
-                self.buf[sync_at],
-                self.buf[sync_at + 1],
-                self.buf[sync_at + 2],
-                self.buf[sync_at + 3],
-            ]);
-            if self.format_sync.is_some_and(|f| f != pattern) {
-                // the other format's pattern inside a stream locked on one:
-                // four bytes met by chance, whatever follows them
-                self.stats.foreign_syncs += 1;
-                self.note_foreign_in_gap();
-                self.skip_to(sync_at + 1);
-                continue;
-            }
-            match (MajorSync::parse(&self.buf[sync_at..]), unit_at) {
-                (Ok(ms), Some(at)) if is_usable(&ms) => {
-                    self.skip_to(at);
-                    self.locked = true;
-                    self.substreams = Some(ms.substreams);
-                    // the first verified major sync names the format, TrueHD
-                    // (FBA) or DVD-Audio (FBB), for the rest of the stream
-                    self.format_sync = Some(pattern);
-                    return Ok(true);
-                }
-                // it verifies, and its unit begins before the search does, or
-                // it states substreams no stream has
-                (Ok(ms), _) if ms.crc_ok => self.skip_to(sync_at + 1),
-                (Ok(_), _) => {
-                    self.note_crc_failure();
-                    self.skip_to(sync_at + 1);
-                }
-                (Err(_), _) => self.skip_to(sync_at + 1),
-            }
-        }
-    }
-
-    /// Whether a whole access unit with a verified major sync begins in the
-    /// bytes behind the unit at the current position.
-    fn a_unit_follows(&self) -> bool {
-        let mut from = self.pos + 5;
-        while from < self.buf.len()
-            && let Some(sync_at) = self.find_sync(from)
-        {
-            from = sync_at + 1;
-            let unit = &self.buf[sync_at - 4..];
-            if MajorSync::pattern_at(&unit[4..]) == self.format_sync
-                && let Ok(header) = AuHeader::parse(unit)
-                && let Some(unit) = unit.get(..header.length_bytes())
-                && let Some(Ok(sync)) = unit.get(4..).map(MajorSync::parse)
-                && is_usable(&sync)
-                && header_parity_ok(unit, sync.len_bytes, sync.substreams)
-            {
-                return true;
-            }
-        }
-        false
-    }
-
     /// Returns the next access unit, or `Ok(None)` when more data is needed.
     pub fn next_unit(&mut self) -> Result<Option<Unit>> {
         self.next_unit_inner(false)
     }
 
     fn next_unit_inner(&mut self, at_end: bool) -> Result<Option<Unit>> {
-        loop {
-            if !self.locked {
-                if !self.acquire(at_end)? {
-                    return Ok(None);
-                }
-                if self.ever_locked {
-                    // kept across calls: the unit sync was found at may not
-                    // have all arrived yet
-                    self.resync_pending = true;
-                    self.stats.resyncs += 1;
-                    self.gap_here().resyncs += 1;
-                }
-                self.ever_locked = true;
-            }
-            if self.pending() < 4 {
-                return Ok(None);
-            }
-            let header = AuHeader::parse(&self.buf[self.pos..])?;
-            let len = header.length_bytes();
-            if len < 4 {
-                self.locked = false;
-                self.skip_to(self.pos + 1);
-                continue;
-            }
-            if self.pending() < len {
-                if at_end && self.a_unit_follows() {
-                    self.locked = false;
-                    self.skip_to(self.pos + 1);
-                    continue;
-                }
-                return Ok(None);
-            }
-            let start = self.pos;
-            let mut major_sync_len = 0;
-            let pattern = MajorSync::pattern_at(&self.buf[start + 4..]);
-            let has_major_sync = pattern.is_some() && pattern == self.format_sync;
-            let foreign = pattern.is_some() && !has_major_sync;
-            // A unit refused here is passed over by the search for sync,
-            // which starts a byte on and meets the pattern this unit holds
-            // three bytes later. What the pattern is, a major sync whose CRC
-            // fails or the other format's, is counted there, once; counting
-            // it here as well counted it twice.
-            if has_major_sync {
-                match MajorSync::parse(&self.buf[start + 4..start + len]) {
-                    Ok(ms) if is_usable(&ms) => {
-                        major_sync_len = ms.len_bytes;
-                        self.substreams = Some(ms.substreams);
-                    }
-                    _ => {
-                        self.locked = false;
-                        self.skip_to(start + 1);
-                        continue;
-                    }
-                }
-            }
-            let au = &self.buf[start..start + len];
-            if !self
-                .substreams
-                .is_some_and(|n| header_parity_ok(au, major_sync_len, n))
-            {
-                self.locked = false;
-                self.skip_to(start + 1);
-                continue;
-            }
-            let bytes = self.buf[start..start + len].to_vec();
-            self.pos = start + len;
-            self.stats.units += 1;
-            if has_major_sync {
-                self.stats.major_syncs += 1;
-            }
-            if foreign {
-                // valid framing that spells the other pattern: delivered
-                self.stats.foreign_syncs += 1;
-            }
-            return Ok(Some(Unit {
-                offset: self.base + start as u64,
-                bytes,
-                has_major_sync,
-                resynced: std::mem::take(&mut self.resync_pending),
-                gap_before: self.gap.take(),
-            }));
-        }
+        let mut at = Window {
+            buf: &self.buf,
+            base: self.base,
+            pos: self.pos,
+            stats: &mut self.stats,
+        };
+        let found = self.framer.next_frame(&mut at, at_end);
+        self.pos = at.pos;
+        Ok(found?.map(|frame| Unit {
+            offset: self.base + frame.range.start as u64,
+            bytes: self.buf[frame.range].to_vec(),
+            has_major_sync: frame.has_major_sync,
+            resynced: std::mem::take(&mut self.framer.resync_pending),
+            gap_before: self.framer.gap.take(),
+        }))
     }
 
     /// Flushes at end of stream: returns any complete units still buffered, then the
@@ -542,7 +602,7 @@ mod tests {
             got.push(u);
         }
         got.extend(ex.finish().unwrap().0);
-        assert_eq!(ex.format_sync, Some(crate::sync::SYNC_FBA));
+        assert_eq!(ex.framer.format_sync, Some(crate::sync::SYNC_FBA));
         assert_eq!(got.len(), 2 * units.len());
         assert_eq!(got[units.len()].bytes, units[0]);
         assert!(got[units.len()].has_major_sync);
@@ -565,7 +625,7 @@ mod tests {
         ex.push(&bytes);
         let first = ex.next_unit().unwrap().unwrap();
         assert!(first.has_major_sync);
-        assert_eq!(ex.format_sync, Some(SYNC_FBB));
+        assert_eq!(ex.framer.format_sync, Some(SYNC_FBB));
         let mut units = 1;
         while ex.next_unit().unwrap().is_some() {
             units += 1;
@@ -941,5 +1001,21 @@ mod tests {
             assert_eq!((stats.resyncs, stats.major_sync_crc_failures), (1, 0));
             assert_eq!(stats.skipped_bytes, odd.len() as u64);
         }
+    }
+
+    /// The parity of a header is that of its whole directory: what a unit too
+    /// short for it has of it is not judged, even where it adds up.
+    #[test]
+    fn a_directory_that_is_cut_has_no_parity() {
+        let whole = [0x0F, 0, 0, 0, 0x10, 0x10, 0x20, 0x20];
+        assert!(header_parity_ok(&whole[..6], 0, 1));
+        assert!(!header_parity_ok(&whole[..6], 0, 2));
+        assert!(!header_parity_ok(&whole[..7], 0, 2));
+        assert!(header_parity_ok(&whole, 0, 2));
+        // the first entry says that it has a second word
+        let extra = [0x0F, 0, 0, 0, 0x90, 0x90, 0x20, 0x20];
+        assert!(!header_parity_ok(&extra[..6], 0, 1));
+        assert!(header_parity_ok(&extra, 0, 1));
+        assert!(!header_parity_ok(&extra, 0, 2));
     }
 }

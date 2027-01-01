@@ -14,7 +14,7 @@
   that breaks a rule is reported by `verify`; decoding continues at the
   next point of synchronisation when that is possible.
 - Every behavioural claim needs evidence: a unit test with a hand-built
-  bitstream, or a measurement on real media recorded in `docs/evidence/`
+  bitstream, or a measurement on real media recorded in `docs/audit/evidence/`
   with the exact command. A clip is not a whole stream; describe the stream
   measured by what it is -- codec, presentations, duration, branches and the
   like -- and not by its title.
@@ -46,9 +46,8 @@ The real-media suite is opt-in: every test is `#[ignore]`d, so a plain
 `cargo test` never touches the media. Asking for `--ignored` is asking for the
 conformance suite, so a run that cannot reach the media **fails** rather than
 reporting a pass it did not earn. The work directory it expects holds `thd/`
-and `ec3/` (raw elementary streams), `ref-ffmpeg/` and `ref-truehdd/`
-(reference decodes), `clips/`, `out/` and `dee/`. Nothing in it is ever
-committed.
+and `ec3/` (raw elementary streams), `clips/`, and reference decodes in
+`ref-truehdd/`, `ref-drp/` and `ref-oar/`. Nothing in it is ever committed.
 
 ```text
 OADEC_MEDIA=<work directory> cargo test --release -p oadec-cli --test real -- --ignored
@@ -65,6 +64,5 @@ release artifact: a release binary is built on its own, with
 
 ## Commits
 
-One change per commit with a conventional prefix (`feat`, `fix`, `docs`,
-`test`, `chore`), a subject line under 72 characters and a body that says
-why. Line endings are LF.
+One change per commit, with a subject line under 72 characters that says what
+changed and a body that says why. Line endings are LF.

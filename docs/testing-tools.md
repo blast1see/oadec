@@ -163,7 +163,7 @@ default builds.
 # Fuzzing
 
 `crates/oadec-fuzz` holds what must be true of the parsers and decoders
-whatever bytes they are given, as twenty-one plain functions (twenty in `src/targets.rs`,
+whatever bytes they are given, as twenty-two plain functions (twenty-one in `src/targets.rs`,
 `verdict_parity` in `src/parity.rs`): the
 TrueHD extractor, the access-unit and segment parsers, the TrueHD decoder, the
 EMDF container in both its carriages, the OAMD and JOC payloads, and the frame
@@ -175,8 +175,10 @@ decoded in one pass (`truehd_multi`), a stream pushed in pieces
 (`truehd_threads`), the stages of a pass told the same units however its reads
 are cut (`pipeline_push`), records given to a spool and read back
 (`spool_merge`), the check of a finished DAMF set and of an ADM BWF file
-([`master-check`](master-check.md): `master_damf`, `master_adm`), and the reader
-of Matroska tracks, from a file and from a pipe (`mkv_demux`). The unit parser, the
+([`master-check`](master-check.md): `master_damf`, `master_adm`; the first also
+reads the set as `compare --metadata` does), the reader
+of Matroska tracks, from a file and from a pipe (`mkv_demux`), and that of MP4
+tracks (`mp4_demux`). The unit parser, the
 TrueHD decoder and the decode on threads are there twice, the second time on
 the input with its checksums put right first (below), which is what gets a changed field past
 the checksum over it and into the code behind. A function takes bytes
@@ -469,9 +471,9 @@ stream goes to every command that reads one, through the calls above, and
 - what holds no stream holds none for any command: the reports refuse it
   together, and nothing is delivered from it;
 - a fault `verify` finds is a fault to `verify --decode`, to `emdf` and
-  `oamd`, and to every delivery, which is faulty or was not made. The three
-  things the policy keeps out of the verdict of a delivery are the exception,
-  for a delivery alone;
+  `oamd`, and to every delivery, which is faulty or was not made. What
+  the policy keeps out of the verdict of a delivery is the exception, for a
+  delivery alone;
 - a fault of a delivery is one `verify --decode` finds;
 - `--decode` adds to `verify` what a decode shows and nothing else;
 - a declared loss is of the object outputs alone.

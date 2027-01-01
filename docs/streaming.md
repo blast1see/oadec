@@ -19,7 +19,8 @@ decoded, long before the stream has ended.
 A Matroska file can be piped in as it is (`oadec decode - -o film.wav <
 film.mkv`): what is read of it is one audio track, chosen as
 [`matroska.md`](matroska.md) says, and nothing else of the file is held. Below,
-the stream is then that track.
+the stream is then that track. So can an MP4 file whose list of tracks is
+before the media data ([`mp4.md`](mp4.md#from-a-pipe)).
 
 ## Which decode takes which path
 
@@ -343,7 +344,10 @@ sample. A library caller that never tells `DamfWriter` of its frames is not
 held to it: its events wait until the set is closed.
 
 `--joc-tap` (hidden, a measurement of the JOC decode) runs a second decode of
-the stream, so with it standard input is still taken whole.
+the stream, so with it standard input is still taken whole. A stream that
+begins with channels alone is refused by it; with `--joc-tap-leading-channels`
+(hidden) it begins at the first frame, as the reader below does under
+`leading_channels`.
 
 ## A render from standard input
 
@@ -515,8 +519,8 @@ split at frame group 11 (byte 18944): the JOC objects end, and the channels go o
 A set is what its own frames alone decode to, but for its first 1,215 samples,
 which can hold what the filter banks had of the part before it, and for the
 sequence of the dither, which runs on. The parts are laid out one by one as
-they come and nothing is held, so a file, a pipe and a track of a Matroska file
-give the same sets. A pipe is not read ahead. A file that begins with channels
+they come and nothing is held, so a file, a pipe and a track of a Matroska or
+MP4 file give the same sets. A pipe is not read ahead. A file that begins with channels
 alone is read a second time up to its first objects, for its metadata alone, so
 that one without any is refused before anything is decoded
 ([`joc.md`](joc.md#where-the-objects-end)). The loss reports are named as those
@@ -799,11 +803,15 @@ or after the final PCM if no group follows. JOC rows can arrive after the
 group that describes them.
 
 The `first_sample` of a finding is how many samples were delivered when it was
-told. For a TrueHD `Gap` that is its place. For a JOC `Gap` it is behind the
+told. The place of a `Gap` is its `at_sample`: the first sample of the unit it
+names, which is the `base_sample` of the metadata of that unit where it brings
+any. For TrueHD the two are one number. For JOC `first_sample` is behind the
 place, because the synthesis still holds samples of the groups before it, and
-before `Opened` the silence the stream begins with is not delivered yet. The
-place of a gap is the `base_sample` of the metadata of the unit it names, where
-that unit brings any.
+before `Opened` the silence the stream begins with is not delivered yet. Behind
+the last unit both are the samples delivered. Before the unit at which a JOC
+delivery stops, `at_sample` is where that unit would have begun, 256 samples
+past the last one delivered: the delay of the decoder, which a stop takes off
+the end as a file decode does.
 
 Damage is told and not muted. `oadec decode` mutes a burst after missing access
 units of a TrueHD stream ([After a loss](truehd.md#after-a-loss)) unless it is given
@@ -839,6 +847,61 @@ them, and every frame said to be damaged, a dependent E-AC-3 frame that would
 not decode among them: a stream with frames cut out of it cleanly can pass
 `oadec verify` and still end with `errors` above 0. Decoder counters are
 reported separately in `ObjectStats`.
+
+##### Channels before the first objects
+
+An E-AC-3 stream can begin with channels alone and have JOC objects later.
+`--render` plays the channels up to there; this reader refuses such a stream
+with `NoObjects`, unless it is asked for them:
+
+```rust
+let mut options = oadec_engine::object_stream::ObjectStreamOptions::default();
+options.leading_channels = true;
+```
+
+The columns of `Opened` are then those of the programme and, behind them, an
+`ObjectColumn::Channel` for each channel the objects are made of. A part with
+fewer channels leaves the others silent. Of one that has more in dependent
+substreams the independent substream is heard, which carries the whole sound,
+and each of its groups is told as `Damaged`. The PCM has the sound of the channels
+in those columns from the first sample on, with zeros in the columns of the
+programme, and crosses over to the objects by itself, in the 256 samples from
+the place where their metadata has them first. A receiver has three things to
+do:
+
+- play an `ObjectColumn::Channel` at its loudspeaker as it is. It has no id, no
+  metadata, no trim and no bed distribution. The columns a payload describes,
+  and its `matched_columns`, do not count it: a payload is of this programme
+  where its `matched_columns` and its `object_count` are both the number of the
+  columns that are no `Channel`. Any other stays off the timeline, which would
+  take the programme of a first one that came before the objects and refuse
+  theirs. The reader tells such a payload as `Damaged`, and those of the
+  objects not;
+- at the finding `ObjectsBegin`, which comes before the metadata that places the
+  objects, forget what was said of the elements: `timeline.current.clear()`, no
+  trims, no bed distribution;
+- let the first state of each element from its `at_sample` on hold at once. The
+  ramp from silence a renderer begins with would be a hole in the sound, as the
+  channels go out in the meantime. In `oadec-render` this and the point before
+  are `Renderer::begin_anew`, and the columns are `Renderer::add_channels`.
+
+What is played so is the render of the stream, but behind a payload of another
+programme before the first objects: `--render` takes that for the programme and
+has the objects silent. As without the option, a call delivers one part with
+objects: where they end it stops with `JocEnded`. Every channel of the
+independent substream before them has to be one the objects are made of: 5.1
+before objects made of 5.0 is not, for its LFE. Where the channels come to
+another it stops with `Columns`, and a stream that begins with one is refused
+with an error of decoding. So it is where a channel the objects are made of has
+no loudspeaker among those of the beds.
+
+The columns are known when the first objects are. Until then the syncframes of
+such a stream are held and nothing is delivered, a finding neither: 64 MiB with
+what is kept beside them, which is more than half an hour at 256 kb/s. Past that
+the call returns `ObjectsTooFar`. Where all of that is damage and no channels
+alone have come yet, it goes on as without the option. A stream of channels alone is `NoObjects` once
+it has ended or is known to be one. A stream that begins with objects is
+delivered as without the option and no later, and TrueHD does not know it.
 
 The reader sniffs up to 64 KiB before choosing the codec and bounds each
 subsequent read to 64 KiB. It can deliver data before EOF once the framer and
@@ -888,19 +951,31 @@ cargo run --release -p oadec-engine --example object_render -- input.thd output.
 
 It does what any renderer has to do with the three events:
 
-- `Opened`: an element of the panner for each column, in their order. For
-  TrueHD the timeline below is told the rate (`set_truehd_rate`), which sets
-  its clock at 88.2 and 96 kHz.
-- `Metadata`: the payload goes on an `oadec_spatial::Timeline`, with its
+- `Opened`: an element of the panner for each column, in their order, with the
+  id of `ObjectColumn::element_id`, and the timeline of
+  `ObjectConfig::timeline`: a new one at each call, on the clock of the PCM at
+  88.2 and 96 kHz too.
+- `Metadata`: the payload goes on that timeline, with its
   `base_sample` and `container_offset` and not its `first_sample`, which has
   the offsets in it already. The timeline gives each element's new state, the
   sample it begins at and the length of its ramp. An update that repeats the
   state of an element is no event: taken as one, it would begin a ramp under
   way again. A payload whose `matched_columns` says that it is of other columns
   than the PCM stays off the timeline, which takes the programme of the first
-  it is given and refuses every other. The trims and the bed distribution of
-  the payload apply from its `first_sample`.
+  it can and refuses every other. It takes none from a payload without an object
+  element, nor from a first one that is broken (`size_ok` is false) and
+  describes another number of columns: it refuses that one, and the next is the
+  first. The reader counts each payload the timeline of the configuration
+  refuses as damage. The trims and the bed distribution of a
+  payload apply from its `first_sample`, and those of a refused one not at all.
 - `Pcm`: the block is rendered as it comes. Its metadata was there before it.
+
+The id of `element_id` is the one the events of the timeline have, and leads
+from a column to them. It is no key of the column: the same channel of two beds
+has one id, an object of an intermediate spatial format has none and neither has
+a channel before the first objects, and from the 121st dynamic object on an id
+can be that of a bed channel outside 7.1.2. What names a column is the
+`ObjectColumn`.
 
 The panner is `oadec-render`; another one takes its place behind the same
 events. For an undamaged stream the output is held to that of
@@ -911,7 +986,9 @@ TrueHD stream needs the option named, because `--render` has
 [another timing](render.md#render-timing) by default. The example prints damage
 and does not mute it. It renders what the reader delivers, the object
 programme: an E-AC-3 stream that begins with a part of channels alone, which
-`--render` plays, is refused, and one whose objects end stops there.
+`--render` plays, is refused, because the example does not ask for the
+[channels before the first objects](#channels-before-the-first-objects), and one
+whose objects end stops there.
 
 The example exits with 0 for a stream rendered whole and without errors, and
 else with 1: also where the output is whole and the stream has damage, which
@@ -951,9 +1028,11 @@ Not promised:
 - the samples to the last bit: a correction of the decoder changes them;
 - the types that come from other crates of the workspace: `Oamd` and what is
   in it, `BedChannel`, `Branch`, `BranchConditions`, `TimingShortfall`,
-  `OnCrcError`, and `JocCompat` with its rules. Their fields and variants are
-  not held open, so an addition to one of them can break a receiver that names
-  them all.
+  `OnCrcError`, `Timeline` with its events, its errors (`ProgramError`) and what
+  its fields hold (`Program`, `WarpMode`, `LossLedger`, `TrimConfig`), and
+  `JocCompat` with its rules.
+  Their fields and variants are not held open, so an addition to one of them
+  can break a receiver that names them all.
 
 A change that breaks a receiver comes with a new minor version while the major
 version is 0, and with a new major version after that, never with a patch

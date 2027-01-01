@@ -23,6 +23,7 @@ mod au_eac3;
 mod author;
 mod catalog;
 mod compare;
+mod compare_metadata;
 mod eac3_fields;
 mod ecpl_inject;
 mod events;
@@ -47,7 +48,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory as _, FromArgMatches as _, Parser, Subcommand};
 
 use crate::args::TrimModeArg;
 use crate::args::{
@@ -63,7 +64,9 @@ use oadec_engine::eac3_objects::{JocCompat, JocLowBand, JocLowFir, JocOverrides,
 use oadec_engine::integrity::{Findings, Verdict};
 use oadec_engine::output::PcmForm;
 use oadec_engine::render::Target;
-use oadec_engine::source::{self, MkvTrack, STDIN, STDIN_NAME, Source, Tracks, Watcher};
+use oadec_engine::source::{
+    self, Container, ContainerTrack, STDIN, STDIN_NAME, Source, Tracks, Watcher,
+};
 use oadec_engine::stream::LayoutChange;
 use oadec_engine::{api, damf, decode, eac3, eac3_objects, emdf, oamd};
 use oadec_truehd::Severity;
@@ -74,12 +77,13 @@ use oadec_truehd::Severity;
 struct Cli {
     #[command(subcommand)]
     command: Command,
-    /// Matroska (.mkv, .mka) input: the track to read, by its TrackNumber,
-    /// which `oadec info FILE --tracks` lists; it is not the id that
-    /// mkvextract counts by. Without it the only TrueHD, AC-3 or E-AC-3
-    /// track is read, or, of several, the only one that is a default track;
-    /// where that names none, the tracks are listed (exit 2). An input that
-    /// is not Matroska refuses it.
+    /// Matroska (.mkv, .mka) or MP4 (.mp4, .m4a, .mov) input: the track to
+    /// read, by its TrackNumber or its track_ID, which `oadec info FILE
+    /// --tracks` lists; it is not the id that mkvextract counts by. Without
+    /// it the only TrueHD, AC-3 or E-AC-3 track is read, or, of several, the
+    /// only one that is a default track, in an MP4 file the only one that is
+    /// enabled; where that names none, the tracks are listed (exit 2). An
+    /// input that is neither refuses it.
     #[arg(
         long,
         global = true,
@@ -87,6 +91,33 @@ struct Cli {
         value_parser = clap::value_parser!(u64).range(1..)
     )]
     track: Option<u64>,
+}
+
+/// The commands that read no track ([`reads_no_track`]) and so refuse
+/// `--track`: their help leaves it out.
+const WITHOUT_TRACK: [&str; 9] = [
+    "thd-demux",
+    "eac3-fields",
+    "repair",
+    "eac3-ecpl-inject",
+    "eac3-joc-config",
+    "eac3-joc-offset",
+    "master-check",
+    "rules",
+    "atmos-author",
+];
+
+/// The command line of [`Cli`], with `--track` hidden where it is refused. It
+/// is still taken there, for the refusal to say why.
+fn command_line() -> clap::Command {
+    let cli = Cli::command();
+    let hidden = cli
+        .get_arguments()
+        .find(|arg| arg.get_id() == "track")
+        .map(|arg| arg.clone().hide(true));
+    WITHOUT_TRACK.into_iter().fold(cli, |cli, name| {
+        cli.mut_subcommand(name, |command| command.args(&hidden))
+    })
 }
 
 /// The longest length `--expected-seconds` takes, some 31 years.
@@ -112,8 +143,8 @@ enum Command {
     /// Print what a stream declares about itself.
     Info {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
-        /// either from standard input.
+        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with
+        /// a track of one; `-` reads any of them from standard input.
         file: PathBuf,
         /// Machine-readable JSON instead of text.
         #[arg(long)]
@@ -124,7 +155,7 @@ enum Command {
         /// names the ones it does (exit 2). A TrueHD stream refuses it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=7))]
         programme: Option<u8>,
-        /// List the tracks of a Matroska file instead: number, codec,
+        /// List the tracks of a Matroska or MP4 file instead: number, codec,
         /// language, name, UID, and which of them can be read.
         #[arg(long, conflicts_with = "programme")]
         tracks: bool,
@@ -132,8 +163,8 @@ enum Command {
     /// Check the integrity of every access unit or frame and report the failure counts.
     Verify {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
-        /// either from standard input.
+        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with
+        /// a track of one; `-` reads any of them from standard input.
         file: PathBuf,
         /// Machine-readable JSON instead of text.
         #[arg(long)]
@@ -211,8 +242,9 @@ enum Command {
     /// the place a finding of verify points to, opened up.
     Au {
         /// Raw TrueHD (.thd/.mlp), AC-3 or E-AC-3 (.ac3/.ec3/.eac3)
-        /// elementary stream, or Matroska (.mkv/.mka) with a track of one;
-        /// `-` reads TrueHD, raw or in Matroska, from standard input.
+        /// elementary stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov)
+        /// file with a track of one; `-` reads TrueHD, raw or in a file, from
+        /// standard input.
         file: PathBuf,
         /// Index of the access unit or frame, counted from 0 as verify counts
         /// them.
@@ -237,8 +269,8 @@ enum Command {
     /// Walk an AC-3, E-AC-3 or TrueHD stream, find the EMDF containers and report the metadata timing.
     Emdf {
         /// Raw AC-3, E-AC-3 (.ac3/.ec3/.eac3) or TrueHD (.thd/.mlp) elementary
-        /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
-        /// either from standard input.
+        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with
+        /// a track of one; `-` reads any of them from standard input.
         file: PathBuf,
         /// Machine-readable JSON instead of text.
         #[arg(long)]
@@ -250,8 +282,8 @@ enum Command {
     /// Parse every Object Audio Metadata payload and report what it carries.
     Oamd {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
-        /// either from standard input.
+        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with
+        /// a track of one; `-` reads any of them from standard input.
         file: PathBuf,
         /// Machine-readable JSON instead of text.
         #[arg(long)]
@@ -264,8 +296,8 @@ enum Command {
     /// write the object program as a DAMF set or ADM BWF file.
     Decode {
         /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
-        /// either from standard input.
+        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with
+        /// a track of one; `-` reads any of them from standard input.
         file: PathBuf,
         /// Output file, or `-` to write the samples to standard output as they
         /// are decoded (--format pcm or wav; see docs/streaming.md). Nothing
@@ -336,9 +368,10 @@ enum Command {
         /// stream's own trims as Dolby's renderer was measured to apply
         /// them). Bed channels are rendered as objects at their nominal
         /// positions and trimmed there, as Dolby's renderer was measured to,
-        /// where that was measured; elsewhere they are untrimmed, by table 6
-        /// (by BS.2127-1 clause 8 on 9.1.6). A stream without an object
-        /// programme is refused. For both TrueHD Atmos and E-AC-3 JOC, 2.0,
+        /// where that was measured; elsewhere they follow table 6, untrimmed
+        /// (on 9.1.6 BS.2127-1 clause 8, trimmed by the stream's own trims
+        /// alone, the LFE never). A stream without an object programme is
+        /// refused. For both TrueHD Atmos and E-AC-3 JOC, 2.0,
         /// 5.1, 5.1.2, 5.1.4, 7.1, 7.1.2, 7.1.4 and 9.1.6 passed exams against
         /// Dolby's renderer. Binaural is that 7.1.4 through the HRIR set given
         /// with --hrir, not Dolby's headphone sound. See docs/render.md for
@@ -427,10 +460,10 @@ enum Command {
         #[arg(long)]
         metadata_only: bool,
 
-        /// DAMF: write the coded bed channels only instead of the full 7.1.2 bed.
+        /// DAMF/ADM: write the coded bed channels only instead of the full 7.1.2 bed.
         #[arg(long)]
         no_bed_conform: bool,
-        /// DAMF: write every metadata update as an event, even unchanged ones.
+        /// DAMF/ADM: write every metadata update as an event, even unchanged ones.
         #[arg(long)]
         all_events: bool,
         /// ADM: write the creator string that the Dolby validators and encoders
@@ -578,6 +611,11 @@ enum Command {
         /// unchanged.
         #[arg(long, hide = true, value_name = "DIR")]
         joc_tap: Option<PathBuf>,
+        /// JOC measurement: under --joc-tap, take a stream that begins with
+        /// channels alone from its first frame on, as a render does. Without
+        /// this the tap refuses such a stream.
+        #[arg(long, hide = true, requires = "joc_tap")]
+        joc_tap_leading_channels: bool,
         /// PCM/WAV/CAF/W64: what to do when the channels or the sampling
         /// frequency change in the middle of the stream. stop: end the output
         /// at the unit that changed (exit 7), which is what a decode to standard
@@ -665,15 +703,16 @@ enum Command {
         json: bool,
     },
     /// Decode and compare sample by sample with a reference PCM file (TrueHD: integer
-    /// formats; E-AC-3: 32-bit float, judged on the SNR because decoders dither).
+    /// formats; E-AC-3: 32-bit float, judged on the SNR because decoders dither), or,
+    /// with --metadata, the object metadata of two files.
     Compare {
-        /// Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
-        /// stream, or Matroska (.mkv/.mka) with a track of one; `-` reads
-        /// either from standard input.
+        /// With --metadata also the .atmos file of a DAMF set. Raw TrueHD (.thd/.mlp) or AC-3 / E-AC-3 (.ac3/.ec3) elementary
+        /// stream, or a Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with
+        /// a track of one; `-` reads any of them from standard input.
         file: PathBuf,
         /// Reference PCM file (headerless, interleaved).
-        #[arg(short, long)]
-        reference: PathBuf,
+        #[arg(short, long, required_unless_present = "metadata")]
+        reference: Option<PathBuf>,
         /// TrueHD: presentation to decode; 2 when absent.
         #[arg(short, long)]
         presentation: Option<usize>,
@@ -719,12 +758,15 @@ enum Command {
         /// names the ones it does (exit 2). A TrueHD stream refuses it.
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(0..=7))]
         programme: Option<u8>,
+        #[command(flatten)]
+        objects: compare_metadata::Args,
     },
     /// Print the side information of one E-AC-3 frame, block by block.
     #[command(hide = true)]
     Eac3Blocks {
-        /// Raw E-AC-3 (.ec3/.eac3/.ac3) elementary stream, or Matroska
-        /// (.mkv/.mka) with a track of one; `-` reads either from standard
+        /// Raw E-AC-3 (.ec3/.eac3/.ac3) elementary stream, or a
+        /// Matroska (.mkv/.mka) or MP4 (.mp4/.m4a/.mov) file with a track of one;
+        /// `-` reads any of them from standard
         /// input.
         file: PathBuf,
         /// Index of the frame group (an independent substream and the
@@ -899,34 +941,34 @@ const JOC_TAP_IS_ONE_OUTPUT: &str = "--joc-tap reads the objects of one output, 
 /// Exit code when a verification finds non-conformance.
 const EXIT_NONCONFORMANT: u8 = 7;
 
-/// Matroska in a run: the track `--track` names, whether the command is one
-/// that reads tracks, and the one that is read.
+/// The track of a file in a run: the one `--track` names, whether the command
+/// is one that reads tracks, and the one that is read.
 #[derive(Default)]
-struct OfMatroska {
+struct OfTrack {
     wanted: Option<u64>,
     reads: bool,
-    read: Option<MkvTrack>,
+    read: Option<ContainerTrack>,
 }
 
 thread_local! {
-    static MATROSKA: RefCell<OfMatroska> = RefCell::default();
+    static TRACK: RefCell<OfTrack> = RefCell::default();
 }
 
 fn track_wanted() -> Option<u64> {
-    MATROSKA.with_borrow(|of| of.wanted)
+    TRACK.with_borrow(|of| of.wanted)
 }
 
-/// The track of a Matroska file the run reads, if it reads one.
-fn track_read() -> Option<MkvTrack> {
-    MATROSKA.with_borrow(|of| of.read.clone())
+/// The track of a file the run reads, if it reads one.
+fn track_read() -> Option<ContainerTrack> {
+    TRACK.with_borrow(|of| of.read.clone())
 }
 
 /// The run reads `track`, and says so. Every way to a track goes through
-/// here, and it is closed to a command [`check_matroska`] has not let in.
+/// here, and it is closed to a command [`check_track`] has not let in.
 #[allow(clippy::print_stderr, reason = "printing is what this one is for")]
-fn reading(track: &MkvTrack) -> anyhow::Result<()> {
-    MATROSKA.with_borrow_mut(|of| {
-        anyhow::ensure!(of.reads, "this command reads no Matroska file");
+fn reading(track: &ContainerTrack) -> anyhow::Result<()> {
+    TRACK.with_borrow_mut(|of| {
+        anyhow::ensure!(of.reads, "this command reads no track of a file");
         of.read = Some(track.clone());
         eprintln!("{}", track.line());
         Ok(())
@@ -967,7 +1009,7 @@ struct Opened {
     /// What reports call it.
     name: String,
     watcher: Arc<dyn Watcher>,
-    track: Option<MkvTrack>,
+    track: Option<ContainerTrack>,
 }
 
 /// What a command reads of `file`, or of standard input without one, which it
@@ -999,22 +1041,22 @@ fn opened(
     })
 }
 
-/// Why `command` does not read Matroska, and the file it names; `None` for a
-/// command that does. A new command has to be put on one side or the other.
-fn reads_no_matroska(command: &Command) -> Option<(Option<&Path>, &'static str)> {
+/// Why `command` reads no track of a file, and the file it names; `None` for
+/// a command that does. A new command has to be put on one side or the other.
+fn reads_no_track(command: &Command) -> Option<(Option<&Path>, &'static str)> {
     const REWRITES: &str = "the command writes the bytes of a raw stream again with some of them \
-         changed, and does not write Matroska; extract the track first";
+         changed, and does not write Matroska or MP4; extract the track first";
     match command {
         Command::ThdDemux { file, .. } => Some((
             Some(file),
             "the command takes apart a dump in which the units of two streams follow each other, \
-             and a track of a Matroska file is one stream; extract the track first",
+             and a track of a Matroska or MP4 file is one stream; extract the track first",
         )),
         Command::Eac3Fields { file, .. } => Some((
             Some(file),
             "the command says where in the file the parts of a frame are, for tools that change \
-             them there, and a place in a track is not that place in the Matroska file; extract \
-             the track first",
+             them there, and a place in a track is not that place in the Matroska file or MP4 \
+             file; extract the track first",
         )),
         Command::Repair { file, .. }
         | Command::Eac3EcplInject { file, .. }
@@ -1039,33 +1081,34 @@ fn reads_no_matroska(command: &Command) -> Option<(Option<&Path>, &'static str)>
     }
 }
 
-/// Refuses a Matroska file, or a track of one, to a command that reads none,
+/// Refuses a file with tracks, or a track of one, to a command that reads none,
 /// and lets the others read a track.
-fn check_matroska(command: &Command) -> anyhow::Result<()> {
-    let Some((file, why)) = reads_no_matroska(command) else {
-        MATROSKA.with_borrow_mut(|of| of.reads = true);
+fn check_track(command: &Command) -> anyhow::Result<()> {
+    let Some((file, why)) = reads_no_track(command) else {
+        TRACK.with_borrow_mut(|of| of.reads = true);
         return Ok(());
     };
     anyhow::ensure!(track_wanted().is_none(), "--track does not apply: {why}");
     let Some(file) = file else {
         return Ok(());
     };
-    if source::is_matroska_file(file) {
-        return Err(no_matroska(&file.display().to_string(), why));
+    if let Some(of) = Container::of_file(file) {
+        return Err(not_read(of, &file.display().to_string(), why));
     }
     Ok(())
 }
 
-/// The refusal of the Matroska file `name`, and `why`.
-fn no_matroska(name: &str, why: &str) -> anyhow::Error {
-    anyhow::anyhow!("{name} is a Matroska file, which this command does not read: {why}")
+/// The refusal of the file `name`, which is of the kind `of`, and `why`.
+fn not_read(of: Container, name: &str, why: &str) -> anyhow::Error {
+    let a = if of == Container::Mp4 { "an" } else { "a" };
+    anyhow::anyhow!("{name} is {a} {of} file, which this command does not read: {why}")
 }
 
-/// The raw stream `command` names, which reads no Matroska: a file, which
-/// [`check_matroska`] has looked at, or a pipe, by `-` or by its name, which is
+/// The raw stream `command` names, which reads no track: a file, which
+/// [`check_track`] has looked at, or a pipe, by `-` or by its name, which is
 /// looked at here, where its first bytes are kept.
 fn raw_stream(command: &Command) -> anyhow::Result<Source> {
-    let (file, why) = reads_no_matroska(command)
+    let (file, why) = reads_no_track(command)
         .and_then(|(file, why)| Some((file?, why)))
         .context("the command names no raw stream")?;
     let (name, pipe) = if file.as_os_str() == STDIN {
@@ -1083,15 +1126,15 @@ fn raw_stream(command: &Command) -> anyhow::Result<Source> {
         Source::once(&*name, pipe).map_err(|e| oadec_engine::pipeline::read_error(&name, e))?;
     let mut head = Vec::new();
     source.open()?.take(8).read_to_end(&mut head)?;
-    if source::is_matroska(&head) {
-        return Err(no_matroska(&name, why));
+    if let Some(of) = Container::of(&head) {
+        return Err(not_read(of, &name, why));
     }
     recorded(source.watched(progress::unmeasured()))
 }
 
 /// Writes a report of the stream: as text with `print`, or, where JSON is
 /// asked for, what `json` gives, in one line where `compact`. A report of a
-/// track of a Matroska file has the track with it, and what is wrong with the
+/// track of a file has the track with it, and what is wrong with the
 /// file: `faulty` is the last word of a text on a stream with faults. Where
 /// there is no report, `print` says so on standard error, and nothing is
 /// written.
@@ -1130,7 +1173,8 @@ fn print_report(
     let stream = verdict.map_or(&*text, |(stream, _)| stream);
     writeln!(
         out,
-        "{stream}Matroska file:     {}",
+        "{stream}{:<19}{}",
+        format!("{} file:", track.container()),
         findings.entries().join(", ")
     )?;
     if verdict.is_some() {
@@ -1149,7 +1193,7 @@ struct AsReport {
 
 /// Tells the log of events what is wrong with the file `track` is read from,
 /// and the record of the run that there is something.
-fn tell_of_the_file(track: &MkvTrack) {
+fn tell_of_the_file(track: &ContainerTrack) {
     if !track.is_faulty() {
         return;
     }
@@ -1163,7 +1207,7 @@ fn tell_of_the_file(track: &MkvTrack) {
     }
 }
 
-/// Says what was found of the Matroska file the run read, and gives the
+/// Says what was found of the file whose track the run read, and gives the
 /// findings of it, none where it read none.
 fn say_the_file(err: &mut dyn std::io::Write) -> std::io::Result<Findings> {
     let mut findings = Findings::default();
@@ -1178,7 +1222,7 @@ fn say_the_file(err: &mut dyn std::io::Write) -> std::io::Result<Findings> {
 }
 
 /// The exit code of a command that reports, where the stream was found to be
-/// `clean`: a Matroska file that is cut or damaged fails it as well.
+/// `clean`: a file that is cut or damaged fails it as well.
 fn exit_of(clean: bool, err: &mut dyn std::io::Write) -> anyhow::Result<ExitCode> {
     let file = say_the_file(err)?;
     if !file.is_clean() {
@@ -1192,7 +1236,7 @@ fn exit_of(clean: bool, err: &mut dyn std::io::Write) -> anyhow::Result<ExitCode
 }
 
 /// The exit code of a delivery with `verdict` on the stream, and the last word
-/// on it, what was found of a Matroska file among it.
+/// on it, what was found of the file of a track among it.
 #[allow(clippy::print_stderr, reason = "printing is what this one is for")]
 fn delivered(verdict: Verdict, err: &mut dyn std::io::Write) -> anyhow::Result<ExitCode> {
     let file = say_the_file(err)?;
@@ -1307,6 +1351,7 @@ fn run_eac3_objects(
         written.write_loss_report()?;
         report.finish_with(
             source,
+            input,
             Some(written.output_report()),
             options.loss_report.as_deref(),
             written.findings(),
@@ -1392,10 +1437,11 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
-    let cli = Cli::parse_from(args);
-    MATROSKA.set(OfMatroska {
+    let cli = Cli::from_arg_matches(&command_line().get_matches_from(args))
+        .unwrap_or_else(|e| e.format(&mut command_line()).exit());
+    TRACK.set(OfTrack {
         wanted: cli.track,
-        ..OfMatroska::default()
+        ..OfTrack::default()
     });
     let mut event_paths = Vec::new();
     outcome::start(&cli.command);
@@ -1441,7 +1487,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
     } else {
         &mut stdout
     };
-    check_matroska(&command)?;
+    check_track(&command)?;
     match command {
         Command::Info {
             file,
@@ -1634,6 +1680,7 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             joc_phase,
             joc_low_fir,
             joc_tap,
+            joc_tap_leading_channels,
             on_layout_change,
             json,
             report,
@@ -2290,12 +2337,11 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                                     // one is the decode it always was.
                                     if let Some(dir) = &joc_tap {
                                         use std::io::Write as _;
-                                        eac3_objects::tap_to_dir(
-                                            &source,
-                                            dir,
-                                            &options,
-                                            eac3_objects::TapOptions::compat(joc_compat),
-                                        )?;
+                                        let measure = eac3_objects::TapOptions {
+                                            leading_channels: joc_tap_leading_channels,
+                                            ..eac3_objects::TapOptions::compat(joc_compat)
+                                        };
+                                        eac3_objects::tap_to_dir(&source, dir, &options, measure)?;
                                         writeln!(err, "joc tap: {}", dir.display())?;
                                     }
                                     Ok(verdict)
@@ -2412,6 +2458,9 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
                 ExitCode::from(EXIT_NONCONFORMANT)
             }
         }),
+        Command::Compare { file, objects, .. } if objects.metadata.is_some() => {
+            compare_metadata::run(&file, &objects, out, err).and_then(|equal| exit_of(equal, err))
+        }
         Command::Compare {
             file,
             reference,
@@ -2427,7 +2476,9 @@ fn execute(command: Command) -> anyhow::Result<ExitCode> {
             ecpl_spec,
             worst,
             programme,
+            ..
         } => {
+            let reference = reference.context("--reference names a file")?;
             let equal = stream_named(&file).and_then(|source| {
                 let ac3 = eac3::is_eac3(&source).unwrap_or(false);
                 // An option that reads as applied while changing nothing is a
@@ -2560,6 +2611,50 @@ mod mkv;
 mod tests {
     use super::*;
 
+    /// `--track` is in the help of every command that reads a track, and of
+    /// no other.
+    #[test]
+    fn r21_p10_the_help_has_the_track_where_it_is_read() {
+        let lines = [
+            "info f",
+            "verify f",
+            "au f --index 0",
+            "emdf f",
+            "oamd f",
+            "decode f -o o",
+            "compare f --reference g",
+            "eac3-blocks f --frame 0",
+            "eac3-fields f --json",
+            "atmos-author f -o o",
+            "thd-demux f -o o",
+            "eac3-ecpl-inject f -o o",
+            "eac3-joc-config f -o o --dmx-config 0",
+            "eac3-joc-offset f -o o --offset-ts-bits 0",
+            "repair f -o o",
+            "master-check f",
+            "rules",
+        ];
+        let mut told = Vec::new();
+        for line in lines {
+            let line: Vec<&str> = std::iter::once("oadec").chain(line.split(' ')).collect();
+            let reads = reads_no_track(&Cli::try_parse_from(&line).unwrap().command).is_none();
+            for long in ["-h", "--help"] {
+                let help = command_line().try_get_matches_from(["oadec", line[1], long]);
+                let help = help.unwrap_err().to_string();
+                assert!(help.contains("Usage: oadec"), "{help}");
+                assert_eq!(help.contains("--track <N>"), reads, "{help}");
+            }
+            told.push(line[1].to_owned());
+        }
+        let commands = Cli::command();
+        let mut all: Vec<_> = commands.get_subcommands().map(|c| c.get_name()).collect();
+        all.sort_unstable();
+        told.sort_unstable();
+        assert_eq!(told, all, "a command without a line here");
+        let own = command_line().render_help().to_string();
+        assert!(own.contains("--track <N>"), "{own}");
+    }
+
     /// A track is out of reach of a command that is not on the list of those
     /// that read one, whichever way it goes for it.
     #[test]
@@ -2578,11 +2673,11 @@ mod tests {
                 once.is_ok(),
             ]
         };
-        MATROSKA.set(OfMatroska::default());
+        TRACK.set(OfTrack::default());
         assert_eq!(reach(), [false; 3]);
         assert!(track_read().is_none());
         let line = ["oadec", "info", "film"];
-        check_matroska(&Cli::parse_from(line).command).unwrap();
+        check_track(&Cli::parse_from(line).command).unwrap();
         assert_eq!(reach(), [true; 3]);
         std::fs::remove_file(film).unwrap();
     }

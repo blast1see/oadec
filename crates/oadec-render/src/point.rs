@@ -42,6 +42,27 @@ fn axis_gain(this: f64, others: impl Iterator<Item = f64>) -> f64 {
     }
 }
 
+/// The steps of a room axis in the measured `player` render.
+const PLAYER_STEPS: f64 = 32_768.0;
+
+/// The last step before 1: the right and the back wall, and the highest place
+/// a trim is worked out for.
+pub(crate) const LAST_STEP: f64 = 1.0 - 1.0 / PLAYER_STEPS;
+
+/// `position` on the steps the `player` render was measured to pan with
+/// (docs/render.md, "The position steps and the trim of `player`"): each room
+/// axis, 0 to 1 from the left wall, the front wall and ear level, to the
+/// nearest 1/32768, half a step up. The right and the back wall are the last
+/// step before 1, the ceiling is 1.
+pub(crate) fn on_player_steps([x, y, z]: [f64; 3]) -> [f64; 3] {
+    let step = |v: f64, last: f64| ((v * PLAYER_STEPS + 0.5).floor() / PLAYER_STEPS).min(last);
+    [
+        2.0 * step(f64::midpoint(x, 1.0), LAST_STEP) - 1.0,
+        1.0 - 2.0 * step((1.0 - y) / 2.0, LAST_STEP),
+        step(z, 1.0),
+    ]
+}
+
 /// A point panner for a fixed set of loudspeaker positions.
 #[derive(Debug, Clone)]
 pub struct PointPanner {
@@ -58,6 +79,24 @@ impl PointPanner {
             positions,
             relative,
         }
+    }
+
+    /// The panner of the same loudspeakers [`on_player_steps`]. Its sources
+    /// go on the steps too: one at the wall would be past the loudspeaker
+    /// there otherwise. The loudspeakers `halfway`, the side pair of 5.1.2
+    /// and 5.1.4, are where twice the way from the front is the back wall's
+    /// step: half a step before the middle of the room.
+    pub(crate) fn with_player_steps(&self, halfway: &[usize]) -> Self {
+        let mut positions: Vec<_> = self
+            .positions
+            .iter()
+            .copied()
+            .map(on_player_steps)
+            .collect();
+        for &k in halfway {
+            positions[k][1] = 1.0 - LAST_STEP;
+        }
+        Self::new(positions)
     }
 
     /// Loudspeakers of the panner.
@@ -338,6 +377,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The steps of `player`, from the left wall, the front wall and ear
+    /// level: the nearest one, half a step up, and the walls the step before 1
+    /// where the ceiling is 1.
+    #[test]
+    fn a_position_goes_to_the_nearest_player_step() {
+        let room = |[x, y, z]: [f64; 3]| [2.0 * x - 1.0, 1.0 - 2.0 * y, z];
+        let step = |k: f64| k / 32_768.0;
+        for (at, on) in [
+            (0.0, 0.0),
+            (0.499, 0.0),
+            (0.5, 1.0),
+            (1000.499, 1000.0),
+            (1000.5, 1001.0),
+            (1001.499, 1001.0),
+            (32_766.5, 32_767.0),
+        ] {
+            let got = on_player_steps(room([step(at); 3]));
+            assert_eq!(got, room([step(on); 3]), "{at}");
+        }
+        let wall = step(32_767.0);
+        assert_eq!(on_player_steps(room([1.0; 3])), room([wall, wall, 1.0]));
+        assert_eq!(on_player_steps(room([0.0; 3])), [-1.0, 1.0, 0.0]);
     }
 
     /// A layer of one row (the top of 5.1.2) plays a source in it whatever
