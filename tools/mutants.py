@@ -2669,11 +2669,10 @@ MUTANTS = [
      '''            on_gap(base, true, pos as u64);
             sync_errors += 1;''',
      '''            on_gap(base, true, pos as u64);'''),
-    ('a buffer without a sync word given up and the cursor left where it was',
+    ('a buffer without a sync word given up and the cursor left behind',
      'crates/oadec-engine/src/eac3.rs',
-     '''            buf.clear();
-            at = 0;''',
-     '''            buf.clear();'''),
+     '            at += none;\n',
+     '            at += none.min(4096);\n'),
     ('a frame with no sync word behind it taken all the same',
      'crates/oadec-engine/src/eac3.rs',
      '''        if !next_ok {
@@ -17795,6 +17794,18 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
      'crates/oadec-eac3/src/program.rs',
      '                        if group.members.len() < 2 {',
      '                        if true {'),
+    ('r22-p6-a-sync-word-cut-by-a-read-is-skipped',
+     'crates/oadec-engine/src/eac3.rs',
+     'window.len() - usize::from(!ends && window.ends_with(&[0x0B]))',
+     'window.len() - usize::from(ends && false)'),
+    ('r22-p6-the-last-byte-of-a-stream-is-not-skipped',
+     'crates/oadec-engine/src/eac3.rs',
+     'usize::from(!ends && window.ends_with(&[0x0B]))',
+     'usize::from(window.ends_with(&[0x0B]))'),
+    ('r22-p6-a-sync-word-cut-in-what-arrives-is-skipped',
+     'crates/oadec-engine/src/eac3.rs',
+     'let none = without_sync(self.bytes(lo, end), self.eof);',
+     'let none = end - lo;'),
 ]
 
 
