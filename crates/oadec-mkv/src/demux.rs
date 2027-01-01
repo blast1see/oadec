@@ -207,7 +207,11 @@ impl Head {
                     clusters = true;
                     break;
                 }
-                Some(Home::Root) if end.is_none() => break,
+                // the next file: what a `SeekHead` names there is not of this
+                Some(Home::Root) if end.is_none() => {
+                    self.segment.end = Some(header.at);
+                    break;
+                }
                 Some(Home::Segment | Home::Anywhere) | None => {}
                 Some(_) => return Err(Error::damaged(header.at, Fault::Misplaced)),
             }

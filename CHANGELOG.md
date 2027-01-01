@@ -6,6 +6,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.24.0] - 2027-01-01
+
 ### Breaking
 
 - `oadec_spatial::ProgramError` has a variant more, `BrokenFirst`: a `match`
@@ -156,6 +158,10 @@ Semantic Versioning.
 - `object_stream` counts every payload an object decode counts as an error as
   damage, and refuses a first payload that moves a column as the decode does
   (`ColumnMismatch`).
+- A Matroska file without a list of tracks, whose `Segment` is of unknown size
+  and has another file behind it, is refused for that by name as it is from a
+  pipe. A `SeekHead` was followed into the other file. Such a file gave no sound
+  before either.
 - The warning that a Matroska file goes on after its end is not lost where the
   track is read again and that reader stops at its last byte.
 - `decode --format damf`, `--format adm` and `--render` with `--report FILE`

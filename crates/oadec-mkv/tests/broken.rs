@@ -710,6 +710,30 @@ fn a_list_that_is_not_there_is_not_said_to_come_later() {
     assert!(matches!(error, Error::TracksAfterClusters));
 }
 
+/// A `Segment` of unknown size ends where the next file begins, and what a
+/// `SeekHead` names behind that is none of its own, whole or cut: a file and a
+/// pipe say the same of it.
+#[test]
+fn a_list_of_tracks_in_the_next_file_is_not_looked_for() {
+    let len = el(SEEK_HEAD, &seek(TRACKS, 0)).len() as u64;
+    let next = segment(&[el(TRACKS, &ac3()), cluster(0, &[plain(b"x")])]);
+    let tracks = next.windows(4).position(|id| id == TRACKS.to_be_bytes());
+    let at = len + tracks.unwrap() as u64;
+    let own = [
+        ebml(),
+        el_unknown(SEGMENT, &el(SEEK_HEAD, &seek(TRACKS, at))),
+    ]
+    .concat();
+    let joined = [own, next].concat();
+    let cut = joined.len() - cluster(0, &[plain(b"x")]).len() - 1;
+    for file in [&joined[..], &joined[..cut]] {
+        let error = Demux::probe_seekable(Cursor::new(file)).unwrap_err();
+        assert_eq!(fault(&error), Fault::NoTracks);
+        let error = Demux::probe(file).unwrap_err();
+        assert_eq!(fault(&error), Fault::NoTracks);
+    }
+}
+
 /// A loop is no matter where `Tracks` stands before the clusters, and an
 /// index is passed over: it is not even looked into.
 #[test]
