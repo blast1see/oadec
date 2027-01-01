@@ -1344,6 +1344,9 @@ pub struct ProgramDecoder {
     /// Under [`LayoutPolicy::Follow`], the substreams of the group closed
     /// last, to tell which one has left the programme.
     last_members: Vec<usize>,
+    /// The groups from which a substream is gone, and the substream: what it
+    /// was like is forgotten when such a group comes out, not before.
+    gone: VecDeque<(u64, usize)>,
     core_tail: Vec<(ChannelLoc, f32)>,
     layout: Option<ProgramLayout>,
     stats: ProgramStats,
@@ -1423,6 +1426,7 @@ impl ProgramDecoder {
             program: None,
             seen: 0,
             last_members: Vec::new(),
+            gone: VecDeque::new(),
             core_tail: Vec::new(),
             layout: None,
             stats: ProgramStats::default(),
@@ -2221,7 +2225,7 @@ impl ProgramDecoder {
             let sub = &mut self.subs[s];
             sub.dec = dec;
             sub.inflight.clear();
-            sub.crc_concealed = false;
+            self.gone.push_back((g.index, s));
         }
         Ok(())
     }
@@ -2453,6 +2457,9 @@ impl ProgramDecoder {
     fn merge(&mut self, g: &GroupSlot, core: usize) -> Option<Merged> {
         let mut parts: Vec<Part> = Vec::with_capacity(g.members.len());
         let mut transitions = Vec::new();
+        while let Some((_, s)) = self.gone.pop_front_if(|(from, _)| *from <= g.index) {
+            self.subs[s].crc_concealed = false;
+        }
         for &s in &g.members {
             let sub = &mut self.subs[s];
             let key = sub.key;
