@@ -17538,7 +17538,9 @@ pub const ELEMENT_EXTENDED_OBJECT: u8 = 2;'''),
     ('r22-p2-a-substream-damaged-before-the-objects-is-not-told',
      'crates/oadec-engine/src/eac3_objects.rs',
      '                tell_damage(frame, true, faults, out)?;\n                self.silenced',
-     '                out.damaged(unit, faults + u64::from(frame.unresolved_crc), BAD_PAYLOAD)?;\n                self.silenced'),
+     '                let unresolved = u64::from(frame.unresolved_crc);\n'
+     '                out.damaged(unit, unresolved, "E-AC-3 CRC failure without a substream identity")?;\n'
+     '                out.damaged(unit, faults, BAD_PAYLOAD)?;\n                self.silenced'),
     ('r22-p2-a-refusal-does-not-name-a-damaged-substream',
      'crates/oadec-engine/src/eac3_objects.rs',
      '                    tell_damage(frame, true, faults, out)?;\n                    return Err',
