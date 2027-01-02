@@ -3532,6 +3532,8 @@ mod tests {
         std::fs::write(&stream, b"another").unwrap();
         let link = dir.join("link");
         if let Err(why) = std::os::windows::fs::symlink_file(&stream, &link) {
+            // CI can make links: there this test must not pass untested.
+            assert!(std::env::var_os("CI").is_none(), "no symbolic link: {why}");
             eprintln!("not tested, no symbolic link can be made here: {why}");
         } else {
             assert!(refused(&OutputGuard::for_input(&input).unwrap(), &link));
