@@ -6,6 +6,8 @@ Semantic Versioning.
 
 ## [Unreleased]
 
+## [0.24.1] - 2027-01-02
+
 ### Changed
 
 - The example `object_render` plays the channels an E-AC-3 stream has before its
