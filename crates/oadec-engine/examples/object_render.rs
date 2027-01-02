@@ -18,8 +18,9 @@ use std::{
 
 use anyhow::{Result, bail, ensure};
 use oadec_engine::object_stream::{
-    CarrierCrc, OamdRef, ObjectBlock, ObjectColumn, ObjectConfig, ObjectEnd, ObjectEvent,
-    ObjectFinding, ObjectSink, ObjectStreamOptions, SinkResult, Timeline, decode_object_reader,
+    CarrierCrc, OamdRef, ObjectBlock, ObjectCodec, ObjectColumn, ObjectConfig, ObjectEnd,
+    ObjectEvent, ObjectFinding, ObjectSink, ObjectStreamOptions, SinkResult, Timeline,
+    decode_object_reader,
 };
 use oadec_render::{Element, ElementSpec, RenderError, Renderer, Trims, layout};
 
@@ -36,6 +37,9 @@ pub struct Speakers<W> {
     renderer: Option<Renderer>,
     input: Vec<f32>,
     output: Vec<f32>,
+    /// The columns of the programme, and whether it is one of JOC objects.
+    columns: usize,
+    joc: bool,
 }
 
 impl<W: Write> Speakers<W> {
@@ -46,15 +50,19 @@ impl<W: Write> Speakers<W> {
             renderer: None,
             input: Vec::new(),
             output: Vec::new(),
+            columns: 0,
+            joc: false,
         }
     }
 
     /// An element to a column, in the order of the columns. The ids are those
-    /// [`Timeline`] gives its events.
+    /// [`Timeline`] gives its events. Behind them are the channels that play
+    /// before the first objects, each at its loudspeaker as it is.
     fn open(&mut self, config: &ObjectConfig) -> Result<()> {
         let elements: Vec<ElementSpec> = config
             .columns
             .iter()
+            .filter(|column| !matches!(column, ObjectColumn::Channel { .. }))
             .map(|column| ElementSpec {
                 id: column.element_id(),
                 kind: match *column {
@@ -69,11 +77,19 @@ impl<W: Write> Speakers<W> {
         self.timeline = config.timeline();
         let speakers = layout("7.1.4").expect("a layout of the renderer");
         // an element comes in from silence over the ramp of its first state
-        self.renderer = Some(Renderer::new(speakers, &elements)?.with_initial_ramp());
+        let mut renderer = Renderer::new(speakers, &elements)?.with_initial_ramp();
+        let channels = config.columns.iter().filter_map(|column| match *column {
+            ObjectColumn::Channel { channel } => Some(channel),
+            _ => None,
+        });
+        renderer.add_channels(&channels.collect::<Vec<_>>());
+        self.renderer = Some(renderer);
+        self.columns = elements.len();
+        self.joc = config.codec == ObjectCodec::Eac3Joc;
         eprintln!(
             "{} Hz, {} columns to {}",
             config.sample_rate,
-            elements.len(),
+            config.columns.len(),
             speakers.names().join(" ")
         );
         Ok(())
@@ -84,9 +100,12 @@ impl<W: Write> Speakers<W> {
     fn update(&mut self, update: &OamdRef<'_>) -> Result<()> {
         let renderer = self.renderer.as_mut().expect("opened");
         // the first payload the timeline takes says what the programme is: one of
-        // other columns than the PCM has would shut out all that are right
+        // other columns than the PCM has would shut out all that are right, and so
+        // would one of more or fewer: a TrueHD programme can be so, a JOC one not
         let described = update.payload.object_count;
-        if update.matched_columns < described.min(renderer.elements()) {
+        if update.matched_columns < described.min(self.columns)
+            || self.joc && described != self.columns
+        {
             eprintln!("unit {}: metadata of other columns, left out", update.unit);
             return Ok(());
         }
@@ -145,6 +164,14 @@ impl<W: Write> ObjectSink for Speakers<W> {
                 status: CarrierCrc::Valid,
                 ..
             }) => Ok(()),
+            // the objects come in behind channels alone: nothing said of them
+            // before holds, and their first states do at once
+            ObjectEvent::Finding(ObjectFinding::ObjectsBegin { at_sample, .. }) => {
+                self.timeline.current.clear();
+                let renderer = self.renderer.as_mut().expect("opened");
+                renderer.begin_anew(at_sample);
+                Ok(())
+            }
             // damage is told and not muted: a player would fade out here
             ObjectEvent::Finding(finding) => {
                 eprintln!("{finding:?}");
@@ -158,7 +185,10 @@ impl<W: Write> ObjectSink for Speakers<W> {
 /// Renders the stream `input` gives to `output`, as it arrives.
 pub fn render(input: impl Read, output: impl Write) -> Result<ObjectEnd> {
     let mut speakers = Speakers::new(output);
-    let end = decode_object_reader(input, &ObjectStreamOptions::default(), &mut speakers)?;
+    let mut options = ObjectStreamOptions::default();
+    // the channels alone before the first objects are played too
+    options.leading_channels = true;
+    let end = decode_object_reader(input, &options, &mut speakers)?;
     speakers.out.flush()?;
     Ok(end)
 }

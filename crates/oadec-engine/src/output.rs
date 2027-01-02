@@ -699,7 +699,9 @@ fn special_file(error: &io::Error) -> bool {
 
 /// Guards a file input when opening the files a decode writes. Pipes and
 /// streams supplied in memory use the default, empty guard. Of two guards put
-/// together ([`OutputGuard::and`]) both files are guarded.
+/// together ([`OutputGuard::and`]) both files are guarded. On Windows a data
+/// stream of the input is the input, and so is the file of an input that is a
+/// data stream.
 #[derive(Clone, Debug, Default)]
 pub struct OutputGuard {
     #[cfg(unix)]
@@ -836,8 +838,15 @@ impl OutputGuard {
         #[cfg(windows)]
         {
             let input = std::sync::Arc::new(File::open(path)?);
+            let mut held = vec![input.clone()];
+            // the handle of a data stream holds none of the rest of its file
+            if let Some(file) = file_of_stream(path)
+                && file.is_file()
+            {
+                held.push(std::sync::Arc::new(File::open(file)?));
+            }
             Ok(Self {
-                input: vec![input.clone()],
+                input: held,
                 ending: Ending::of(input),
                 record: Record::default(),
             })
@@ -878,6 +887,20 @@ impl OutputGuard {
         Ok(Self::default())
     }
 
+    /// Refuses a data stream of the input: on Windows each stream of a file
+    /// is shared on its own, so the file is asked for by its base name.
+    fn check_stream(&self, path: &Path) -> io::Result<()> {
+        #[cfg(windows)]
+        if let Some(file) = file_of_stream(path)
+            && let Ok(metadata) = file.metadata()
+        {
+            self.check_regular(&file, &metadata)?;
+        }
+        #[cfg(not(windows))]
+        let _ = (self, path);
+        Ok(())
+    }
+
     /// Checks metadata from an already opened regular destination.
     fn check_regular(&self, path: &Path, metadata: &std::fs::Metadata) -> io::Result<()> {
         #[cfg(unix)]
@@ -895,12 +918,16 @@ impl OutputGuard {
             // can also be refused.
             const SHARE_WRITE_AND_DELETE: u32 = 0x2 | 0x4;
             const SHARING_VIOLATION: i32 = 32;
-            if metadata.creation_time() == input.metadata()?.creation_time()
-                && File::options()
-                    .write(true)
+            let collides = |access: &mut std::fs::OpenOptions| {
+                access
                     .share_mode(SHARE_WRITE_AND_DELETE)
                     .open(path)
                     .is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
+            };
+            // a file that is read-only is closed to writing before it is
+            // looked at who has it open
+            if metadata.creation_time() == input.metadata()?.creation_time()
+                && (collides(File::options().write(true)) || collides(File::options().read(true)))
             {
                 return Err(Self::input_alias(path));
             }
@@ -929,6 +956,7 @@ impl OutputGuard {
     /// On an alias of the input file or an existing file that is closed to
     /// writing on Windows. One that another program holds is no error here.
     pub fn check(&self, path: &Path) -> io::Result<()> {
+        self.check_stream(path)?;
         #[cfg(unix)]
         if !self.identity.is_empty()
             && let Ok(metadata) = path.metadata()
@@ -1033,6 +1061,7 @@ impl OutputGuard {
         #[cfg(not(any(unix, windows)))]
         let guarded = false;
         if guarded {
+            self.check_stream(path)?;
             let file = File::options()
                 .write(true)
                 .create(true)
@@ -1062,6 +1091,7 @@ impl OutputGuard {
     /// When the output cannot be made, when the file at its name is closed
     /// to writing, or when it is the input.
     fn stage(&self, path: &Path) -> io::Result<(Staged, File)> {
+        self.check_stream(path)?;
         Staged::create_checked(path, |at, there| self.check_regular(at, there))
     }
 
@@ -1100,6 +1130,7 @@ impl OutputGuard {
     /// On an input alias, an existing file closed to writing, or a missing or
     /// invalid parent directory.
     pub fn check_new_file(&self, path: &Path) -> io::Result<()> {
+        self.check_stream(path)?;
         match path.metadata() {
             Ok(m) if m.is_file() || m.is_dir() => self.check_writable(path)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -1132,11 +1163,36 @@ pub fn base_file(path: &Path) -> std::borrow::Cow<'_, Path> {
             let wide: Vec<_> = name.encode_wide().collect();
             if let Some(colon) = wide.iter().position(|&ch| ch == u16::from(b':')) {
                 let base = std::ffi::OsString::from_wide(&wide[..colon]);
+                // Windows takes dots and spaces off the end of a name, and
+                // these are not at its end: only a resolved path keeps them
+                let ends = b". ".map(u16::from);
+                if wide[..colon].last().is_some_and(|ch| ends.contains(ch))
+                    && let Some(folder) = path.parent()
+                    && let Ok(folder) = resolved_path(if folder.as_os_str().is_empty() {
+                        Path::new(".")
+                    } else {
+                        folder
+                    })
+                {
+                    return folder.join(base).into();
+                }
                 return path.with_file_name(base).into();
             }
         }
     }
     path.into()
+}
+
+/// The file of the data stream `path` names, or leads to by a link; `None`
+/// where it names no stream.
+#[cfg(windows)]
+fn file_of_stream(path: &Path) -> Option<PathBuf> {
+    let linked = path.symlink_metadata().is_ok_and(|m| m.is_symlink());
+    let led = linked.then(|| path.canonicalize().ok()).flatten();
+    match base_file(led.as_deref().unwrap_or(path)) {
+        std::borrow::Cow::Owned(file) => Some(file),
+        std::borrow::Cow::Borrowed(_) => None,
+    }
 }
 
 fn same_name(a: &Path, b: &Path) -> bool {
@@ -3250,6 +3306,237 @@ mod tests {
                 let name = path.file_name().unwrap().to_str().unwrap();
                 assert_eq!(std::fs::read(path).unwrap(), name.as_bytes());
             }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Round 22: a data stream of the input is the input, under whatever name
+    /// its file has: none is made or written. Elsewhere, and of another file,
+    /// such a name is as good as any.
+    #[test]
+    fn r22_p1_a_data_stream_of_the_input_is_the_input() {
+        let dir = temp("input-streams");
+        // one letter before the colon is a name here, and no drive
+        for name in ["in.thd", "i"] {
+            let input = dir.join(name);
+            std::fs::write(&input, b"the stream").unwrap();
+            let guard = OutputGuard::for_input(&input).unwrap();
+            let moved = dir.join(if name == "i" { "m" } else { "moved" });
+            std::fs::rename(&input, &moved).unwrap();
+            let linked = dir.join("linked");
+            std::fs::hard_link(&moved, &linked).unwrap();
+            let of = |file: &Path, stream: &str| {
+                let mut path = file.as_os_str().to_owned();
+                path.push(stream);
+                PathBuf::from(path)
+            };
+            std::fs::write(of(&moved, ":old"), b"an old stream").unwrap();
+            let whole = of(&dir.canonicalize().unwrap(), "");
+            let whole = whole.join(moved.file_name().unwrap());
+            assert!(!cfg!(windows) || whole.to_string_lossy().starts_with(r"\\?\"));
+            let mut upper = moved.file_name().unwrap().to_owned();
+            upper.make_ascii_uppercase();
+            for file in [&moved, &linked, &whole, &dir.join(upper)] {
+                for stream in [":old", ":new"] {
+                    let path = of(file, stream);
+                    let asked = [
+                        guard.check(&path),
+                        guard.check_new_file(&path),
+                        guard.check_sidecar(&path),
+                        guard.create(&path).map(drop),
+                        NewFile::create(&path, guard.clone()).map(drop),
+                    ];
+                    if cfg!(windows) {
+                        for (k, asked) in asked.into_iter().enumerate() {
+                            let why = asked.expect_err(&format!("{k}: {}", path.display()));
+                            assert!(why.to_string().contains("is the input file"), "{k}: {why}");
+                        }
+                        let there = std::fs::read(&path).ok();
+                        let old = (stream == ":old").then(|| b"an old stream".to_vec());
+                        assert_eq!(there, old, "{}", path.display());
+                    } else {
+                        for asked in asked {
+                            asked.unwrap();
+                        }
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+            }
+            let other = dir.join("other");
+            std::fs::write(&other, b"another file").unwrap();
+            made_before(&other);
+            let free = of(&other, ":new");
+            guard.check(&free).unwrap();
+            guard.check_sidecar(&free).unwrap();
+            NewFile::create(&free, guard.clone()).unwrap();
+            guard.create(&free).unwrap();
+            // no file has the name before the colon
+            guard.check_sidecar(&dir.join("none:new")).unwrap();
+            assert_eq!(std::fs::read(&moved).unwrap(), b"the stream");
+            for file in [&linked, &moved] {
+                std::fs::remove_file(file).unwrap();
+            }
+        }
+        // the colon of a drive names no stream
+        for (before, after) in [("m:", "ads"), ("m:", r"\a\b"), (r"\\?\m:", r"\a\b")] {
+            let path = PathBuf::from(format!("{before}{after}"));
+            assert_eq!(base_file(&path), path.as_path());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Gives the file at `path` a creation time of its own: Windows gives one
+    /// to files made in one moment, and tells them apart by it.
+    fn made_before(path: &Path) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTimesExt as _;
+            let hour = std::time::Duration::from_secs(3600);
+            let times = std::fs::FileTimes::new();
+            let times = times.set_created(std::time::SystemTime::now() - hour);
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_times(times).unwrap();
+        }
+        #[cfg(not(windows))]
+        let _ = path;
+    }
+
+    /// `name` in `dir`, with its dots and spaces at the end as they are.
+    fn as_it_is(dir: &Path, name: &str) -> PathBuf {
+        dir.canonicalize().unwrap().join(name)
+    }
+
+    /// Whether every way to ask `guard` for the output `path`, and to make
+    /// it, refuses it as the input.
+    fn refused(guard: &OutputGuard, path: &Path) -> bool {
+        let asked = [
+            guard.check(path),
+            guard.check_new_file(path),
+            guard.check_sidecar(path),
+            guard.create(path).map(drop),
+            NewFile::create(path, guard.clone()).map(drop),
+        ];
+        let refused = asked.each_ref().map(|asked| {
+            asked
+                .as_ref()
+                .is_err_and(|e| e.to_string().contains("is the input file"))
+        });
+        assert!(
+            refused.iter().all(|r| *r == refused[0]),
+            "{}: {asked:?}",
+            path.display()
+        );
+        refused[0]
+    }
+
+    /// Round 22: where the input is a data stream, its file is the input too,
+    /// and so are the other streams of it: writing over the file takes the
+    /// stream with it. Elsewhere the two are two files.
+    #[test]
+    fn r22_p1_the_file_of_an_input_stream_is_the_input() {
+        let dir = temp("input-is-a-stream");
+        let at = |name: &str| dir.join(name);
+        std::fs::write(at("carrier"), b"the file").unwrap();
+        std::fs::write(at("carrier:in"), b"the stream").unwrap();
+        let guard = OutputGuard::for_input(&at("carrier:in")).unwrap();
+        for moved in [false, true] {
+            let name = if moved { "moved" } else { "carrier" };
+            if moved {
+                std::fs::rename(at("carrier"), at("moved")).unwrap();
+            }
+            for asked in [name.to_string(), format!("{name}:other")] {
+                assert_eq!(refused(&guard, &at(&asked)), cfg!(windows), "{asked}");
+            }
+            if cfg!(windows) {
+                assert!(refused(&guard, &at(&format!("{name}:in"))));
+                assert!(!at(&format!("{name}:other")).exists());
+                let read = std::fs::read(at(&format!("{name}:in"))).unwrap();
+                assert_eq!(read, b"the stream");
+                assert_eq!(std::fs::read(at(name)).unwrap(), b"the file");
+            } else {
+                assert_eq!(std::fs::read(at("carrier:in")).unwrap(), b"the stream");
+                std::fs::write(at("carrier"), b"the file").unwrap();
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Round 22: dots and spaces before the colon of a data stream are of the
+    /// name, and Windows takes them off a name that ends in them: the file of
+    /// the stream is the one it is opened in, and not the one without them.
+    #[test]
+    fn r22_p1_a_dot_before_a_stream_is_of_the_name() {
+        for end in [".", " ", ". ."] {
+            let dir = temp("dots-before-a-stream");
+            let plain = dir.join("in.thd");
+            let ends = as_it_is(&dir, &format!("in.thd{end}"));
+            std::fs::write(&plain, b"without").unwrap();
+            made_before(&plain);
+            let stream = dir.join(format!("in.thd{end}:ads"));
+            let guard = OutputGuard::for_input(&plain).unwrap();
+            // the other file is not there, and then it is
+            for _ in 0..2 {
+                assert!(!refused(&guard, &stream), "{end:?}");
+                OutputGuard::check_distinct(&stream, &plain).unwrap();
+            }
+            assert_eq!(std::fs::read(&plain).unwrap(), b"without");
+            assert!(!cfg!(windows) || ends.metadata().unwrap().is_file());
+            // a folder that is made later
+            let later = dir.join("later");
+            let (of, without) = (format!("in.thd{end}:ads"), later.join("in.thd"));
+            OutputGuard::check_distinct(&later.join(of), &without).unwrap();
+
+            drop(guard);
+            std::fs::write(&ends, b"with them").unwrap();
+            let guard = OutputGuard::for_input(&ends).unwrap();
+            assert_eq!(refused(&guard, &stream), cfg!(windows), "{end:?}");
+            assert!(!refused(&guard, &dir.join("in.thd:ads")), "{end:?}");
+            assert_eq!(std::fs::read(&ends).unwrap(), b"with them");
+            std::fs::remove_dir_all(dir.canonicalize().unwrap()).unwrap();
+        }
+    }
+
+    /// Round 22: an input that is read-only is the input all the same.
+    #[cfg(windows)]
+    #[test]
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "Windows alone, where no other user can write for it"
+    )]
+    fn r22_p1_a_stream_of_a_read_only_input_is_the_input() {
+        let dir = temp("read-only-input");
+        let input = dir.join("in.thd");
+        std::fs::write(&input, b"the stream").unwrap();
+        let mut may = input.metadata().unwrap().permissions();
+        may.set_readonly(true);
+        std::fs::set_permissions(&input, may.clone()).unwrap();
+        let guard = OutputGuard::for_input(&input).unwrap();
+        let moved = dir.join("moved.thd");
+        std::fs::rename(&input, &moved).unwrap();
+        assert!(refused(&guard, &dir.join("moved.thd:ads")));
+        may.set_readonly(false);
+        std::fs::set_permissions(&moved, may).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Round 22: a link to a data stream of the input is the input, and so is
+    /// the file of the stream an input leads to by a link.
+    #[cfg(windows)]
+    #[test]
+    #[expect(clippy::print_stderr, reason = "says why it tests nothing")]
+    fn r22_p1_a_link_to_a_data_stream_of_the_input_is_the_input() {
+        let dir = temp("linked-streams");
+        let input = dir.join("in.thd");
+        std::fs::write(&input, b"the stream").unwrap();
+        let stream = dir.join("in.thd:ads");
+        std::fs::write(&stream, b"another").unwrap();
+        let link = dir.join("link");
+        if let Err(why) = std::os::windows::fs::symlink_file(&stream, &link) {
+            eprintln!("not tested, no symbolic link can be made here: {why}");
+        } else {
+            assert!(refused(&OutputGuard::for_input(&input).unwrap(), &link));
+            assert!(refused(&OutputGuard::for_input(&link).unwrap(), &input));
+            assert_eq!(std::fs::read(&stream).unwrap(), b"another");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

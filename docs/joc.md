@@ -620,7 +620,7 @@ that the decoder relies on. Clause numbers refer to that document.
   passed its checks and the output is open; as the default it says nothing
   of itself, as `standard` never did. On a decode that makes no JOC objects
   -- a TrueHD stream, a decode to samples -- a mode given is not refused (but
-  `--metadata-only` refuses it for either codec, exit 2), so that one command line serves a batch; it says in one line that it changes
+  `--metadata-only` refuses it for either codec, exit 2), so that one command line serves a batch; `dolby` and `dolby-unmuted` say in one line that they change
   nothing, ahead of the first thing the decode says (or after the decode, if
   it says nothing), and nothing else changes. The default there says
   nothing. A run refused by the command line, or by the decode once it has

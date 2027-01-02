@@ -1892,3 +1892,29 @@ fn r21_p1_a_long_damaged_beginning_of_two_programmes_is_cut() {
     });
     assert_eq!(left_out, [0, 360_224]);
 }
+
+/// What a dependent substream delivered before its last group is what the
+/// groups before it say, though it has left by the time that group comes out:
+/// the channels go over to it and back as where the substream stays.
+#[test]
+fn r22_p6_the_last_group_of_a_substream_that_leaves_is_what_it_was() {
+    let last = 20;
+    for bad in [vec![last - 1], vec![last], vec![last - 1, last]] {
+        let mut stream = with_dependent_where(&present_in(std::slice::from_ref(&(0..last + 1))));
+        for &n in &bad {
+            stream[n][1] = failing_its_crc(&stream[n][1]);
+        }
+        let stream = flatten(&stream);
+        let want = run(&stream, None);
+        let got = run(&stream, follow(None));
+        let (want, got) = (&want.groups[..=last], &got.groups[..=last]);
+        assert!(got.iter().all(|g| g.channels() == 8));
+        assert_same(got, want, &format!("damaged: {bad:?}"));
+    }
+    // and is forgotten when it comes back
+    let stream = with_dependent_where(&present_in(&[0..last + 1, last + 5..40]));
+    let mut bad = stream.clone();
+    bad[last][1] = failing_its_crc(&bad[last][1]);
+    let [want, got] = [stream, bad].map(|stream| run(&flatten(&stream), follow(None)).groups);
+    assert_same(&got[last + 5..], &want[last + 5..], "back");
+}

@@ -573,9 +573,9 @@ enum Command {
         /// default output), follows Dolby Reference Player 4.3 where it was
         /// measured (docs/joc.md says which rules were); standard is clause
         /// 6.6.5 as printed, the decode of 0.12.0 and earlier. It acts on an
-        /// E-AC-3 stream with --format damf or adm, or with --render. A mode
-        /// given is said on stderr, and elsewhere says so and changes nothing;
-        /// the default is not said.
+        /// E-AC-3 stream with --format damf or adm, or with --render. Given
+        /// by name, dolby and dolby-unmuted are said on stderr, and elsewhere
+        /// say so and change nothing; standard and the default are not said.
         #[arg(long, value_enum, value_name = "DECODER")]
         joc_compat: Option<JocCompatArg>,
         /// JOC measurement: hold the matrices back by this many time slots

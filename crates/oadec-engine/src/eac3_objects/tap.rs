@@ -20,7 +20,7 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use oadec_emdf::joc::{Joc, MAX_CHANNELS, Slope};
 use oadec_joc::{
     Analysis, BANDS, Carry, Complex, FirstFrame, GapRule, JocCompat, JocDecoder, SpliceRule,
@@ -488,8 +488,9 @@ fn interleaved(path: &Path, columns: &[&[f64]]) -> std::io::Result<()> {
 /// fails, the files it wrote are removed.
 ///
 /// # Errors
-/// A directory that holds files, what [`super::joc_pcm`] refuses, and what
-/// cannot be written into the directory.
+/// A directory that holds files, a source that cannot be opened (by then: the
+/// decode before this one may have read it), what [`super::joc_pcm`] refuses,
+/// and what cannot be written into the directory.
 pub fn tap_to_dir(
     source: &crate::source::Source,
     dir: &Path,
@@ -497,6 +498,9 @@ pub fn tap_to_dir(
     measure: TapOptions,
 ) -> Result<()> {
     check_tap_dir(dir)?;
+    source
+        .open()
+        .with_context(|| format!("opening {}", source.name()))?;
     let made = !dir.exists();
     fs::create_dir_all(dir)?;
     let done = dump(source, dir, opts, measure);

@@ -733,23 +733,286 @@ fn a_unit_that_is_cut_is_no_unit() {
     assert!(said.is_empty(), "{said:?}");
 }
 
-/// Rounding is known by the step of the timestamps, and drift that is more
-/// than a step from one block to the next cannot be told from gaps: sound for
-/// film speed in a file at that of PAL is a gap every third block.
+/// The syncframes of an authored scene, 32 ms each, at the times `at` gives of
+/// the milliseconds of sound before them.
+fn clocked(stream: &[u8], at: impl Fn(i64) -> i64) -> Vec<Timed<'_>> {
+    let frames = mkv::frames(stream, false).into_iter().enumerate();
+    frames
+        .map(|(k, frame)| (at(k as i64 * 32), vec![frame]))
+        .collect()
+}
+
+/// A clock that is off by more than a step of the timestamps from one block to
+/// the next is drift all the same: sound for film speed in a file at that of
+/// PAL, and the other way about.
 #[test]
-fn drift_of_more_than_a_step_a_block_is_gaps() {
+fn drift_of_more_than_a_step_a_block_is_drift() {
     let stream = fixture("authored-scene.ec3");
-    let blocks: Vec<Timed<'_>> = mkv::frames(&stream, false)
-        .into_iter()
-        .enumerate()
-        .map(|(k, frame)| ((k as i64 * 32 * 25 + 12) / 24, vec![frame]))
+    let slow = |ms: i64| (ms * 25 + 12) / 24;
+    let fast = |ms: i64| (ms * 24 + 12) / 25;
+    for (blocks, runs) in [
+        (clocked(&stream, slow), "longer"),
+        (clocked(&stream, fast), "shorter"),
+    ] {
+        let long = (blocks.last().unwrap().0 - (blocks.len() as i64 - 1) * 32) * MS;
+        let (of, said) = stamped(&timed(&blocks, "A_EAC3", &[]));
+        holds(&of, &[("gaps", 0), ("overlaps", 0), ("drift_ns", long)]);
+        holds(&of, &[("stray_timestamps", 0)]);
+        assert_eq!((&of["drifts"], said.len()), (&true.into(), 1), "{said:?}");
+        assert!(said[0].contains(&format!(" {runs} than the sound")));
+    }
+
+    // what is missing in the middle is a gap where it is, and a timestamp
+    // that is wrong is a stray one
+    let mut blocks = clocked(&stream, slow);
+    let all = blocks.len();
+    blocks.drain(40..43);
+    blocks[20].0 += 300;
+    let (of, _) = stamped(&timed(&blocks, "A_EAC3", &[]));
+    holds(
+        &of,
+        &[("gaps", 1), ("overlaps", 0), ("stray_timestamps", 1)],
+    );
+    holds(&of["steps"][0], &[("sound_ns", 40 * 32 * MS)]);
+    let gap = of["gaps_ns"].as_i64().unwrap();
+    assert!((gap - 100 * MS).abs() <= 2 * MS, "{gap}");
+    let drift = (slow((all as i64 - 1) * 32) - (all as i64 - 4) * 32) * MS - gap;
+    holds(&of, &[("drift_ns", drift)]);
+
+    // a thousandth, in timestamps of a microsecond: a step at every block
+    let blocks = clocked(&stream, |ms| ms * 1001);
+    let (of, _) = stamped(&scaled(1000, &blocks, "A_EAC3", &[]));
+    let drift = (blocks.len() as i64 - 1) * 32_000;
+    holds(&of, &[("gaps", 0), ("drift_ns", drift)]);
+    assert_eq!(of["drifts"], true);
+}
+
+/// Too few steps, steps at odd distances, and steps the timestamps follow the
+/// sound between are gaps, each of them, and so is a unit that is missing
+/// however evenly more of them are.
+#[test]
+fn steps_that_are_no_clock_are_gaps() {
+    let stream = fixture("authored-scene.ec3");
+    let gaps = |blocks: &[Timed<'_>]| {
+        let (of, _) = stamped(&timed(blocks, "A_EAC3", &[]));
+        holds(&of, &[("overlaps", 0), ("stray_timestamps", 0)]);
+        let sum: i64 = of["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .fold(0, |sum, step| sum + step["length_ns"].as_i64().unwrap());
+        let places = of["steps"].as_array().unwrap().iter();
+        assert!(places.map(|step| step["offset"].as_u64()).is_sorted());
+        assert_eq!(of["gaps_ns"], sum);
+        (of["gaps"].as_i64().unwrap(), sum / MS)
+    };
+    // 2 ms at each of so many blocks, and one that is late by more
+    for (steps, want) in [(7, 7), (8, 0)] {
+        let blocks = clocked(&stream, |ms| ms + 2 * (ms / 32).min(steps));
+        assert_eq!(gaps(&blocks), (want, 2 * want), "{steps}");
+        let mut blocks = blocks;
+        blocks[20..].iter_mut().for_each(|(at, _)| *at += 40);
+        assert_eq!(gaps(&blocks), (want + 1, 2 * want + 40), "{steps}");
+        // and one among the first of them
+        blocks[4..].iter_mut().for_each(|(at, _)| *at += 40);
+        assert!(gaps(&blocks).1 >= 80, "{steps}");
+    }
+    // 10 ms at every fifth block
+    let blocks = clocked(&stream, |ms| ms + 10 * (ms / 160));
+    assert_eq!(
+        gaps(&blocks),
+        (blocks.len() as i64 / 5, blocks.len() as i64 / 5 * 10)
+    );
+    // the timestamps behind the steps on one line, and those before them not
+    let blocks = clocked(&stream, |ms| match ms / 32 {
+        0 => 0,
+        k => ms + 2 + 8 * ((k - 1) / 4),
+    });
+    let steps = (blocks.len() as i64 + 2) / 4;
+    assert_eq!(gaps(&blocks), (steps, 8 * steps - 6));
+    // 3 ms where it is not even
+    let at = [3, 5, 6, 11, 12, 20, 21, 30, 32, 33, 45, 50];
+    let blocks = clocked(&stream, |ms| {
+        ms + 3 * at.iter().filter(|&&k| k * 32 <= ms).count() as i64
+    });
+    assert_eq!(gaps(&blocks), (12, 36));
+    // every second frame is gone
+    let mut k = 0;
+    let mut blocks = clocked(&stream, |ms| ms);
+    blocks.retain(|_| {
+        k += 1;
+        k % 2 == 1
+    });
+    let all = blocks.len() as i64 - 1;
+    assert_eq!(gaps(&blocks), (all, 32 * all));
+}
+
+/// A timestamp that leaves the line is a step where the next one is on the new
+/// line, or further off the same way. Where the next one turns back it is a
+/// stray one, and the next is held against the line it left.
+#[test]
+fn a_step_is_borne_out_by_the_next_timestamp() {
+    let stream = fixture("authored-scene.ec3");
+    for (off, stray, steps) in [
+        // it turns back, past the line or not so far, and stays there
+        (&[50, -200, -200][..], 1, &[-200][..]),
+        (&[50, 20, 20], 1, &[20]),
+        (&[-50, 200, 200], 1, &[200]),
+        (&[-50, -20, -20], 1, &[-20]),
+        // it turns back again and again, and comes home or does not
+        (&[50, -50, 50, -50, 0], 4, &[]),
+        (&[50, -200, 90, 90], 2, &[90]),
+        // on both lines, so the sound need not have moved
+        (&[2, 1, 0], 1, &[]),
+        // one tick is no turn
+        (&[50, 49, 50, 49], 0, &[50]),
+        // further the same way
+        (&[50, 80, 80], 0, &[50, 30]),
+        (&[-50, -80, -80], 0, &[-50, -30]),
+        (&[50, 80, 50, 50], 1, &[50]),
+        // back to where it was, each way with a second to bear it out
+        (&[50, 50, 0, 0], 0, &[50, -50]),
+    ] {
+        let at = |ms: i64| {
+            let k = (ms / 32 - 10).min(off.len() as i64 - 1);
+            ms + usize::try_from(k).map_or(0, |k| off[k])
+        };
+        let (of, _) = stamped(&timed(&clocked(&stream, at), "A_EAC3", &[]));
+        holds(&of, &[("stray_timestamps", stray)]);
+        let found: Vec<i64> = of["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| step["length_ns"].as_i64().unwrap() / MS)
+            .collect();
+        assert_eq!(found, steps, "{off:?}");
+        assert!(of["drift_ns"].as_i64().unwrap().abs() <= MS, "{off:?}");
+    }
+}
+
+/// Nothing is behind the last timestamp: where it leaves the line, that counts
+/// as a step, and the step has the last timestamp of the track.
+#[test]
+fn the_last_timestamp_is_taken_at_its_word() {
+    let stream = fixture("authored-scene.ec3");
+    for (last, stray, step) in [([0, 50], 0, 50), ([0, -50], 0, -50), ([50, -200], 1, -200)] {
+        let mut blocks = clocked(&stream, |ms| ms);
+        let from = blocks.len() - 2;
+        for (block, off) in blocks[from..].iter_mut().zip(last) {
+            block.0 += off;
+        }
+        let (of, _) = stamped(&timed(&blocks, "A_EAC3", &[]));
+        holds(&of, &[("stray_timestamps", stray), ("drift_ns", 0)]);
+        assert_eq!(of["steps"].as_array().unwrap().len(), 1);
+        holds(&of["steps"][0], &[("length_ns", step * MS)]);
+        assert_eq!(of["steps"][0]["timestamp_ns"], of["last_ns"]);
+    }
+}
+
+/// A unit says it is as long as one can be, and more blocks lie in that than
+/// wait elsewhere: a gap among them and an overlap that makes up for it are
+/// both told.
+#[test]
+fn no_block_in_a_unit_of_a_wrong_length_is_left_out() {
+    let stream = fixture("truehd-20-44k.thd");
+    let units = mkv::frames(&stream, true);
+    let all = units.len();
+    let bad = all + 18;
+    let mut long = units[18].to_vec();
+    let old = long[0] ^ long[1];
+    (long[0], long[1]) = (long[0] & 0xf0 | 0x0f, 0xff);
+    long[2] ^= old ^ long[0] ^ long[1];
+    long[4] ^= 1;
+    let blocks: Vec<Timed<'_>> = (0..3 * all)
+        .map(|k| {
+            let later = if (bad + 38..bad + 55).contains(&k) {
+                200
+            } else {
+                0
+            };
+            let unit = if k == bad { &long[..] } else { units[k % all] };
+            ((k * 40_000 / 44_100) as i64 + later, vec![unit])
+        })
         .collect();
-    let of_32_ms = uint(0x23_e383, 32_000_000);
-    let (of, _) = stamped(&timed(&blocks, "A_EAC3", &of_32_ms));
-    let long = (blocks.last().unwrap().0 - (blocks.len() as i64 - 1) * 32) * MS;
-    let (gaps, drift) = (&of["gaps_ns"], &of["drift_ns"]);
-    assert_eq!(gaps.as_i64().unwrap() + drift.as_i64().unwrap(), long);
-    holds(&of, &[("gaps", 21), ("overlaps", 0)]);
+    let (of, _) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+    assert_eq!(of["why_not"], Value::Null);
+    let steps = of["steps"].as_array().unwrap();
+    let long: Vec<i64> = steps
+        .iter()
+        .map(|of| of["length_ns"].as_i64().unwrap() / MS)
+        .collect();
+    assert!(long.iter().any(|ms| (199..=215).contains(ms)), "{long:?}");
+    assert!(long.iter().any(|ms| (-201..=-199).contains(ms)), "{long:?}");
+}
+
+/// Where more blocks begin in a unit of a wrong length than can wait, the ones
+/// that came first are kept: they are nearest to where the units go on. Those
+/// of the unit it ends in wait for the end of that.
+#[test]
+fn the_first_blocks_in_a_unit_of_a_wrong_length_wait() {
+    let stream = fixture("truehd-20-44k.thd");
+    let units = mkv::frames(&stream, true);
+    let all = units.len();
+    let sync = all
+        + (1..all)
+            .find(|&k| units[k][4..8] == *b"\xf8\x72\x6f\xba")
+            .unwrap_or(all);
+    let bad = sync - 1;
+    let after = |k: usize| units[k % all].len();
+    for (words, small) in [(0xfff, 1100), (after(bad) / 2 + 30, 0)] {
+        let mut long = units[bad % all].to_vec();
+        let old = long[0] ^ long[1];
+        long[0] = long[0] & 0xf0 | (words >> 8) as u8;
+        long[1] = (words & 0xff) as u8;
+        long[2] ^= old ^ long[0] ^ long[1];
+        long[4] ^= 1;
+        let mut blocks: Vec<Timed<'_>> = (0..sync + all)
+            .map(|k| {
+                let later = if k < sync { 0 } else { 200 };
+                let unit = if k == bad { &long[..] } else { units[k % all] };
+                ((k * 40_000 / 44_100) as i64 + later, vec![unit])
+            })
+            .collect();
+        let begins: usize = blocks[..sync].iter().map(|of| of.1[0].len()).sum();
+        // the units behind the first, or that one, in blocks of a byte
+        let from = if small > 0 { sync + 1 } else { sync };
+        let mut to = from + 1;
+        while (from..to).map(after).sum::<usize>() < small {
+            to += 1;
+        }
+        for k in (from..to).rev() {
+            split(&mut blocks, k, after(k) - 1);
+        }
+        let (of, _) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+        assert_eq!(of["why_not"], Value::Null, "{words}");
+        let first = &of["steps"][0];
+        assert_eq!(first["track_offset"], begins, "{words}: {of}");
+        assert!((199..=202).contains(&(first["length_ns"].as_i64().unwrap() / MS)));
+    }
+}
+
+/// A unit longer than 1024 bytes in blocks of one: those that cannot wait are
+/// inside it, and nothing is made of them.
+#[test]
+fn a_unit_in_more_blocks_than_can_wait_is_one_unit() {
+    let stream = fixture("authored-scene.mlp");
+    let frames = mkv::frames(&stream, true);
+    let at = (1..frames.len()).find(|&k| frames[k].len() > 1100).unwrap();
+    let mut blocks: Vec<Timed<'_>> = (0..at + 50)
+        .map(|k| ((k * 40_000 / 48_000) as i64, vec![frames[k]]))
+        .collect();
+    let long = frames[at].len() as i64;
+    split(&mut blocks, at, frames[at].len() - 1);
+    let (of, _) = stamped(&timed(&blocks, "A_TRUEHD", &[]));
+    assert_eq!(of["why_not"], Value::Null);
+    holds(
+        &of,
+        &[("gaps", 0), ("overlaps", 0), ("stray_timestamps", 0)],
+    );
+    holds(
+        &of,
+        &[("blocks", at as i64 + 50), ("unmatched_blocks", long - 1)],
+    );
 }
 
 /// The step is that of the timestamps of the blocks, where the clusters of

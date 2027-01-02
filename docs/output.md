@@ -364,9 +364,10 @@ and accepts the job. Reports are written after the decode produces their
 results. A destination that refers to the named input file is refused,
 including through a link. An output of objects or a render (`--format damf`,
 `--format adm`, `--render`) loses nothing where its input is renamed or deleted
-once it has been read, a TrueHD file by both passes of the run: the report of
-`--report` is written, and over neither that input nor a file that has its name
-by then.
+once it has been read: the report of `--report` is written, and over neither
+that input nor a file that has its name by then. The checks that go over a
+TrueHD file beside the decode open it before the decode begins, and judge that
+file to its end, whatever has its name meanwhile.
 
 **The file that is there stays until the new one is whole.** Samples, renders,
 DAMF sets, ADM files, the reports of a decode, `--pipeline-stats`,
@@ -492,7 +493,10 @@ A file redirected to standard input is protected as a named input is.
 Audio files, reports and HRIR inputs are checked against each other before
 an event log or an output is opened. The check covers the names a decode may
 generate, later parts and channel files included. On Windows an alternate
-data stream counts as its base file. A shell that empties a file for `>`
+data stream counts as its base file, for the input too: the file an input
+stream is in, and every other stream of it, are refused as the input is, under
+every name the file has by then. A stream redirected to standard input is
+protected by itself alone. A shell that empties a file for `>`
 does so before oadec starts, which no check can undo.
 
 With `-p all --split-mono`, the first decoded frame gives each

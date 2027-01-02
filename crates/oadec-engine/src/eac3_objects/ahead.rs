@@ -606,6 +606,15 @@ impl Look {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/bits.rs"]
+#[allow(dead_code, reason = "the tests here use a part of the support")]
+mod bits;
+#[cfg(test)]
+#[path = "../../tests/support/carrier.rs"]
+#[allow(dead_code, reason = "the tests here use a part of the support")]
+mod carrier;
+
+#[cfg(test)]
 mod tests {
     use std::io::Cursor;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -792,6 +801,68 @@ mod tests {
         };
         let full = (0..HELD / one.len()).find(|&n| leading.lost(&lost(n)).unwrap());
         assert_eq!(full, Some((HELD - 1) / (one.len() + size_of::<Held>())));
+    }
+
+    /// Channels alone behind more damage than is held are not heard, and that is
+    /// told where the objects come in, and a payload that is lost behind them of
+    /// its own group; nothing more is held for it.
+    #[test]
+    fn r22_p2_channels_behind_more_damage_than_is_held_are_told() {
+        use crate::object_stream::{ObjectEnd, ObjectEvent, ObjectSink, SinkResult};
+        use oadec_emdf::container::PAYLOAD_ID_OAMD;
+        struct Events(Arc<AtomicUsize>, Option<usize>, Vec<String>);
+        impl ObjectSink for Events {
+            fn on_event(&mut self, event: ObjectEvent<'_>) -> SinkResult {
+                // what had come when the first event was told
+                self.1.get_or_insert(self.0.load(Ordering::Relaxed));
+                if matches!(event, ObjectEvent::Opened(_)) {
+                    self.2.push("Opened".to_string());
+                } else if format!("{event:?}").contains("Damaged") {
+                    self.2.push(format!("{event:?}"));
+                }
+                Ok(())
+            }
+        }
+        let five = fixture("eac3-51-hybrid-coupled.ec3");
+        let objects = fixture("../../../oadec-cli/tests/fixtures/authored-scene.ec3");
+        let one = &five[..five.len() / 12];
+        let mut hurt = one.to_vec();
+        hurt[one.len() - 3] ^= 1;
+        let options = crate::object_stream::ObjectStreamOptions {
+            leading_channels: true,
+            ..Default::default()
+        };
+        let most = HELD + crate::eac3::SNIFF_BYTES + (64 << 10);
+        // a group of the scene, which declares its payload, without it
+        let group = &objects[..carrier::groups(&objects).unwrap()[1][0].0];
+        let oamd = carrier::first_payloads(group, PAYLOAD_ID_OAMD).remove(0);
+        let lost = carrier::with_containers(group, |_| {
+            Some(carrier::emdf_container(&[(
+                PAYLOAD_ID_OAMD,
+                oamd.as_ref()?,
+            )]))
+        })
+        .unwrap();
+        let damage = HELD / hurt.len() + 1;
+        for (channels, lost) in [(0, &[][..]), (2, &[]), (2, &lost)] {
+            let ahead = [&hurt.repeat(damage)[..], &one.repeat(channels), lost];
+            let pipe = Pipe::of(&[&ahead.concat()[..], &objects].concat());
+            let mut events = Events(Arc::clone(&pipe.2), None, Vec::new());
+            let end = crate::object_stream::decode_object_reader(pipe, &options, &mut events);
+            assert!(matches!(end, Ok(ObjectEnd::Complete(_))), "{end:?}");
+            assert!(events.1.is_some_and(|come| come <= most), "{:?}", events.1);
+            let opened = events.2.iter().position(|e| e == "Opened").unwrap();
+            let told: Vec<_> = events.2[..opened]
+                .iter()
+                .filter(|e| e.contains("channels alone before the first JOC objects"))
+                .collect();
+            assert_eq!(told.len(), usize::from(channels > 0), "{told:?}");
+            let count = format!("count: {channels},");
+            assert!(told.iter().all(|e| e.contains(&count)), "{told:?}");
+            let own = events.2[..opened].iter();
+            let own = own.filter(|e| e.contains("count: 1, reason: \"invalid"));
+            assert_eq!(own.count(), usize::from(!lost.is_empty()));
+        }
     }
 
     /// Skipped bytes take no more room for being skipped in pieces, whatever a

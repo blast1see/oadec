@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from admaudit import axml, mutate, normalise, riff
+from run_compare import timecode_roundtrip
 from selftest.test_damf import ATMOS, METADATA
 from selftest.test_caf import _caf
 from selftest.test_normalise import _adm_file
@@ -42,6 +43,24 @@ class AdmMutations(unittest.TestCase):
         self.assertEqual(b[1].t, 1537)
         self.assertEqual(b[0].dur, 1537)          # previous block stretched to keep tiling
         self.assertEqual(b[1].dur, 1535)
+
+    def test_a_shifted_block_leaves_no_duration_rounded_on_its_own(self):
+        # samples 32, 64 and 128 are written 0.00067, 0.00133 and 0.00267; 65 is
+        # 0.00135, while 33 and 63 samples on their own are 0.00069 and 0.00131
+        def retime(text):
+            for old, new in (('rtime="00:00:00.00000" duration="00:00:00.03200"', 'rtime="00:00:00.00067" duration="00:00:00.00066"'),
+                             ('rtime="00:00:00.03200" duration="00:00:00.03200"', 'rtime="00:00:00.00133" duration="00:00:00.00134"'),
+                             ('end="00:00:00.06400"', 'end="00:00:00.00267"')):
+                self.assertEqual(text.count(old), 1)
+                text = text.replace(old, new)
+            return text
+        short = os.path.join(self.dir.name, "short.wav")
+        mutate.edit_axml(self.src, short, retime)
+        self.assertEqual(timecode_roundtrip(normalise.from_adm(short))["re_encode_mismatches"], 0)
+        mutate.shift_block(short, self.out, "AC_00031001", 1, +1, 48000)
+        s = self._scene()
+        self.assertEqual([(e.t_raw[-5:], e.dur_raw[-5:]) for e in s.objects[0].events], [("00067", "00068"), ("00135", "00132")])
+        self.assertEqual(timecode_roundtrip(s)["re_encode_mismatches"], 0)
 
     def test_set_interpolation_length_to_real_ramp(self):
         mutate.set_interpolation(self.src, self.out, {"AC_00031001": {1: 1536}}, 48000)

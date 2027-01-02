@@ -3101,8 +3101,8 @@ fn r21_p8b_a_channel_ahead_is_one_the_objects_are_made_of() {
 }
 
 /// Metadata of another programme before the first objects says nothing of
-/// theirs: they are heard as without it, though a render of the stream has
-/// them silent, and of all the payloads it alone is told as damage.
+/// theirs: they are heard as without it, in a render of the stream too, and of
+/// all the payloads it alone is told as damage.
 #[test]
 fn r21_p8b_metadata_of_others_before_the_objects_shuts_none_out() {
     for (before, other, behind) in [(4, Missing, 0), (3, WrongSize, 3)] {
@@ -3125,7 +3125,8 @@ fn r21_p8b_metadata_of_others_before_the_objects_shuts_none_out() {
             rows.fold(0.0, |loud: f64, v| loud.max(v.abs()))
         };
         assert!(loud(&player.rows) > 0.1);
-        assert!(loud(&render_as_streamed("p8b-shut-out", &bytes).rows) < 1e-6);
+        let set = render_as_streamed("p8b-shut-out", &bytes);
+        assert!(loud(&set.rows) > 0.1);
     }
 }
 
@@ -3643,5 +3644,403 @@ fn r21_p10_a_tap_goes_on_with_channels_behind_payloads_that_begin_no_objects() {
         let tag = format!("tap-ends-{what}");
         let (a, b) = (render(&tag, &bytes).rows, render(&tag, &clean).rows);
         assert!(apart(&a, &b, (begin + 1) * FRAME..a.len()) < 1e-6, "{what}");
+    }
+}
+
+// What a receiver is told of the groups before the objects (round 22, P2).
+
+/// The damage told of `player`, as unit, count and reason.
+fn damage(player: &Player) -> Vec<(u64, u64, &str)> {
+    let told = player.events.iter().filter_map(|e| {
+        let e = e.strip_prefix("Finding(Damaged { unit: ")?;
+        let (unit, e) = e.split_once(", count: ")?;
+        let (count, e) = e.split_once(", reason: \"")?;
+        let (reason, _) = e.split_once('"')?;
+        Some((unit.parse().unwrap(), count.parse().unwrap(), reason))
+    });
+    told.collect()
+}
+
+const PAYLOAD: &str = "invalid EMDF, OAMD or JOC payload";
+const SILENCED: &str = "frame groups of channels alone before the first JOC objects, silence in \
+                        their place";
+
+/// Damaged payloads before the first objects are told of their own groups, and
+/// the channels alone among them, which are not heard, where the objects come
+/// in. Payloads that are sound are none, of another programme or not, and
+/// channels alone owe no container. An error is counted where a decode to a
+/// set has a fault.
+#[test]
+fn r22_p2_damage_before_the_objects_is_told() {
+    for (parts, told) in [
+        (vec![(WrongSize, 1)], vec![(0, 1, PAYLOAD)]),
+        (
+            vec![(WrongSize, 3)],
+            vec![(0, 1, PAYLOAD), (1, 1, PAYLOAD), (2, 1, PAYLOAD)],
+        ),
+        (
+            vec![(Damaged, 1), (Shut, 1), (Missing, 1), (Shut, 1)],
+            vec![(1, 1, PAYLOAD), (3, 1, PAYLOAD)],
+        ),
+        (vec![(Damaged, 1), (Missing, 2)], vec![]),
+        // one is lost behind a payload that was there
+        (
+            vec![(WrongSize, 1), (Missing, 1)],
+            vec![(0, 1, PAYLOAD), (1, 1, PAYLOAD)],
+        ),
+        (
+            vec![(Damaged, 1), (Flat, 2), (Bare, 2)],
+            vec![(5, 4, SILENCED)],
+        ),
+        (
+            vec![(WrongSize, 1), (Bare, 2), (WrongSize, 1), (Flat, 1)],
+            vec![(0, 1, PAYLOAD), (3, 1, PAYLOAD), (5, 3, SILENCED)],
+        ),
+        // behind channels alone one that declares its payload has lost it
+        (
+            vec![(Damaged, 1), (Missing, 1), (Flat, 1), (Missing, 2)],
+            vec![(3, 1, PAYLOAD), (4, 1, PAYLOAD), (5, 1, SILENCED)],
+        ),
+    ] {
+        let bytes = stream(&runs(&[&parts[..], &[(Back, 6)]].concat()));
+        let (end, player) = heard(&bytes, &ObjectStreamOptions::default());
+        let Ok(ObjectEnd::Complete(stats)) = end else {
+            panic!("{parts:?}: {end:?}")
+        };
+        assert_eq!(damage(&player), told, "{parts:?}");
+        let crc = u64::from(parts[0].0 == Damaged);
+        let errors = told.iter().map(|told| told.1).sum::<u64>() + crc;
+        assert_eq!(stats.errors, errors, "{parts:?}");
+        assert_eq!(
+            written("p2-before", &bytes, &options()).verdict,
+            Verdict::Faulty
+        );
+        let opened = player.events.iter().position(|e| e.starts_with("Opened"));
+        let last = player.events.iter().rposition(|e| e.contains("Damaged"));
+        assert!(last < opened, "{parts:?}");
+        assert!(player.matched.iter().all(|&n| n == 16), "{parts:?}");
+    }
+}
+
+/// What is wrong with a group before the objects is told whole: the damage of a
+/// substream beside the metadata carrier, and of a carrier that does not
+/// decode, as of a group behind them, and once.
+#[test]
+fn r22_p2_a_damaged_substream_before_the_objects_is_told() {
+    const SUBSTREAM: &str = "damaged E-AC-3 substream";
+    const UNDECODED: &str = "E-AC-3 dependent frame could not be decoded";
+    let clean = carrier::fixture(DEPENDENT);
+    let own = |id| carrier::first_payloads(&clean, id);
+    let (joc, oamd) = (own(PAYLOAD_ID_JOC), own(PAYLOAD_ID_OAMD));
+    // the first `hurt` groups have matrices that are not as long as they say,
+    // or, for `placeless`, no metadata
+    let of = |hurt: usize, placeless: usize| {
+        let bytes = carrier::with_containers(&clean, |g| {
+            let (mut joc, oamd) = (joc[g].clone()?, oamd[g].as_deref()?);
+            if g < hurt {
+                joc.extend([0; 3]);
+            }
+            let payloads = [(PAYLOAD_ID_OAMD, oamd), (PAYLOAD_ID_JOC, &joc)];
+            let from = usize::from(g == placeless);
+            Some(carrier::emdf_container(&payloads[from..]))
+        });
+        bytes.unwrap()
+    };
+    // the frame of a group, 0 the core and 1 the carrier
+    let damaged = |mut bytes: Vec<u8>, group: usize, frame: usize| {
+        let (at, header) = carrier::groups(&bytes).unwrap()[group][frame].clone();
+        let frame_bytes = &mut bytes[at..at + header.frame_bytes];
+        if frame == 0 {
+            *frame_bytes.last_mut().unwrap() ^= 1;
+        } else {
+            // its checksum holds, and it does not decode
+            frame_bytes[header.frame_bytes / 4..header.frame_bytes - 2].fill(0xFF);
+            oadec_eac3::repair::fix_crcs(frame_bytes).unwrap();
+        }
+        bytes
+    };
+    let none = usize::MAX;
+    for (what, bytes, told) in [
+        ("sound", of(1, 1), vec![(0, 1, PAYLOAD)]),
+        (
+            "first",
+            damaged(of(1, none), 0, 0),
+            vec![(0, 1, SUBSTREAM), (0, 1, PAYLOAD)],
+        ),
+        (
+            "second",
+            damaged(of(1, 1), 1, 0),
+            vec![(0, 1, PAYLOAD), (1, 1, SUBSTREAM)],
+        ),
+        (
+            "undecoded",
+            damaged(of(1, none), 1, 1),
+            // what it carried is missing too, as behind the opening
+            vec![(0, 1, PAYLOAD), (1, 1, UNDECODED), (1, 1, PAYLOAD)],
+        ),
+        ("refused", damaged(of(0, 0), 0, 0), vec![(0, 1, SUBSTREAM)]),
+    ] {
+        let (end, player) = heard(&bytes, &ObjectStreamOptions::default());
+        assert_eq!(damage(&player), told, "{what}");
+        match end {
+            Ok(ObjectEnd::Complete(stats)) => {
+                assert_eq!(stats.errors, told.len() as u64, "{what}");
+                let set = written("p2-substream", &bytes, &options());
+                assert_eq!(set.verdict, Verdict::Faulty, "{what}");
+            }
+            end => assert!(
+                what == "refused" && matches!(end, Err(ObjectError::NoObjects)),
+                "{what}: {end:?}"
+            ),
+        }
+    }
+    // a carrier that is concealed though its checksum holds
+    let mut bytes = stream(&runs(&[(WrongSize, 1), (Back, 6)]));
+    let (at, header) = carrier::groups(&bytes).unwrap()[1][0].clone();
+    let frame = &mut bytes[at..at + header.frame_bytes];
+    frame[header.frame_bytes / 4..header.frame_bytes - 2].fill(0xFF);
+    oadec_eac3::repair::fix_crcs(frame).unwrap();
+    let (end, player) = heard(&bytes, &ObjectStreamOptions::default());
+    assert!(matches!(end, Ok(ObjectEnd::Complete(_))), "{end:?}");
+    let told = [(0, 1, PAYLOAD), (1, 1, "E-AC-3 carrier concealed")];
+    assert_eq!(damage(&player), told);
+}
+
+/// A stream that is refused for its first payloads says what was wrong with
+/// them, and one that has none says nothing.
+#[test]
+fn r22_p2_a_refusal_names_the_damage() {
+    for (parts, told) in [
+        (vec![(Shut, 1), (Back, 2)], vec![(0, 1, PAYLOAD)]),
+        (vec![(Flat, 2), (Back, 2)], vec![]),
+        (vec![(Bare, 2), (Back, 2)], vec![]),
+        // channels behind damage, and nothing else
+        (vec![(Damaged, 1), (Flat, 3), (Bare, 2)], vec![]),
+    ] {
+        let bytes = stream(&runs(&parts));
+        let (end, player) = heard(&bytes, &ObjectStreamOptions::default());
+        assert!(matches!(end, Err(ObjectError::NoObjects)), "{end:?}");
+        assert_eq!(damage(&player), told, "{parts:?}");
+    }
+}
+
+/// Metadata of another programme that comes before the first of the objects
+/// that can be used is told, and shuts out none of theirs.
+#[test]
+fn r22_p2_metadata_of_others_is_not_the_first() {
+    let clean = stream(&[Back; 6]);
+    let mut first = described(0, 62, 0, Back);
+    first.elements.clear();
+    let (first, other) = (first.write().unwrap(), metadata(15));
+    // of another programme, and it has no objects to be the first with
+    let none = Payload::dynamic(16).write().unwrap();
+    let joc = carrier::first_payloads(&clean, PAYLOAD_ID_JOC)[0]
+        .clone()
+        .unwrap();
+    let bytes = carrier::with_containers(&clean, |g| {
+        let payloads = [
+            (PAYLOAD_ID_OAMD, &first[..]),
+            (PAYLOAD_ID_OAMD, &none),
+            (PAYLOAD_ID_OAMD, &other),
+            (PAYLOAD_ID_JOC, &joc),
+        ];
+        (g == 0).then(|| carrier::emdf_container(&payloads))
+    })
+    .unwrap();
+    let (end, player) = heard(&bytes, &ObjectStreamOptions::default());
+    let Ok(ObjectEnd::Complete(stats)) = end else {
+        panic!("{end:?}")
+    };
+    assert_eq!(player.matched, [16, 0, 0, 16, 16, 16, 16, 16]);
+    let told = [
+        (0, 1, "incomplete OAMD payload"),
+        (0, 1, "incomplete OAMD payload"),
+        (0, 1, "OAMD does not match the active metadata programme"),
+    ];
+    assert_eq!(damage(&player), told);
+    assert_eq!(stats.errors, 3);
+}
+
+// What a render has before and behind the place its objects begin at again
+// (round 22, P3).
+
+/// The objects of a render are those it opened with, whatever metadata of
+/// another programme came before them: a receiver that leaves that out hears
+/// the same, and that payload alone is refused.
+#[test]
+fn r22_p3_metadata_of_others_ahead_leaves_a_render_its_objects() {
+    for (tag, parts) in [
+        ("missing", vec![(Flat, 4), (Missing, 1), (Back, 9)]),
+        (
+            "size",
+            vec![(Flat, 3), (WrongSize, 1), (Flat, 3), (Back, 6)],
+        ),
+    ] {
+        let bytes = stream(&runs(&parts));
+        plays_as_rendered(&format!("p3-others-{tag}"), &bytes);
+        let set = render_as_streamed(&format!("p3-others-{tag}"), &bytes);
+        let objects = set.rows[set.rows.len() - 3 * FRAME..].iter().flatten();
+        assert!(objects.fold(0.0, |loud: f64, v| loud.max(v.abs())) > 0.1);
+        set.says("1 metadata payload errors");
+    }
+}
+
+/// The same of every output of objects, where the first payload says what the
+/// programme is and has no update, and another programme is behind it: one of
+/// other beds, or of the same bed with an object more or less. It is so with
+/// channels before the objects and without.
+#[test]
+fn r22_p3_metadata_of_others_behind_the_first_leaves_an_output_its_objects() {
+    // the bed of the scene, and other objects, which are not there
+    let counted = |objects: usize| {
+        let mut own = described(0, 62, 0, Off);
+        let mut other = Payload::dynamic(6 + objects);
+        let Program::Mixed(program) = &mut own.program else {
+            unreachable!("a bed and objects")
+        };
+        program.dynamic_objects = objects;
+        let ElementBody::Object(element) = &mut own.elements[0].body else {
+            unreachable!("the updates")
+        };
+        element
+            .objects
+            .resize(6 + objects, vec![InfoBlock::inactive()]);
+        (other.program, other.elements) = (own.program, own.elements);
+        other.write().unwrap()
+    };
+    let others = [metadata(15), counted(11), counted(9)];
+    for (ahead, (n, other)) in [0, 3]
+        .into_iter()
+        .flat_map(|a| others.iter().enumerate().map(move |o| (a, o)))
+    {
+        let clean = stream(&runs(&[(Flat, ahead), (Back, 6)]));
+        let mut first = described(0, 62, 0, Back);
+        first.elements.clear();
+        let first = first.write().unwrap();
+        let joc = carrier::first_payloads(&clean, PAYLOAD_ID_JOC)[ahead]
+            .clone()
+            .unwrap();
+        let payloads = [
+            (PAYLOAD_ID_OAMD, &first[..]),
+            (PAYLOAD_ID_OAMD, other),
+            (PAYLOAD_ID_JOC, &joc),
+        ];
+        let own = carrier::emdf_container(&payloads);
+        let frames = independent(&clean);
+        let begins = carrier::with_containers(frames[ahead], |_| Some(own.clone())).unwrap();
+        let bytes = [&frames[..ahead], &[&begins], &frames[ahead + 1..]]
+            .concat()
+            .concat();
+        // the updates behind the first frame are those of a sound stream
+        let updates = |tag: &str, bytes: &[u8]| {
+            let set = damf(tag, bytes);
+            let lines = set.metadata.lines().filter(|l| !l.contains("samplePos"));
+            (lines.map(str::to_string).collect::<Vec<_>>(), set.said)
+        };
+        let tag = format!("p3-first-{ahead}-{n}");
+        let (set, said) = updates(&tag, &bytes);
+        assert_eq!(set, updates("p3-first-clean", &clean).0, "{tag}");
+        assert!(said.contains("2 metadata payload errors"), "{tag}: {said}");
+        // so are the last frames of a render, which are not silent
+        let (rows, sound) = (render(&tag, &bytes).rows, render("p3-clean", &clean).rows);
+        let last = sound.len() - 3 * FRAME..sound.len();
+        assert_eq!(rows.len(), sound.len(), "{tag}");
+        assert!(rows[last.clone()] == sound[last.clone()], "{tag}");
+        let loud = |rows: &[Vec<f64>]| rows.iter().flatten().fold(0.0, |l: f64, v| l.max(v.abs()));
+        assert!(loud(&rows[last]) > 0.1, "{tag}");
+    }
+}
+
+/// What a render has up to the place where its objects begin again does not
+/// go by what comes there. It is that of the stream cut there, but for the
+/// samples the filter banks and the decoder make of the frames behind, and up
+/// to the place itself that of the same stream with its channels going on; and
+/// what comes there does not go by the objects before. The parts lie everywhere
+/// about the blocks a render is made in; and where the channels between two
+/// parts of objects are shorter than what the filter banks hold, the second is
+/// told before a sample of the first has come.
+#[test]
+fn r22_p3_objects_that_begin_again_leave_the_sound_before_them() {
+    let objects = stream(&[Front, Back, Untrimmed]);
+    let objects = independent(&objects);
+    // the same frames without their objects
+    let channels = stream(&[Flat; 3]);
+    let channels = independent(&channels);
+    let flat = channels[0];
+    let short = one_block();
+    // the frames of channels that come first, and the short ones between the
+    // objects, where there are none a whole one
+    let ways = (1..=8).map(|n| (n, 0)).chain((1..=5).map(|n| (2, n)));
+    let bad = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for (ahead, between) in ways {
+            for (first, second, place) in [(1, 0, 320), (0, 1, 0), (0, 2, 0)] {
+                let (bad, short) = (&bad, &short);
+                let (first, without) = (objects[first], channels[second]);
+                let second = objects[second];
+                s.spawn(move || {
+                    let (channels, samples) = match between {
+                        0 => (flat.to_vec(), FRAME),
+                        n => (short.repeat(n), n * 256),
+                    };
+                    let tag = format!("p3-{ahead}-{between}-{place}-{}", second.len());
+                    let render = |first: &[u8], behind: &[&[u8]]| {
+                        let ahead = flat.repeat(ahead);
+                        let parts = [second, &ahead, first, &channels, &behind.concat()];
+                        render(&tag, &parts.concat()).rows
+                    };
+                    let whole = render(first, &[second; 4]);
+                    let on = render(first, &[without; 4]);
+                    let cut = render(first, &[]);
+                    let other = render(flat, &[second; 4]);
+                    let at = (ahead + 2) * FRAME + samples;
+                    let begins = whole.iter().zip(&on).position(|(a, b)| a != b);
+                    let upto = at - DECODER_DELAY - BANKS - 2;
+                    let behind = at + 2 * FRAME..whole.len();
+                    let after = apart(&whole, &other, behind);
+                    if begins != Some(at + place) || whole[..upto] != cut[..upto] || after > 1e-6 {
+                        let what = format!("{tag}: {begins:?} of {}, {after}", at + place);
+                        bad.lock().unwrap().push(what);
+                    }
+                });
+            }
+        }
+    });
+    let bad = bad.into_inner().unwrap();
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Metadata can say where the objects are thousands of samples behind its
+/// frame. Where they begin again twice before the first of those places has
+/// come, and the last of them ahead of both, what was said for the others holds
+/// nowhere: the render is that of the stream without them, and no event is late.
+#[test]
+fn r22_p3_objects_that_begin_ahead_of_what_waits_hold_to_the_end() {
+    // one frame, with its objects and without
+    let (back, flat) = (&stream(&[Back])[..], &stream(&[Flat])[..]);
+    let short = one_block();
+    let joc = carrier::first_payloads(back, PAYLOAD_ID_JOC)[0]
+        .clone()
+        .unwrap();
+    let placed_at = |oamd: Vec<u8>, offset: u16| {
+        let payloads = [(PAYLOAD_ID_OAMD, &oamd[..]), (PAYLOAD_ID_JOC, &joc)];
+        let container = carrier::emdf_container_at(offset, &payloads);
+        carrier::with_containers(back, |_| Some(container.clone())).unwrap()
+    };
+    // the parts begin at 1792, 3584 and 5376, and their places 4063 behind
+    let first = placed_at(programme(0, 62, 63, Back), 2047);
+    let second = placed_at(programme(62, 62, 63, Untrimmed), 2047);
+    for offset in [0, 479] {
+        let last = placed_at(placed(0, 0, 0), offset);
+        let render = |tag: &str, first: &[u8], second: &[u8]| {
+            let parts = [back, &short, first, &short, second, &short, &last.repeat(7)];
+            render(&format!("p3-ahead-{offset}-{tag}"), &parts.concat())
+        };
+        let (whole, without) = (
+            render("whole", &first, &second),
+            render("without", flat, flat),
+        );
+        assert!(!whole.said.contains("came after"), "{}", whole.said);
+        assert!(whole.rows == without.rows, "{offset}");
     }
 }

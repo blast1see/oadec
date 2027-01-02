@@ -301,7 +301,9 @@ report, and is left as it was by one that has none. With `--format damf`,
 changes neither the report nor the exit code; one whose name is there and
 cannot be looked at (its permissions, say) fails the report with exit 2, and the
 error names both files. That is also so of a deleted input on a file system that
-keeps the name until the last handle is closed (exFAT, a network share).
+keeps the name until the last handle is closed (exFAT, a network share). The
+hidden `--joc-tap` decodes the input again after the output is written: an input
+that is gone by then is named, and the run exits 2 with the output in place.
 
 **Exit 2 with nothing on standard output is a command line that was refused
 before any work was done**, and the reason is on standard error alone. This

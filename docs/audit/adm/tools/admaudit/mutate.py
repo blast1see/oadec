@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import struct
+from fractions import Fraction
 
 import numpy as np
 
@@ -150,15 +151,29 @@ def edit_blocks(src: str, out: str, ac_id: str, fn) -> None:
 
 
 def shift_block(src: str, out: str, ac_id: str, index: int, delta: int, fs: int) -> None:
-    def fn(k, block):
+    """Move one block start; the two durations beside it change by what the written time moved.
+
+    So they stay the difference of the written times: rounded on their own they
+    could be 10 us off, a second defect.
+    At 96 kHz 10 us is nearly a sample, so the duration may still be read one
+    sample off and the tiling show a gap or an overlap beside the shift. A
+    ``delta`` of the block's whole duration leaves a block of no length.
+    """
+    moved = Fraction(0)
+
+    def longer(block, seconds):
+        units = round((timecode.to_seconds(_get_attr(block, "duration")) + seconds) / timecode.DECIMAL_UNIT)
+        return _set_attr(block, "duration", timecode.encode(units, int(1 / timecode.DECIMAL_UNIT)))
+
+    def fn(k, block):  # the last block comes first, so ``index`` before ``index - 1``
+        nonlocal moved
         if k == index:
-            t = timecode.decode(_get_attr(block, "rtime"), fs).samples + delta
-            d = timecode.decode(_get_attr(block, "duration"), fs).samples - delta
-            block = _set_attr(block, "rtime", timecode.encode(t, fs))
-            return _set_attr(block, "duration", timecode.encode(d, fs))
+            old = _get_attr(block, "rtime")
+            new = timecode.encode(timecode.decode(old, fs).samples + delta, fs)
+            moved = timecode.to_seconds(new) - timecode.to_seconds(old)
+            return longer(_set_attr(block, "rtime", new), -moved)
         if k == index - 1:
-            d = timecode.decode(_get_attr(block, "duration"), fs).samples + delta
-            return _set_attr(block, "duration", timecode.encode(d, fs))
+            return longer(block, moved)
         return None
     edit_blocks(src, out, ac_id, fn)
 

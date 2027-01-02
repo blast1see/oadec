@@ -1879,10 +1879,7 @@ impl Tally {
         );
         f.note(stats.location_errors, "unreadable channel maps");
         f.note(changes, "mid-stream channel layout changes");
-        f.note(
-            self.silenced,
-            "frame groups of channels alone before the first JOC objects, silence in their place",
-        );
+        f.note(self.silenced, SILENCED);
         f.note(
             stats.duplicate_substream_frames,
             "substream frames repeated within one group",
@@ -2031,6 +2028,9 @@ fn core_config(opts: &Options) -> oadec_eac3::ProgramConfig {
 
 /// The damage of a frame group whose payloads are not as they should be.
 const BAD_PAYLOAD: &str = "invalid EMDF, OAMD or JOC payload";
+/// The groups a stream has before its first objects where nothing plays them.
+const SILENCED: &str =
+    "frame groups of channels alone before the first JOC objects, silence in their place";
 
 /// The object reader's state for one programme, using the same reconstruction
 /// pipeline and output delay as the file writer.
@@ -2054,6 +2054,9 @@ pub(crate) struct JocStream {
     silence_told: u64,
     rate_changed: bool,
     fade_start: Option<u64>,
+    /// Groups of channels alone before the delivery opens, which it has as
+    /// silence.
+    silenced: u64,
     rows: Vec<i32>,
     joc_counter: JocCounter,
     watch: JocWatch,
@@ -2096,6 +2099,7 @@ impl JocStream {
             silence_told: 0,
             rate_changed: false,
             fade_start: None,
+            silenced: 0,
             rows: Vec::new(),
             joc_counter: JocCounter::default(),
             watch: JocWatch::new(false),
@@ -2274,15 +2278,15 @@ impl JocStream {
         // channels alone before the first objects, or a group there that says
         // it has some
         let ahead = matches!(joc_group, JocGroup::Before | JocGroup::Channels);
-        let (alone, unsaid) = if self.begins_alone && ahead {
-            let seen = JocSeen::with(frame, &payloads);
-            let unsaid = self.programme.is_some() && seen.sound && seen.declares;
-            (seen.is_channels(), unsaid && joc_group == JocGroup::Before)
-        } else {
-            (false, false)
-        };
+        let seen = ahead.then(|| JocSeen::with(frame, &payloads));
+        let channels = seen.as_ref().is_some_and(JocSeen::is_channels);
+        let alone = self.begins_alone && channels;
+        let behind_channels = self.silenced > 0 || self.begins_alone && self.programme.is_some();
+        let unsaid = behind_channels
+            && joc_group == JocGroup::Before
+            && seen.is_some_and(|seen| seen.sound && seen.declares);
         // channels alone owe no container
-        let container_failed = payloads.container_failed && !alone;
+        let container_failed = payloads.container_failed && !channels;
         let faults = payloads.errors
             + payloads.joc_size_mismatches
             + u64::from(container_failed || joc_group == JocGroup::Lost || unsaid)
@@ -2342,29 +2346,24 @@ impl JocStream {
             }
             if !alone && payloads.wait_for_programme(frame, base > 0) {
                 out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
-                out.damaged(
-                    unit,
-                    u64::from(frame.unresolved_crc),
-                    "E-AC-3 CRC failure without a substream identity",
-                )?;
-                if self.begins_alone {
-                    out.damaged(unit, faults, BAD_PAYLOAD)?;
-                }
+                tell_damage(frame, true, faults, out)?;
+                self.silenced += u64::from(channels);
                 self.core_samples += frame.samples() as u64;
                 return Ok(());
             }
             let first = self.first.take().filter(|_| alone);
-            let (header, metadata, chans) = match &first {
-                Some(first) => {
+            let (header, metadata, chans) = match (&first, header.zip(metadata)) {
+                (Some(first), _) => {
                     let metadata = Program::from_oamd(&first.oamd);
                     (first.header, metadata, &first.channels)
                 }
-                None => (
-                    header.ok_or(ObjectError::NoObjects)?,
-                    metadata.ok_or(ObjectError::NoObjects)?,
-                    &frame.layout.channels,
-                ),
+                (None, Some((header, metadata))) => (header, metadata, &frame.layout.channels),
+                (None, None) => {
+                    tell_damage(frame, true, faults, out)?;
+                    return Err(ObjectError::NoObjects.into());
+                }
             };
+            out.damaged(unit, self.silenced, SILENCED)?;
             let defaults = Options::default();
             let mut pipeline = Pipeline::new(
                 &header,
@@ -2403,37 +2402,7 @@ impl JocStream {
             !frame.layout_changed
         };
         out.finding(ObjectFinding::CarrierCrc { unit, status: crc })?;
-        let non_carrier_faults = frame
-            .parts
-            .iter()
-            .filter(|part| {
-                let decoded = &part.decoded;
-                let other = undecoded.is_some() || !std::ptr::eq(decoded, carrier);
-                other && (!decoded.crc_ok || decoded.concealed)
-            })
-            .count();
-        out.damaged(unit, non_carrier_faults as u64, "damaged E-AC-3 substream")?;
-        out.damaged(
-            unit,
-            u64::from(frame.undecoded_dependents),
-            "E-AC-3 dependent frame could not be decoded",
-        )?;
-        out.damaged(
-            unit,
-            u64::from(!heard),
-            "E-AC-3 group did not carry the active channel layout",
-        )?;
-        out.damaged(
-            unit,
-            u64::from(undecoded.is_none() && carrier.concealed && !carrier.crc_concealed),
-            "E-AC-3 carrier concealed",
-        )?;
-        out.damaged(
-            unit,
-            u64::from(frame.unresolved_crc),
-            "E-AC-3 CRC failure without a substream identity",
-        )?;
-        out.damaged(unit, faults, BAD_PAYLOAD)?;
+        tell_damage(frame, heard, faults, out)?;
         if pl.unplaced
             && let Some(at_sample) = (payloads.oamd.iter())
                 .find_map(|p| first_place(base + u64::from(p.offset), &p.oamd, out.programme()))
@@ -2497,6 +2466,52 @@ impl JocStream {
             self.programme.as_ref().map_or(0, |p| p.pipeline.seq_gaps),
         );
     }
+}
+
+/// Tells what is wrong with `frame` beside the checksum of its metadata
+/// carrier: its substreams, its channels unless they were `heard`, and its
+/// payloads, of which `faults` are not as they should be.
+fn tell_damage(
+    frame: &ProgramFrame,
+    heard: bool,
+    faults: u64,
+    out: &mut Delivery<'_>,
+) -> Result<()> {
+    let unit = frame.index;
+    let carrier = &frame.metadata_part().decoded;
+    // where the carrier would not decode, `carrier` is another frame
+    let undecoded = frame.undecoded_carrier_crc.is_some();
+    let non_carrier_faults = frame
+        .parts
+        .iter()
+        .filter(|part| {
+            let decoded = &part.decoded;
+            let other = undecoded || !std::ptr::eq(decoded, carrier);
+            other && (!decoded.crc_ok || decoded.concealed)
+        })
+        .count();
+    out.damaged(unit, non_carrier_faults as u64, "damaged E-AC-3 substream")?;
+    out.damaged(
+        unit,
+        u64::from(frame.undecoded_dependents),
+        "E-AC-3 dependent frame could not be decoded",
+    )?;
+    out.damaged(
+        unit,
+        u64::from(!heard),
+        "E-AC-3 group did not carry the active channel layout",
+    )?;
+    out.damaged(
+        unit,
+        u64::from(!undecoded && carrier.concealed && !carrier.crc_concealed),
+        "E-AC-3 carrier concealed",
+    )?;
+    out.damaged(
+        unit,
+        u64::from(frame.unresolved_crc),
+        "E-AC-3 CRC failure without a substream identity",
+    )?;
+    out.damaged(unit, faults, BAD_PAYLOAD)
 }
 
 fn declares_joc(carrier: &oadec_eac3::Decoded) -> bool {
@@ -3233,8 +3248,10 @@ pub fn write_as(
     let mut again = None;
     if channels_play && source.is_once() {
         let (begins, whole) = look_ahead(source, policy, opts, sparse)?;
-        may_begin_alone = matches!(begins, Begins::Before(_));
         first = opening(begins)?;
+        // damage can fill all that is held, and channels alone come behind it:
+        // nothing plays them, and they are told as those of a set are
+        may_begin_alone = true;
         again = Some(whole);
     }
     let stream = again.as_ref().unwrap_or(source);
@@ -3615,6 +3632,9 @@ pub fn write_as(
                 tail: 0,
                 ended: None,
             });
+            // the payloads are held to the programme of the output, whatever
+            // another that came before the objects describes
+            timeline.program = Some(p.clone());
             program = Some(p);
             if let Some(pl) = pipeline.as_mut() {
                 let elements = pl.queues.len();
@@ -5471,6 +5491,59 @@ mod tests {
         bytes.truncate(groups * 1792 + 2);
         bytes.resize(100_000, 0);
         crate::source::Source::once("groups", Until(io::Cursor::new(bytes), after)).unwrap()
+    }
+
+    /// Channels alone behind more damage than is held of a stream read as it
+    /// arrives are silent in a render, which says so in the words of a set; the
+    /// same stream is read up to its objects where it can be read again.
+    #[test]
+    fn r22_p3_channels_a_render_has_as_silence_are_told() {
+        let five = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../oadec-eac3/tests/fixtures/eac3-51-hybrid-coupled.ec3"
+        ))
+        .expect("the fixture");
+        let one = &five[..five.len() / 12];
+        let mut hurt = one.to_vec();
+        hurt[one.len() - 3] ^= 1;
+        // more than the unit tests hold
+        let damaged = (1 << 19) / one.len() + 1;
+        let objects = &fixture_bytes()[..8 * 1792];
+        let dir = std::env::temp_dir().join(format!("oadec-r22-p3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for channels in [0, 3] {
+            let bytes = [&hurt.repeat(damaged), &one.repeat(channels), objects].concat();
+            let file = crate::source::Source::memory("file", bytes.clone());
+            let pipe = crate::source::Source::once("pipe", io::Cursor::new(bytes)).unwrap();
+            for (source, plays) in [(file, true), (pipe, false)] {
+                let layout = oadec_render::layout("5.1").unwrap();
+                let form = crate::output::PcmForm::of(crate::output::Container::Pcm);
+                let options = Options {
+                    render: Some(crate::render::RenderTo::speakers(layout, form)),
+                    ..Options::default()
+                };
+                let mut said = Vec::new();
+                let base = dir.join(source.name());
+                let written = write(&source, &base, &options, &mut said).unwrap();
+                written.findings().report(&mut said).unwrap();
+                let said = String::from_utf8(said).unwrap();
+                let silent = if plays { 0 } else { channels };
+                assert_eq!(written.tally.silenced, silent as u64, "{said}");
+                let told = format!("{silent} {SILENCED}");
+                assert_eq!(said.contains(&told), silent > 0, "{said}");
+                let told =
+                    "JOC objects begin after channels alone; the time of the channels is silent";
+                assert_eq!(said.contains(told), silent > 0, "{said}");
+                let pcm = std::fs::read(&written.sink.shown).unwrap();
+                // the channels behind the overlap with the damage before them
+                let row = |group: usize| (group * 1536 + DECODER_DELAY) * 24;
+                let upto = row(damaged + channels) - 2 * DECODER_DELAY * 24;
+                let rows = pcm.get(row(damaged)..upto);
+                let heard = rows.is_some_and(|rows| rows.iter().any(|&b| b != 0));
+                assert_eq!(heard, plays && channels > 0, "{said}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// What makes a thread the system refuses, for its stack.

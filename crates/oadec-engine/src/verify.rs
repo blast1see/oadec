@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use oadec_truehd::damage::{Region, RegionKind};
 use oadec_truehd::decoder::MatrixBypassDifference;
 use oadec_truehd::disc::{self, Disc, Row};
@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::decode::{Order, Session};
-use crate::source::Source;
+use crate::source::{Reader, Source, Walk, Watcher};
 use crate::{input, scan};
 
 /// The lossless check words one presentation's decode evaluated.
@@ -830,8 +830,64 @@ pub fn spawn_stream_check(source: &Source) -> StreamChecking {
 
 /// [`spawn_stream_check`] for a delivery that follows the changes of
 /// configuration of a TrueHD stream where `followed` ([`truehd_check_of`]).
-pub(crate) fn spawn_stream_check_of(source: &Source, followed: bool) -> StreamChecking {
-    spawn_under(source, Arc::new(AtomicBool::new(false)), followed)
+/// The stream is opened before this returns, and once: the checks read the
+/// file that has the name now, whatever becomes of the name.
+///
+/// # Errors
+/// What opening the source gives, and reading its head.
+pub(crate) fn spawn_stream_check_of(source: &Source, followed: bool) -> Result<StreamChecking> {
+    let source = opened(source)?;
+    Ok(spawn_under(
+        &source,
+        Arc::new(AtomicBool::new(false)),
+        followed,
+    ))
+}
+
+/// The stream of `source`, opened here ([`read_by`]).
+fn opened(source: &Source) -> Result<Source> {
+    let reader = source
+        .open()
+        .with_context(|| format!("opening {}", source.name()))?;
+    read_by(source, reader)
+}
+
+/// The stream of `source` as `reader` gives it, for one walk over it that
+/// tells the watcher what a walk over `source` tells it.
+fn read_by(source: &Source, reader: Reader) -> Result<Source> {
+    let total = match &reader {
+        Reader::File(file) => file.metadata().map(|m| m.len()),
+        _ => source.size(),
+    };
+    let total = total.unwrap_or(0);
+    let once = Source::once(source.name(), reader)
+        .with_context(|| format!("reading {}", source.name()))?;
+    Ok(match source.watcher() {
+        Some(watcher) => once.watched(Arc::new(Measured {
+            watcher: Arc::clone(watcher),
+            total,
+        })),
+        None => once,
+    })
+}
+
+/// The watcher of a file read through [`Source::once`]: a walk over that has
+/// no total, and is told the size of the file here.
+#[derive(Debug)]
+struct Measured {
+    watcher: Arc<dyn Watcher>,
+    total: u64,
+}
+
+impl Watcher for Measured {
+    fn begin(&self, what: &'static str, _total: u64) -> Box<dyn Walk> {
+        self.watcher.begin(what, self.total)
+    }
+
+    // the checks keep what they find, and the delivery says it
+    fn wants_diagnostics(&self) -> bool {
+        self.watcher.wants_diagnostics()
+    }
 }
 
 /// Starts the checks on a thread that gives the stream up once `given_up`
@@ -1856,6 +1912,11 @@ impl Report {
     }
 }
 
+// Here and not in `tests`, whose folder is not there (see `oadec-cli`).
+#[cfg(test)]
+#[path = "../../oadec-mkv/tests/common/mod.rs"]
+mod mkv;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2488,10 +2549,10 @@ mod tests {
         let mut judged = 0;
         for (name, bytes) in truehd_streams() {
             for followed in [false, true] {
-                let file = join_stream_check(spawn_stream_check_of(
-                    &Source::memory(name.as_str(), bytes.clone()),
-                    followed,
-                ))
+                let file = join_stream_check(
+                    spawn_stream_check_of(&Source::memory(name.as_str(), bytes.clone()), followed)
+                        .expect("opened"),
+                )
                 .expect("checked");
                 for most in [4096, TEE_PIECE - 1, TEE_PIECE + 5, 4 << 20] {
                     let from = Dribble {
@@ -2511,6 +2572,187 @@ mod tests {
             }
         }
         assert_eq!(judged, 3 * 3 * 2 * 4);
+    }
+
+    /// What walks were told: their name, their total and the bytes at their
+    /// end.
+    type Walks = Arc<std::sync::Mutex<Vec<(&'static str, u64, u64)>>>;
+
+    /// A watcher that keeps what it is told of every walk.
+    #[derive(Debug, Default)]
+    struct Told {
+        walks: Walks,
+    }
+
+    struct Telling {
+        of: Walks,
+        what: &'static str,
+        total: u64,
+    }
+
+    impl Watcher for Told {
+        fn begin(&self, what: &'static str, total: u64) -> Box<dyn Walk> {
+            let of = Arc::clone(&self.walks);
+            Box::new(Telling { of, what, total })
+        }
+
+        fn wants_diagnostics(&self) -> bool {
+            true
+        }
+    }
+
+    impl Walk for Telling {
+        fn at(&mut self, _done: u64) {}
+
+        fn finish(&mut self, done: u64) {
+            let walk = (self.what, self.total, done);
+            self.of.lock().expect("no panic").push(walk);
+        }
+    }
+
+    /// Round 22: the checks beside an object output read the file that had
+    /// the name when they began: one renamed, deleted or replaced right after
+    /// is judged as one that stays. They tell the watcher what a walk over
+    /// the file tells it, and keep what they find for the delivery to say.
+    #[test]
+    fn r22_p1_the_checks_read_the_file_that_had_the_name_when_they_began() {
+        let dir = std::env::temp_dir().join(format!("oadec-r22-checks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("in.thd");
+        let mut judged = 0;
+        for (name, bytes) in truehd_streams() {
+            let total = bytes.len() as u64;
+            for round in 0..3 {
+                std::fs::write(&path, &bytes).expect("written");
+                let told = Arc::new(Told::default());
+                let source = Source::file(&path).watched(Arc::clone(&told) as Arc<dyn Watcher>);
+                let stays = delivery_check(&source, false, &|| true).expect("checked");
+                let check = spawn_stream_check_of(&source, false).expect("opened");
+                match round {
+                    0 => std::fs::remove_file(&path).expect("deleted"),
+                    1 => std::fs::rename(&path, dir.join("moved")).expect("renamed"),
+                    _ => {
+                        std::fs::rename(&path, dir.join("moved")).expect("renamed");
+                        std::fs::write(&path, b"another file").expect("written");
+                    }
+                }
+                let gone =
+                    join_delivery_check(check).unwrap_or_else(|e| panic!("{name}, {round}: {e:#}"));
+                assert_eq!(said(&gone.verdict), said(&stays.verdict), "{name}, {round}");
+                assert_eq!(gone.diagnostics, stays.diagnostics, "{name}, {round}");
+                assert_eq!(gone.unlisted, stays.unlisted, "{name}, {round}");
+                assert_eq!(
+                    gone.timing_warnings.entries().collect::<Vec<_>>(),
+                    stays.timing_warnings.entries().collect::<Vec<_>>()
+                );
+                judged += usize::from(!gone.diagnostics.is_empty());
+                let walks = told.walks.lock().expect("no panic");
+                assert_eq!(*walks, [("reading", total, total); 2], "{name}, {round}");
+            }
+        }
+        assert!(judged > 0, "no stream had a diagnostic");
+        std::fs::remove_dir_all(&dir).expect("removed");
+        let e = spawn_stream_check_of(&Source::file(&path), false).expect_err("no file");
+        assert_eq!(e.to_string(), format!("opening {}", path.display()));
+    }
+
+    /// Round 22: the watcher of the checks is told the size of the file they
+    /// read, and not that of one that has its name since.
+    #[test]
+    fn r22_p1_the_size_told_is_that_of_the_file_that_is_read() {
+        let dir = std::env::temp_dir().join(format!("oadec-r22-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("in.thd");
+        let (_, bytes) = truehd_streams().swap_remove(0);
+        for replaced in [false, true] {
+            std::fs::write(&path, &bytes).expect("written");
+            let told = Arc::new(Told::default());
+            let source = Source::file(&path).watched(Arc::clone(&told) as Arc<dyn Watcher>);
+            let reader = source.open().expect("opened");
+            std::fs::remove_file(&path).expect("deleted");
+            if replaced {
+                std::fs::write(&path, b"another file").expect("written");
+            }
+            let source = read_by(&source, reader).expect("read");
+            delivery_check(&source, false, &|| true).expect("checked");
+            let walks = told.walks.lock().expect("no panic");
+            let total = bytes.len() as u64;
+            assert!(walks.iter().all(|w| *w == ("reading", total, total)));
+            assert!(!walks.is_empty());
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    /// Round 22: an input that opens and cannot be read is named, and an
+    /// object output stops there: no folder is made for it.
+    #[test]
+    fn r22_p1_an_input_that_cannot_be_read_is_named_before_the_decode() {
+        let dir = std::env::temp_dir().join(format!("oadec-r22-unread-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("in.thd");
+        // Windows reads nothing another handle has locked, and opens no
+        // folder; elsewhere a folder opens, and gives no bytes
+        let locked = cfg!(windows).then(|| {
+            std::fs::write(&path, [0; 64]).expect("written");
+            let file = std::fs::File::open(&path).expect("opened");
+            file.lock().expect("locked");
+            file
+        });
+        if locked.is_none() {
+            std::fs::create_dir(&path).expect("a folder");
+        }
+        let source = Source::file(&path);
+        let named = format!("reading {}", path.display());
+        let e = spawn_stream_check_of(&source, false).expect_err("not read");
+        assert_eq!(e.to_string(), named);
+        let out = dir.join("out");
+        let opts = crate::damf::Options::default();
+        let e = crate::damf::write(&source, &out.join("film"), &opts, &mut io::sink())
+            .expect_err("not read");
+        assert_eq!(e.to_string(), named);
+        assert!(!out.exists());
+        drop(locked);
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    /// Round 22: so do the checks of a track of a Matroska file.
+    #[test]
+    fn r22_p1_the_checks_read_the_track_that_was_there_when_they_began() {
+        let dir = std::env::temp_dir().join(format!("oadec-r22-track-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let path = dir.join("in.mkv");
+        for name in STREAMS.iter().filter(|n| !n.ends_with(".ec3")) {
+            let mut bytes = Vec::new();
+            io::Read::read_to_end(&mut fixture(name).open().expect("opened"), &mut bytes)
+                .expect("read");
+            let clusters: Vec<_> = mkv::frames(&bytes, true)
+                .chunks(50)
+                .map(|frames| {
+                    let block = |f: &&[u8]| mkv::simple(1, 0, mkv::Lacing::None, &[f]);
+                    mkv::cluster(0, &frames.iter().map(block).collect::<Vec<_>>())
+                })
+                .collect();
+            let file = mkv::file(&[mkv::track(1, mkv::AUDIO, "A_TRUEHD", &[])], &clusters);
+            for replaced in [false, true] {
+                std::fs::write(&path, &file).expect("written");
+                let told = Arc::new(Told::default());
+                let source = Source::named(&path, None).expect("a track");
+                let source = source.watched(Arc::clone(&told) as Arc<dyn Watcher>);
+                let stays = delivery_check(&source, false, &|| true).expect("checked");
+                let check = spawn_stream_check_of(&source, false).expect("opened");
+                std::fs::remove_file(&path).expect("deleted");
+                if replaced {
+                    std::fs::write(&path, b"another file").expect("written");
+                }
+                let gone = join_delivery_check(check).expect("checked");
+                assert_eq!(said(&gone.verdict), said(&stays.verdict), "{name}");
+                assert_eq!(gone.diagnostics, stays.diagnostics, "{name}");
+                let walks = told.walks.lock().expect("no panic");
+                let total = file.len() as u64;
+                assert_eq!(*walks, [("reading", total, total); 2], "{name}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).expect("removed");
     }
 
     /// A tee dropped before it read the end of the stream (the pass failed)
